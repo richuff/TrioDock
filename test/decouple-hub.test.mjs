@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ import { Store } from '../desktop/store.mjs';
 import { ProgressHub } from '../server/hub.mjs';
 import { createPreviewStore } from '../server/preview-builder.mjs';
 import { startHttpServer } from '../server/http.mjs';
+import { createTrioDockService } from '../server/service.mjs';
 
 test('ProgressHub tracks checkins, task claims, file conflicts, progress reports, handoffs, and staleness', t => {
   const store = new Store(':memory:');
@@ -305,4 +306,42 @@ test('registerNativeMcp auto-configures Claude Code CLI and auto-refreshes stale
 
   const agyJson = JSON.parse(await readFile(agyFile, 'utf8'));
   assert.deepEqual(agyJson.mcpServers.triodock, { command: 'foreign-tool' });
+});
+
+test('listWorkspaceFiles uses BFS so root and shallow files are found even behind deep folders', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'triodock-bfs-')));
+  const dataDir = await mkdtemp(join(tmpdir(), 'triodock-bfs-data-'));
+  const tempDir = await mkdtemp(join(tmpdir(), 'triodock-bfs-tmp-'));
+  const wsDir = join(root, 'repo');
+  await mkdir(join(wsDir, 'a-deep', 'l1', 'l2', 'l3', 'l4'), { recursive: true });
+  await mkdir(join(wsDir, 'src'), { recursive: true });
+  await writeFile(join(wsDir, 'README.md'), 'hi');
+  await writeFile(join(wsDir, '.DS_Store'), '');
+  await writeFile(join(wsDir, 'Thumbs.db'), '');
+  await writeFile(join(wsDir, 'src', 'index.js'), 'export const x = 1;');
+  for (let i = 0; i < 40; i++) {
+    await writeFile(join(wsDir, 'a-deep', 'l1', 'l2', 'l3', 'l4', `f${String(i).padStart(2, '0')}.txt`), 'x');
+  }
+  const service = createTrioDockService({
+    dataDir,
+    tempDir,
+    autoDiscover: false,
+    env: { ...process.env, TRIODOCK_NATIVE_HISTORY_HOME: join(root, 'empty-home') },
+    platform: { pickDirectory: async () => wsDir },
+  });
+  await service.start();
+  t.after(async () => {
+    await service.stop();
+    await rm(root, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+    await rm(tempDir, { recursive: true, force: true });
+  });
+  const ws = await service.invoke('pickWorkspace', 'codebuddy');
+  const files = await service.invoke('listWorkspaceFiles', ws.id, '');
+  const paths = files.map(f => f.path);
+  assert.ok(paths.includes('README.md'), `expected README.md in ${paths.join(', ')}`);
+  assert.ok(paths.includes('src/index.js'), `expected src/index.js in ${paths.join(', ')}`);
+  assert.ok(!paths.includes('.DS_Store'));
+  assert.ok(!paths.includes('Thumbs.db'));
+  assert.ok(paths.indexOf('README.md') < paths.indexOf('a-deep/l1/l2/l3/l4/f00.txt'));
 });

@@ -52,8 +52,10 @@ function MermaidDiagram({ source }) {
   </figure>;
 }
 
-function MarkdownPre({ node, children, ...props }) {
+function MarkdownPre({ node, children, diagrams = true, ...props }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef(null);
+  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
   const code = node?.children[0];
   const rawClass = code?.properties?.className;
   const langMatch = Array.isArray(rawClass) ? rawClass.find(c => typeof c === 'string' && c.startsWith('language-')) : '';
@@ -61,14 +63,15 @@ function MarkdownPre({ node, children, ...props }) {
   const source = code?.tagName === 'code'
     ? code.children.map(part => part.type === 'text' ? part.value : '').join('').trimEnd()
     : '';
-  if (lang === 'mermaid' && source) {
+  if (diagrams && lang === 'mermaid' && source) {
     return <MermaidDiagram key={source} source={source} />;
   }
   const handleCopy = () => {
     if (!source) return;
     void api.copy(source).then(() => {
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1500);
     }).catch(() => {});
   };
   if (!source) return <pre {...props}>{children}</pre>;
@@ -83,6 +86,10 @@ function MarkdownPre({ node, children, ...props }) {
       <pre {...props}>{children}</pre>
     </div>
   );
+}
+
+function StreamingPre(props) {
+  return <MarkdownPre {...props} diagrams={false} />;
 }
 
 function MarkdownTable({ node, children, ...props }) {
@@ -140,7 +147,7 @@ function MarkdownLink({ href, children, ...props }) {
 }
 
 const renderers = { pre: MarkdownPre, table: MarkdownTable, a: MarkdownLink };
-const plainRenderers = { table: MarkdownTable, a: MarkdownLink };
+const plainRenderers = { pre: StreamingPre, table: MarkdownTable, a: MarkdownLink };
 const markdownPlugins = [[remarkGfm, { singleTilde: false }], repairMarkdownTables];
 
 export function RenderedMarkdown({ children, diagrams = true }) {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Layers3, MessageSquare, RotateCcw, Search, Settings2, SquarePen } from 'lucide-react';
+import { ArrowRight, Layers3, MessageSquare, Pin, RotateCcw, Search, Settings2, SquarePen, SunMoon } from 'lucide-react';
 import { conversationsFor } from '../state/conversations';
 
 const ENGINES = [
@@ -12,7 +12,7 @@ const ENGINES = [
 
 const ENGINE_LABELS = Object.fromEntries(ENGINES);
 
-export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversation, onNewChat, onNav, onRefreshBalances }) {
+export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversation, onNewChat, onNav, onRefreshBalances, onToggleTheme }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef(null);
@@ -31,27 +31,33 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
       { id: 'act:new', kind: 'action', icon: SquarePen, title: agent ? `在 ${ENGINE_LABELS[agent]} 新建对话` : '新建任务', meta: 'Ctrl+N', run: () => onNewChat() },
       { id: 'act:board', kind: 'action', icon: Layers3, title: '打开进度看板', meta: '工作台', run: () => onNav('board') },
       { id: 'act:balances', kind: 'action', icon: RotateCcw, title: '刷新全部余额与额度', meta: '5 引擎', run: () => onRefreshBalances() },
+      { id: 'act:theme', kind: 'action', icon: SunMoon, title: '切换深色 / 浅色主题', meta: '外观', run: () => onToggleTheme?.() },
       { id: 'act:settings', kind: 'action', icon: Settings2, title: '打开设置', meta: '偏好与连接', run: () => onNav('settings') },
-      ...ENGINES.map(([id, label], idx) => ({
+      ...ENGINES.filter(([id]) => id !== agent).map(([id, label]) => ({
         id: `eng:${id}`,
         kind: 'engine',
         icon: ArrowRight,
         title: `切换到 ${label}`,
-        meta: `Ctrl+${idx + 1}`,
+        meta: `Ctrl+${ENGINES.findIndex(([e]) => e === id) + 1}`,
         run: () => onNav(id),
       })),
     ];
 
+    const pinnedSet = new Set(Array.isArray(snapshot.preferences?.pinnedConversations) ? snapshot.preferences.pinnedConversations : []);
+    const titleMap = snapshot.preferences?.conversationTitles && typeof snapshot.preferences.conversationTitles === 'object'
+      ? snapshot.preferences.conversationTitles : {};
     const chats = [];
     for (const [engId, label] of ENGINES) {
       const list = conversationsFor(engId, snapshot.jobs || [], snapshot.nativeChats || [], snapshot.conversationArchives || {});
       for (const thread of list) {
         if (thread.archived || thread.bucket === 'noise') continue;
+        const pinned = pinnedSet.has(thread.key);
         chats.push({
           id: `chat:${engId}:${thread.key}`,
           kind: 'chat',
           icon: MessageSquare,
-          title: thread.title || '未命名对话',
+          pinned,
+          title: titleMap[thread.key] || thread.title || '未命名对话',
           meta: [label, thread.workspaceName].filter(Boolean).join(' · '),
           state: thread.state,
           updated: thread.updated || thread.created || '',
@@ -59,12 +65,12 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
         });
       }
     }
-    chats.sort((a, b) => (b.updated || '').localeCompare(a.updated || ''));
+    chats.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.updated || '').localeCompare(a.updated || ''));
 
     const q = query.trim().toLocaleLowerCase();
     const match = item => !q || item.title.toLocaleLowerCase().includes(q) || item.meta.toLocaleLowerCase().includes(q);
     return [...actions.filter(match), ...chats.filter(match).slice(0, 40)];
-  }, [open, snapshot, agent, query, onNewChat, onNav, onRefreshBalances, onOpenConversation]);
+  }, [open, snapshot, agent, query, onNewChat, onNav, onRefreshBalances, onToggleTheme, onOpenConversation]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -135,6 +141,7 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
                 onClick={() => { onClose(); item.run(); }}
               >
                 <Icon size={14} aria-hidden="true" />
+                {item.pinned && <Pin size={12} className="chat-pin-icon" aria-hidden="true" />}
                 <span className="quick-switcher-title">{item.title}</span>
                 {item.meta && <small className="quick-switcher-meta">{item.meta}</small>}
               </button>

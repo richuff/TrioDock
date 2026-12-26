@@ -278,7 +278,7 @@ test('runCodeBuddy handles JS entry launch cleanly and requires success result',
   assert.equal(cbCommand, 'D:\\node.exe');
   assert.equal(cbArgs[0], 'D:\\npm-global\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy');
   assert.ok(cbArgs.includes('--permission-mode') && cbArgs.includes('acceptEdits'));
-  assert.equal(cbArgs[cbArgs.indexOf('--max-turns') + 1], '120');
+  assert.equal(cbArgs[cbArgs.indexOf('--max-turns') + 1], '500');
   assert.equal(cbSession, 'cb-1');
   assert.equal(cbOut, 'world');
 });
@@ -295,7 +295,7 @@ test('runCodeBuddy marks session resumable on init even when hitting error_max_t
         queueMicrotask(() => {
           opts.onMessage({ type: 'system', subtype: 'init', session_id: 'cb-max-1' });
           opts.onMessage({
-            type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['Max turns (120) exceeded'],
+            type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['Max turns (500) exceeded'],
             _meta: { 'codebuddy.ai/turnUsage': { total: { credits: 0.5, creditStatus: 'known', usage: { input_tokens: 1000, output_tokens: 200 } } } },
           });
         });
@@ -309,7 +309,7 @@ test('runCodeBuddy marks session resumable on init even when hitting error_max_t
       log() {},
       cancel() {},
     }),
-    /Max turns \(120\) exceeded/,
+    /已达到单轮最大工具步数上限（Max turns \(500\) exceeded）/,
   );
   assert.deepEqual(resumeCalled, { ok: true, transport: 'stream-json' });
   assert.equal(costRecorded?.credits, 0.5);
@@ -387,6 +387,20 @@ test('CodeBuddy continueAgent starts a fresh seeded session when upgrading from 
   assert.equal(d5.permissionUpgraded, true);
   assert.ok(!launches[4].args.includes('--resume'));
   assert.notEqual(d5.sessionId, d2.sessionId);
+
+  // Turn 6: failed writable CodeBuddy turn with sessionId and resumable: undefined MUST still resume on continueAgent
+  const legacyWritable = store.create({
+    agent: 'codebuddy', workspaceId, conversationId: 'conv-legacy-cb', title: 'legacy', prompt: 'start',
+    cwd: dir, write: true, review: 'full-access',
+    policy: { access: 'full-access', review: 'full-access', commands: 'unrestricted', network: 'allow' },
+    state: 'failed', sessionId: 'cb-legacy-writable-1', error: 'Max turns (30) exceeded',
+  });
+  const j6 = scheduler.continueAgent(legacyWritable.id, 'continue legacy', 'codebuddy', { write: true, review: 'full-access' });
+  const d6 = await waitDone(j6.id);
+  assert.equal(d6.state, 'done');
+  assert.equal(d6.resumeSessionId, 'cb-legacy-writable-1');
+  assert.equal(d6.permissionUpgraded, undefined);
+  assert.ok(launches[5].args.includes('--resume') && launches[5].args.includes('cb-legacy-writable-1'));
 });
 
 test('extractCodeBuddyTurnCost reads exact per-turn credits and persists via context.cost', async () => {

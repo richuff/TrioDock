@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const allowed = [
-  'readFile', 'openPath', 'serverInfo',
+  'readFile', 'listWorkspaceFiles', 'openPath', 'serverInfo',
   'preview', 'releasePreview', 'snapshot', 'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory', 'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'workspaceSharing', 'removeWorkspace', 'pickExecutable',
   'route', 'preferences', 'claudeKey', 'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin', 'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported', 'cancel', 'retry', 'approve',
   'pickAttachments', 'pasteAttachment', 'claudeModels', 'antigravityModels', 'codexModels', 'opencodeModels', 'codebuddyModels', 'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff', 'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy', 'chrome',

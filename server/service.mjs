@@ -1,6 +1,6 @@
 import { homedir, tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join, basename, parse, relative, isAbsolute } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { z } from 'zod';
@@ -600,7 +600,7 @@ export function createTrioDockService({
     },
     preferences: input => {
       const prefPage = z.enum(['board', 'flow', 'agents', 'inbox', 'settings', ...agents]);
-      const { composerModel, composerPermission, agentProject, layout, readMarker, ...changes } = z.object({
+      const { composerModel, composerPermission, agentProject, layout, readMarker, pinnedConversation, conversationTitle, ...changes } = z.object({
         motion: z.boolean(),
         theme: z.enum(['system', 'light', 'dark']),
         lastPage: prefPage,
@@ -620,6 +620,8 @@ export function createTrioDockService({
           artifactWidth: z.number().int().min(320).max(1200).optional(),
         }),
         readMarker: z.object({ id: z.string().max(170), updated: z.string().max(80) }),
+        pinnedConversation: z.object({ key: z.string().min(1).max(170), pinned: z.boolean() }),
+        conversationTitle: z.object({ key: z.string().min(1).max(170), title: z.string().max(120) }),
       }).partial().parse(input);
       const next = { ...prefs(), ...changes };
       if (composerModel) {
@@ -639,6 +641,19 @@ export function createTrioDockService({
       if (readMarker) {
         const entries = Object.entries({ ...next.readMarkers, [readMarker.id]: readMarker.updated });
         next.readMarkers = Object.fromEntries(entries.slice(-300));
+      }
+      if (pinnedConversation) {
+        const set = new Set(Array.isArray(next.pinnedConversations) ? next.pinnedConversations : []);
+        if (pinnedConversation.pinned) set.add(pinnedConversation.key);
+        else set.delete(pinnedConversation.key);
+        next.pinnedConversations = [...set].slice(-100);
+      }
+      if (conversationTitle) {
+        const map = { ...(next.conversationTitles && typeof next.conversationTitles === 'object' ? next.conversationTitles : {}) };
+        const cleaned = conversationTitle.title.trim();
+        if (cleaned) map[conversationTitle.key] = cleaned;
+        else delete map[conversationTitle.key];
+        next.conversationTitles = Object.fromEntries(Object.entries(map).slice(-300));
       }
       store.set('preferences', next);
       changed();
@@ -872,6 +887,48 @@ export function createTrioDockService({
       const result = await platform.openPath(job.cwd);
       if (result) throw new Error(result);
     },
+    listWorkspaceFiles: async (workspaceId, query = '') => {
+      const ws = workspaces().find(item => item.id === workspaceId);
+      if (!ws?.path) return [];
+      const root = await realpath(ws.path).catch(() => null);
+      if (!root) return [];
+      const ignoreDirs = new Set(['node_modules', '.git', 'dist', 'out', 'release', 'build', 'target', '__pycache__', '.next', '.cache', '.turbo', 'coverage', '.venv', 'venv']);
+      const binaryExts = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.pdf', '.zip', '.tar', '.gz', '.7z', '.exe', '.dll', '.so', '.dylib', '.woff', '.woff2', '.ttf', '.eot', '.mp3', '.mp4', '.mov', '.avi', '.sqlite', '.db', '.bin', '.lock']);
+      const found = [];
+      const q = String(query || '').trim().toLocaleLowerCase();
+      const queue = [{ dir: root, depth: 0 }];
+      let head = 0;
+      let scanned = 0;
+      while (head < queue.length && scanned < 2000 && found.length < 240) {
+        const { dir, depth } = queue[head++];
+        const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+          if (++scanned > 2000) break;
+          const name = entry.name;
+          if (name === '.DS_Store' || name === 'Thumbs.db') continue;
+          if (entry.isDirectory()) {
+            if (ignoreDirs.has(name) || depth >= 5) continue;
+            queue.push({ dir: join(dir, name), depth: depth + 1 });
+          } else if (entry.isFile()) {
+            const ext = parse(name).ext.toLowerCase();
+            if (binaryExts.has(ext) || name.endsWith('.min.js') || name.endsWith('.min.css') || name.endsWith('.map')) continue;
+            const full = join(dir, name);
+            const rel = relative(root, full).replaceAll('\\', '/');
+            if (q && !rel.toLocaleLowerCase().includes(q)) continue;
+            found.push({ path: rel, name, abs: full });
+          }
+        }
+      }
+      found.sort((a, b) => {
+        if (q) {
+          const ab = a.name.toLocaleLowerCase().includes(q) ? 0 : 1;
+          const bb = b.name.toLocaleLowerCase().includes(q) ? 0 : 1;
+          if (ab !== bb) return ab - bb;
+        }
+        return a.path.length - b.path.length || a.path.localeCompare(b.path);
+      });
+      return found.slice(0, 32).map(({ path: p, name }) => ({ path: p, name }));
+    },
     readFile: async (targetPath, workspaceId) => {
       try {
         const resolved = normalizeTargetPath(targetPath, workspaceId);
@@ -951,6 +1008,9 @@ export function createTrioDockService({
     await mkdir(claudeProfile, { recursive: true });
     scheduler = new Scheduler(store, {
       hub,
+      notify: payload => {
+        if (!closed) events.emit('job-attention', payload);
+      },
       claudeProfile,
       nodePath: () => nodePath,
       packagedRuntime,

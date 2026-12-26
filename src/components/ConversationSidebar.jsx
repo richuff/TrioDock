@@ -1,5 +1,5 @@
-import React, { useId, useMemo, useState } from 'react';
-import { Archive, ChevronDown, ChevronRight, Clock, Folder, FolderOpen, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
+import React, { useId, useMemo, useRef, useState } from 'react';
+import { Archive, ChevronDown, ChevronRight, Clock, Folder, FolderOpen, Pencil, Pin, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
 import { api } from '../client/api';
 import { conversationsFor, displayProjectName, groupConversations, isUtilityDirectory, projectsFor } from '../state/conversations';
 
@@ -45,11 +45,18 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   const [openScheduledGroups, setOpenScheduledGroups] = useState(() => new Set());
   const [showNoise, setShowNoise] = useState(false);
   const [showOtherProjects, setShowOtherProjects] = useState(false);
+  const [renamingKey, setRenamingKey] = useState('');
+  const [renameDraft, setRenameDraft] = useState('');
+  const renameDoneRef = useRef(false);
   const projectsId = useId();
+  const pinnedSet = useMemo(() => new Set(Array.isArray(snapshot.preferences?.pinnedConversations) ? snapshot.preferences.pinnedConversations : []), [snapshot.preferences?.pinnedConversations]);
+  const rawTitles = snapshot.preferences?.conversationTitles;
+  const titleMap = useMemo(() => (rawTitles && typeof rawTitles === 'object' ? rawTitles : {}), [rawTitles]);
 
   const threads = useMemo(
-    () => conversationsFor(agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives || {}),
-    [agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives],
+    () => conversationsFor(agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives || {})
+      .map(t => (titleMap[t.key] ? { ...t, rawTitle: t.rawTitle || t.title, title: titleMap[t.key] } : t)),
+    [agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives, titleMap],
   );
   const term = query.trim().toLocaleLowerCase();
   const visible = threads.filter(thread =>
@@ -73,7 +80,8 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   // vs empty / utility directories (e.g. Downloads, zero real chats).
   const { activeProjects, otherProjects } = useMemo(() => {
     const withCounts = rawProjects.map(item => {
-      const items = unarchived.filter(t => t.workspaceId === item.id);
+      const items = unarchived.filter(t => t.workspaceId === item.id)
+        .sort((a, b) => (pinnedSet.has(b.key) ? 1 : 0) - (pinnedSet.has(a.key) ? 1 : 0) || (b.updated || '').localeCompare(a.updated || ''));
       const latest = items[0]?.updated || items[0]?.created || '';
       const utility = isUtilityDirectory(item.path) && !item.manualAgents?.includes(agent);
       return { item, items, latest, utility };
@@ -91,7 +99,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
     }
     active.sort((a, b) => (b.latest || '').localeCompare(a.latest || '') || b.items.length - a.items.length);
     return { activeProjects: active, otherProjects: other };
-  }, [rawProjects, unarchived, projectId, agent, term]);
+  }, [rawProjects, unarchived, projectId, agent, term, pinnedSet]);
 
   function toggleFold(id, currentlyExpanded) {
     setFolds(previous => {
@@ -106,22 +114,62 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
     requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
   }
 
+  function commitRename(key) {
+    if (renameDoneRef.current) return;
+    renameDoneRef.current = true;
+    const next = renameDraft.trim();
+    setRenamingKey('');
+    setRenameDraft('');
+    void perform(() => api.preferences({ conversationTitle: { key, title: next } }));
+  }
+
   function row(thread) {
     const isLive = activeStates.has(thread.state);
     const isWarn = attentionStates.has(thread.state);
+    const isPinned = pinnedSet.has(thread.key);
     const meta = shortTime(thread.updated || thread.created);
-    return <div className="chat-conversation-row" key={thread.key}>
+    if (renamingKey === thread.key) {
+      return <div className="chat-conversation-row" key={thread.key}>
+        <input
+          autoFocus
+          className="sidebar-rename-input"
+          aria-label="重命名对话"
+          value={renameDraft}
+          maxLength={120}
+          onChange={e => setRenameDraft(e.target.value)}
+          onBlur={() => commitRename(thread.key)}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); commitRename(thread.key); }
+            if (e.key === 'Escape') { e.preventDefault(); renameDoneRef.current = true; setRenamingKey(''); setRenameDraft(''); }
+          }}
+        />
+      </div>;
+    }
+    return <div className={'chat-conversation-row' + (isPinned ? ' is-pinned' : '')} key={thread.key}>
       <button type="button" className="nav-item project chat-title" title={thread.rawTitle && thread.rawTitle !== thread.title ? `${thread.title}\n（原：${thread.rawTitle}）` : thread.title}
         aria-current={selectedKey === thread.key ? 'true' : undefined}
         onClick={() => choose({ workspaceId: projectIds.has(thread.workspaceId) ? thread.workspaceId : projectId, taskId: thread.id })}>
         {(isLive || isWarn) && <span className={`chat-status-dot ${isLive ? 'live' : 'warn'}`} aria-hidden="true" />}
+        {isPinned && <Pin size={11} className="chat-pin-icon" aria-hidden="true" />}
         <span>{highlightMatch(thread.title, term)}</span>
         {meta && <small className="chat-row-meta">{meta}</small>}
       </button>
-      {!thread.archived && <button type="button" className="icon-button tiny chat-row-action" title="归档对话" aria-label={'归档对话 ' + thread.title}
-        onClick={() => perform(() => api.setConversationArchive(thread.key, true), '已归档，可在设置中恢复')}>
-        <Archive size={13} />
-      </button>}
+      {!thread.archived && <div className="chat-row-actions">
+        <button type="button" className={'icon-button tiny chat-row-action' + (isPinned ? ' is-active' : '')}
+          title={isPinned ? '取消置顶' : '置顶对话'} aria-label={(isPinned ? '取消置顶 ' : '置顶对话 ') + thread.title}
+          onClick={() => perform(() => api.preferences({ pinnedConversation: { key: thread.key, pinned: !isPinned } }))}>
+          <Pin size={12} />
+        </button>
+        <button type="button" className="icon-button tiny chat-row-action"
+          title="重命名对话" aria-label={'重命名对话 ' + thread.title}
+          onClick={() => { renameDoneRef.current = false; setRenamingKey(thread.key); setRenameDraft(thread.title); }}>
+          <Pencil size={12} />
+        </button>
+        <button type="button" className="icon-button tiny chat-row-action" title="归档对话" aria-label={'归档对话 ' + thread.title}
+          onClick={() => perform(() => api.setConversationArchive(thread.key, true), '已归档，可在设置中恢复')}>
+          <Archive size={12} />
+        </button>
+      </div>}
     </div>;
   }
 

@@ -57,7 +57,7 @@ export async function runCodeBuddy(file, job, context, mcp) {
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
     '--include-partial-messages',
-    '--max-turns', '120',
+    '--max-turns', '500',
     ...(job.write
       ? ['--permission-mode', fullAccess ? 'bypassPermissions' : autoApprove ? 'acceptEdits' : 'default']
       : ['--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep']),
@@ -121,6 +121,9 @@ export async function runCodeBuddy(file, job, context, mcp) {
   if (status.code !== 0 || result?.is_error || result?.subtype !== 'success') {
     const errList = Array.isArray(result?.errors) ? result.errors.join('\n') : (result?.errors ? String(result.errors) : '');
     const detail = errList || result?.result || status.diagnostic || 'CodeBuddy 执行未完成（未收到完成帧）';
+    if (result?.subtype === 'error_max_turns') {
+      throw new Error(`已达到单轮最大工具步数上限（${detail}），点击「继续执行」可保留当前进度接着完成`);
+    }
     throw new Error(detail);
   }
   context.resumeSupport?.(true, 'stream-json');

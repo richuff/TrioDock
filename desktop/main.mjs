@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createTrioDockService } from '../server/service.mjs';
@@ -74,6 +74,9 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', event => event.preventDefault());
+  win.on('focus', () => {
+    if (win && !win.isDestroyed()) win.flashFrame(false);
+  });
   win.once('ready-to-show', () => win.show());
   return win.loadFile(join(distDir, 'index.html'));
 }
@@ -109,6 +112,30 @@ else {
       if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
         win.webContents.send('triodock:claude-terminal', payload);
       }
+    });
+    const attentionAgentNames = {
+      claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy',
+    };
+    service.events.on('job-attention', payload => {
+      if (!win || win.isDestroyed() || win.isFocused()) return;
+      try { win.flashFrame(true); } catch {}
+      try {
+        if (!Notification.isSupported()) return;
+        const name = attentionAgentNames[payload?.agent] || payload?.agent || 'Agent';
+        const title = payload?.kind === 'done' ? `${name} 已完成`
+          : payload?.kind === 'failed' ? `${name} 执行失败`
+          : payload?.kind === 'approval' ? `${name} 等待审批`
+          : `${name} 等待写入授权`;
+        const body = [payload?.title, payload?.detail].filter(Boolean).join(' · ').slice(0, 140) || '点击返回 TrioDock 查看详情';
+        const note = new Notification({ title, body, silent: false });
+        note.on('click', () => {
+          if (!win || win.isDestroyed()) return;
+          if (win.isMinimized()) win.restore();
+          win.show();
+          win.focus();
+        });
+        note.show();
+      } catch {}
     });
 
     await service.start();

@@ -219,6 +219,11 @@ export function RunBlocks({
                   <span className="changes-remove">−{dCounts.removed}</span>
                 </span>
               )}
+              {(block.kind === 'tool' || block.kind === 'terminal') && (
+                <span className={`run-block-ok-dot ${block.failed ? 'is-failed' : 'is-ok'}`} aria-hidden="true">
+                  {block.failed ? <X size={11} /> : <Check size={11} />}
+                </span>
+              )}
               <ChevronRight size={13} className="run-block-chevron" aria-hidden="true" />
             </summary>
             <div className="run-block-body">

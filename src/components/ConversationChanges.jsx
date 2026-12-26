@@ -194,6 +194,8 @@ export function ConversationChanges({
     </div>
 
     {turns.length > 0 && <select aria-label="选择变更轮次" value={activeTurn?.id || ''} onChange={event => {
+      setUsingExternalPreview(false);
+      onClearPreview?.();
       selectTurn(event.target.value);
       setSelection(null);
     }}>

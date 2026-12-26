@@ -117,6 +117,7 @@ export class Scheduler {
       return created;
     });
     this.hub?.syncJob?.(job, { manual: '等待在 Claude Desktop 中发送', permission: '等待批准写入', queued: '任务已加入队列' }[state]);
+    if (state === 'permission') this.notify?.({ kind: 'permission', job, title: job.title, agent: job.agent });
     if (!deferStart) { this.changed(); this.pump(); }
     return job;
   }
@@ -204,7 +205,7 @@ export class Scheduler {
         ? conversation.filter(item => !item.write).flatMap(item => [item.sessionId, item.resumeSessionId]).filter(Boolean)
         : [],
     );
-    const resumed = conversation.find(item => item.sessionId && (item.agent === 'codex' || item.agent === 'claude' || item.resumable) &&
+    const resumed = conversation.find(item => item.sessionId && (item.agent === 'codex' || item.agent === 'claude' || item.agent === 'codebuddy' || item.resumable) &&
       !poisonedCodeBuddySessions.has(item.sessionId) &&
       (!write || item.agent !== 'antigravity' || (!changesAgyWorkspace && item.resumeTransport === 'acp' && item.cwd === parent.cwd)));
     const permissionUpgraded = Boolean(parent.agent === 'codebuddy' && write && !resumed && poisonedCodeBuddySessions.size > 0);
@@ -354,6 +355,7 @@ export class Scheduler {
           record('pending');
           worker.approvals.push({ detail: { ...detail, requestId }, reply, record });
           this.update(id, { state: 'approval', approval: worker.approvals[0].detail }, '等待你的审批');
+          this.notify?.({ kind: 'approval', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: detail.command || detail.method });
         },
       };
       if (worker.job.permissionUpgraded) {
@@ -379,7 +381,10 @@ export class Scheduler {
       const changes = job.isolated && job.write ? await this.collectChanges(job, log) : '';
       if (!worker.canceled) this.finish(job, output, changes);
     } catch (error) {
-      if (!worker.canceled) this.update(id, { state: 'failed', error: error.message, output: worker.output, approval: null }, error.message);
+      if (!worker.canceled) {
+        this.update(id, { state: 'failed', error: error.message, output: worker.output, approval: null }, error.message);
+        this.notify?.({ kind: 'failed', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: error.message });
+      }
     } finally {
       clearTimeout(worker.timer);
       for (const pending of worker.approvals.splice(0)) {
@@ -433,7 +438,9 @@ export class Scheduler {
       this.recordHandoff(next);
       this.hub?.syncJob?.(next, '等待 Antigravity 复核');
     });
-    this.hub?.syncJob?.(this.store.job(job.id), '任务已完成');
+    const doneJob = this.store.job(job.id);
+    this.hub?.syncJob?.(doneJob, '任务已完成');
+    this.notify?.({ kind: 'done', job: doneJob, title: doneJob.title, agent: doneJob.agent });
     this.changed();
   }
 

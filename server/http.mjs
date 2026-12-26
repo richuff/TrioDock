@@ -24,7 +24,7 @@ const MIME_TYPES = {
 const COOKIE_NAME = 'triodock_token';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const ALLOWED_WEB_ACTIONS = new Set([
-  'readFile', 'openPath', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
+  'readFile', 'listWorkspaceFiles', 'openPath', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
   'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory',
   'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState',
   'workspaceSharing', 'removeWorkspace', 'pickExecutable', 'route', 'preferences', 'claudeKey',

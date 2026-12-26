@@ -851,21 +851,37 @@ main,
 .chat-project-heading {
   position: relative;
 }
-.chat-conversation-row .chat-row-action,
-.chat-project-heading .chat-row-action {
+.chat-conversation-row .chat-row-actions,
+.chat-project-heading > .chat-row-action {
   opacity: 0;
-  width: 24px;
   position: absolute;
   right: 4px;
   top: 50%;
   transform: translateY(-50%);
   background: var(--selection);
+  border-radius: 6px;
+  padding: 1px;
   transition: opacity 110ms ease;
 }
-.chat-conversation-row:hover .chat-row-action,
-.chat-conversation-row:focus-within .chat-row-action,
-.chat-project-heading:hover .chat-row-action,
-.chat-project-heading:focus-within .chat-row-action {
+.chat-project-heading > .chat-row-action {
+  width: 24px;
+  padding: 0;
+}
+.chat-conversation-row .chat-row-actions .chat-row-action {
+  position: static;
+  transform: none;
+  opacity: 1;
+  width: 22px;
+  height: 22px;
+  background: transparent;
+}
+.chat-conversation-row .chat-row-actions .chat-row-action:hover {
+  background: var(--hover);
+}
+.chat-conversation-row:hover .chat-row-actions,
+.chat-conversation-row:focus-within .chat-row-actions,
+.chat-project-heading:hover > .chat-row-action,
+.chat-project-heading:focus-within > .chat-row-action {
   opacity: 1;
 }
 .chat-conversation-row .chat-title,

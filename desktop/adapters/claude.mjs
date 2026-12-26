@@ -3,6 +3,28 @@ import { worker } from '../process.mjs';
 const maxResult = 120000;
 const redact = (text, key) => (key ? String(text).replaceAll(key, '[REDACTED]') : String(text));
 
+export function extractClaudeTurnCost(result) {
+  if (!result || typeof result !== 'object') return null;
+  const usage = result.usage && typeof result.usage === 'object' ? result.usage : null;
+  const inputTokens = Number.isFinite(usage?.input_tokens) ? usage.input_tokens : null;
+  const outputTokens = Number.isFinite(usage?.output_tokens) ? usage.output_tokens : null;
+  const cacheReadTokens = Number.isFinite(usage?.cache_read_input_tokens) ? usage.cache_read_input_tokens : null;
+  const costUsd = typeof result.total_cost_usd === 'number' && Number.isFinite(result.total_cost_usd)
+    ? Math.round(result.total_cost_usd * 100000) / 100000
+    : null;
+  const durationMs = Number.isFinite(result.duration_ms) ? result.duration_ms : null;
+  if (costUsd === null && inputTokens === null && outputTokens === null) return null;
+  return {
+    credits: null,
+    costUsd,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    durationMs,
+    model: result.modelUsage && typeof result.modelUsage === 'object' ? Object.keys(result.modelUsage)[0] || null : null,
+  };
+}
+
 export async function runClaude(file, job, context, key, mcp) {
   let result;
   let output = '';
@@ -16,7 +38,7 @@ export async function runClaude(file, job, context, key, mcp) {
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
     '--include-partial-messages',
-    '--max-turns', '120',
+    '--max-turns', '200',
     ...(job.write
       ? [
           '--permission-mode', fullAccess ? 'bypassPermissions' : autoApprove ? 'acceptEdits' : 'default',
@@ -89,7 +111,10 @@ export async function runClaude(file, job, context, key, mcp) {
       }
       if (message.type === 'control_response') return;
       context.stream.claude(message);
-      if (message.type === 'system' && message.subtype === 'init') context.session(message.session_id);
+      if (message.type === 'system' && message.subtype === 'init') {
+        context.session(message.session_id);
+        context.resumeSupport?.(true, 'stream-json');
+      }
       if (message.type === 'stream_event' && message.event?.delta?.type === 'text_delta') {
         output = (output + message.event.delta.text).slice(-maxResult);
         context.output(output);
@@ -107,6 +132,8 @@ export async function runClaude(file, job, context, key, mcp) {
       }
       if (message.type === 'result') {
         result = message;
+        const cost = extractClaudeTurnCost(message);
+        if (cost) context.cost?.(cost);
         try { proc.end(); } catch {}
       }
     },
@@ -126,6 +153,9 @@ export async function runClaude(file, job, context, key, mcp) {
   if (status.code !== 0 || result?.is_error || result?.subtype !== 'success') {
     const errList = Array.isArray(result?.errors) ? result.errors.join('\n') : (result?.errors ? String(result.errors) : '');
     const detail = errList || result?.result || status.diagnostic || 'Claude 执行未完成';
+    if (result?.subtype === 'error_max_turns') {
+      throw new Error(redact(`已达到单轮最大工具步数上限（${detail}），点击「继续执行」可保留当前进度接着完成`, key));
+    }
     throw new Error(redact(detail, key));
   }
   context.resumeSupport?.(true, 'stream-json');
