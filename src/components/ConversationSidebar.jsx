@@ -1,0 +1,253 @@
+import React, { useId, useMemo, useState } from 'react';
+import { Archive, ChevronDown, ChevronRight, Clock, Folder, FolderOpen, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
+import { api } from '../client/api';
+import { conversationsFor, displayProjectName, groupConversations, isUtilityDirectory, projectsFor } from '../state/conversations';
+
+const activeStates = new Set(['queued', 'running', 'approval', 'stopping']);
+const attentionStates = new Set(['approval', 'permission', 'gate', 'manual', 'failed', 'interrupted']);
+const MAX_VISIBLE_PER_PROJECT = 6;
+
+function shortTime(iso) {
+  if (!iso) return '';
+  const diff = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(diff) || diff < 0) return '';
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return '刚刚';
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d`;
+  return new Date(iso).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+}
+
+function loadFoldState() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('triodock:sidebar-folds') || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function ConversationSidebar({ agent, snapshot, projectId, selectedId, query, cloudProject, choose, pick, perform }) {
+  const [folds, setFolds] = useState(loadFoldState);
+  const [expandedProjects, setExpandedProjects] = useState(() => new Set());
+  const [showScheduled, setShowScheduled] = useState(false);
+  const [openScheduledGroups, setOpenScheduledGroups] = useState(() => new Set());
+  const [showNoise, setShowNoise] = useState(false);
+  const [showOtherProjects, setShowOtherProjects] = useState(false);
+  const projectsId = useId();
+
+  const threads = useMemo(
+    () => conversationsFor(agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives || {}),
+    [agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives],
+  );
+  const term = query.trim().toLocaleLowerCase();
+  const visible = threads.filter(thread =>
+    (!cloudProject || thread.workspaceName === cloudProject) &&
+    (!term || thread.title.toLocaleLowerCase().includes(term) || thread.workspaceName?.toLocaleLowerCase().includes(term)));
+
+  const unarchivedAll = visible.filter(thread => !thread.archived);
+  const archived = visible.filter(thread => thread.archived);
+  const { normal: unarchived, scheduled, noise } = useMemo(
+    () => groupConversations(unarchivedAll),
+    [unarchivedAll],
+  );
+
+  const rawProjects = projectsFor(snapshot, agent);
+  const projectIds = new Set(rawProjects.map(item => item.id));
+  const unassigned = unarchived.filter(thread => !projectIds.has(thread.workspaceId));
+  const selectedKey = threads.find(thread => thread.id === selectedId || thread.latestId === selectedId)?.key
+    || snapshot.jobs.find(job => job.id === selectedId)?.conversationId;
+
+  // Split projects into active (have real normal conversations or manually selected)
+  // vs empty / utility directories (e.g. Downloads, zero real chats).
+  const { activeProjects, otherProjects } = useMemo(() => {
+    const withCounts = rawProjects.map(item => {
+      const items = unarchived.filter(t => t.workspaceId === item.id);
+      const latest = items[0]?.updated || items[0]?.created || '';
+      const utility = isUtilityDirectory(item.path) && !item.manualAgents?.includes(agent);
+      return { item, items, latest, utility };
+    });
+    const active = [];
+    const other = [];
+    for (const entry of withCounts) {
+      if ((entry.items.length > 0 && !entry.utility) || entry.item.id === projectId || entry.item.manualAgents?.includes(agent)) {
+        active.push(entry);
+      } else {
+        other.push(entry);
+      }
+    }
+    active.sort((a, b) => (b.latest || '').localeCompare(a.latest || '') || b.items.length - a.items.length);
+    return { activeProjects: active, otherProjects: other };
+  }, [rawProjects, unarchived, projectId, agent]);
+
+  function toggleFold(id, currentlyExpanded) {
+    setFolds(previous => {
+      const next = { ...previous, [id]: !currentlyExpanded };
+      try { localStorage.setItem('triodock:sidebar-folds', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }
+
+  function newChat(workspaceId) {
+    choose({ workspaceId, taskId: null });
+    requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+  }
+
+  function row(thread) {
+    const isLive = activeStates.has(thread.state);
+    const isWarn = attentionStates.has(thread.state);
+    const meta = shortTime(thread.updated || thread.created);
+    return <div className="chat-conversation-row" key={thread.key}>
+      <button type="button" className="nav-item project chat-title" title={thread.rawTitle && thread.rawTitle !== thread.title ? `${thread.title}\n（原：${thread.rawTitle}）` : thread.title}
+        aria-current={selectedKey === thread.key ? 'true' : undefined}
+        onClick={() => choose({ workspaceId: projectIds.has(thread.workspaceId) ? thread.workspaceId : projectId, taskId: thread.id })}>
+        {(isLive || isWarn) && <span className={`chat-status-dot ${isLive ? 'live' : 'warn'}`} aria-hidden="true" />}
+        <span>{thread.title}</span>
+        {meta && <small className="chat-row-meta">{meta}</small>}
+      </button>
+      {!thread.archived && <button type="button" className="icon-button tiny chat-row-action" title="归档对话" aria-label={'归档对话 ' + thread.title}
+        onClick={() => perform(() => api.setConversationArchive(thread.key, true), '已归档，可在设置中恢复')}>
+        <Archive size={13} />
+      </button>}
+    </div>;
+  }
+
+  function renderProjectGroup({ item, items }) {
+    const hasOverride = Object.hasOwn(folds, item.id);
+    const defaultExpanded = items.length > 0 && (item.id === projectId || activeProjects.length <= 4);
+    const expanded = term ? items.length > 0 : (hasOverride ? folds[item.id] : defaultExpanded);
+    const showAll = expandedProjects.has(item.id) || Boolean(term);
+    const shownItems = showAll ? items : items.slice(0, MAX_VISIBLE_PER_PROJECT);
+    const hiddenCount = items.length - shownItems.length;
+    const FolderIcon = expanded ? FolderOpen : Folder;
+    const ChevronIcon = expanded ? ChevronDown : ChevronRight;
+    const threadsId = projectsId + '-' + item.id;
+    const label = displayProjectName(item, snapshot.workspaces);
+
+    return <section key={item.id} className="chat-project-group">
+      <div className="chat-project-heading">
+        <button type="button" className="nav-item project" title={item.name + '\n' + item.path} aria-pressed={projectId === item.id}
+          aria-expanded={expanded} aria-controls={threadsId}
+          onClick={() => {
+            toggleFold(item.id, expanded);
+            if (projectId !== item.id) choose({ workspaceId: item.id });
+          }}>
+          <ChevronIcon size={13} className="chat-project-chevron" />
+          <FolderIcon size={15} />
+          <span>{label}</span>
+          {items.length > 0 && <small className="chat-project-count">{items.length}</small>}
+        </button>
+        <button type="button" className="icon-button tiny chat-row-action" title="在此项目新建对话" aria-label={'在 ' + item.name + ' 新建对话'}
+          onClick={() => {
+            setFolds(previous => {
+              const next = { ...previous, [item.id]: true };
+              try { localStorage.setItem('triodock:sidebar-folds', JSON.stringify(next)); } catch {}
+              return next;
+            });
+            newChat(item.id);
+          }}><SquarePen size={14} /></button>
+      </div>
+      <div className="chat-project-disclosure" id={threadsId} inert={!expanded} data-expanded={expanded}>
+        <div className="chat-project-threads">
+          {shownItems.map(row)}
+          {hiddenCount > 0 && <button type="button" className="sidebar-show-more" onClick={() => setExpandedProjects(prev => new Set(prev).add(item.id))}>
+            展开其余 {hiddenCount} 条对话
+          </button>}
+          {!items.length && !term && <span className="muted small-text sidebar-empty-hint">暂无对话</span>}
+        </div>
+      </div>
+    </section>;
+  }
+
+  return <div className="workspace-list chat-tree" tabIndex={0} role="region" aria-label="项目和对话">
+    <div className="workspace-header chat-section">
+      <span>项目 ({activeProjects.length})</span>
+      <button className="icon-button tiny" title="添加项目" aria-label="导入工程" onClick={async () => {
+        const workspace = await pick(agent);
+        if (workspace) newChat(workspace.id);
+      }}><Plus size={15} /></button>
+    </div>
+
+    <div className="chat-projects">
+      {activeProjects.map(renderProjectGroup)}
+      {!activeProjects.length && <span className="muted small-text sidebar-empty-hint">暂无活跃项目</span>}
+    </div>
+
+    {unassigned.length > 0 && <>
+      <div className="workspace-header chat-section"><span>未归属对话 ({unassigned.length})</span></div>
+      <div className="chat-history">{unassigned.slice(0, term ? undefined : 8).map(row)}</div>
+    </>}
+
+    {scheduled.length > 0 && <div className="sidebar-bucket">
+      <button type="button" className="sidebar-bucket-toggle" aria-expanded={showScheduled || Boolean(term)} onClick={() => setShowScheduled(v => !v)}>
+        {showScheduled || term ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <Clock size={13} />
+        <span>定时任务</span>
+        <small>{scheduled.reduce((sum, g) => sum + g.items.length, 0)}</small>
+      </button>
+      {(showScheduled || term) && <div className="sidebar-bucket-body">
+        {scheduled.map(group => {
+          const isOpen = openScheduledGroups.has(group.key);
+          const count = group.items.length;
+          return <div key={group.key} className="sched-group">
+            <button type="button" className="nav-item project chat-title sched-row"
+              title={`${group.title}（共 ${count} 次运行）`}
+              onClick={() => {
+                if (count === 1) {
+                  choose({ workspaceId: projectIds.has(group.latest.workspaceId) ? group.latest.workspaceId : projectId, taskId: group.latest.id });
+                } else {
+                  setOpenScheduledGroups(prev => {
+                    const next = new Set(prev);
+                    if (next.has(group.key)) next.delete(group.key); else next.add(group.key);
+                    return next;
+                  });
+                }
+              }}>
+              <Repeat size={12} />
+              <span>{group.title}</span>
+              {count > 1 && <small className="sched-count">×{count}</small>}
+            </button>
+            {isOpen && count > 1 && <div className="sched-runs">
+              {group.items.map(run => <button key={run.key} type="button" className="sched-run-item"
+                aria-current={selectedKey === run.key ? 'true' : undefined}
+                onClick={() => choose({ workspaceId: projectIds.has(run.workspaceId) ? run.workspaceId : projectId, taskId: run.id })}>
+                <span>{run.workspaceName || '未绑定项目'}</span>
+                <small>{shortTime(run.updated || run.created)}</small>
+              </button>)}
+            </div>}
+          </div>;
+        })}
+      </div>}
+    </div>}
+
+    {otherProjects.length > 0 && <div className="sidebar-bucket">
+      <button type="button" className="sidebar-bucket-toggle" aria-expanded={showOtherProjects || Boolean(term)} onClick={() => setShowOtherProjects(v => !v)}>
+        {showOtherProjects || term ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <Folder size={13} />
+        <span>空项目与其他目录</span>
+        <small>{otherProjects.length}</small>
+      </button>
+      {(showOtherProjects || term) && <div className="sidebar-bucket-body">
+        {otherProjects.map(renderProjectGroup)}
+      </div>}
+    </div>}
+
+    {noise.length > 0 && <div className="sidebar-bucket muted-bucket">
+      <button type="button" className="sidebar-bucket-toggle" aria-expanded={showNoise || Boolean(term)} onClick={() => setShowNoise(v => !v)}>
+        {showNoise || term ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <SlidersHorizontal size={12} />
+        <span>系统与测试记录</span>
+        <small>{noise.length}</small>
+      </button>
+      {(showNoise || term) && <div className="sidebar-bucket-body">{noise.map(row)}</div>}
+    </div>}
+
+    {archived.length > 0 && <>
+      <div className="workspace-header chat-section"><span>已归档 ({archived.length})</span></div>
+      <div className="chat-history">{archived.map(row)}</div>
+    </>}
+  </div>;
+}

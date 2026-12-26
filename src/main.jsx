@@ -1,0 +1,1459 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  Activity, Archive, ArchiveRestore, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Asterisk, Bell, Check, ChevronRight,
+  CircleHelp, Clock3, Code2, Command, Copy, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
+  Layers3, Link2, ListTree, Minus, Plus, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
+  Terminal, Workflow, X,
+} from 'lucide-react';
+import { api, authenticateWeb, isDesktop } from './client/api';
+import { ProgressBoard } from './components/ProgressBoard';
+import { ProtocolDetails } from './components/ProtocolDetails.jsx';
+import { PanelLeft, Search, BookOpen } from 'lucide-react';
+import { ClaudeView } from './views/ClaudeView';
+import { AntigravityView } from './views/AntigravityView';
+import { CodexView, GitStatus } from './views/CodexView';
+import { OpenCodeView } from './views/OpenCodeView';
+import { CodeBuddyView } from './views/CodeBuddyView';
+import { useTimeline } from './components/useTimeline';
+import { PipelineMap } from './components/PipelineMap';
+import { PipelineEditor } from './components/PipelineEditor';
+import { ComposerToolbar } from './components/ComposerToolbar';
+import { ComposerProjectPicker } from './components/ComposerProjectPicker';
+import { AgentBalanceBadge, AgentBalanceSummary } from './components/AgentBalanceBadge';
+import { QuestionChoiceCard } from './components/QuestionChoiceCard';
+import { extractChoices } from './state/question-parser';
+import { HandoffBar } from './components/HandoffPopover';
+import { ConversationSidebar } from './components/ConversationSidebar';
+import { conversationId, conversationsFor, displayProjectName, isUtilityDirectory, projectsFor } from './state/conversations';
+import { NativeMessages, sourceNames } from './components/NativeConversation';
+import { ChatMessage } from './components/ChatMessage';
+import { ChangeSummary, ConversationChanges, turnFiles } from './components/ConversationChanges';
+import { ExecutionTrace, RunBlocks } from './components/RunBlocks';
+import { FileDiff } from 'lucide-react';
+import { Knowledge } from './components/Knowledge';
+import { useWorkbench, recalled, remember } from './state/workbench';
+import { RuiTooltipProvider, toast as ruiToast } from './vendor/richuff-ui/react/index.js';
+import './theme.css';
+import './vendor/richuff-ui/richuff-ui.css';
+import './richuff-theme.css';
+import './workbench.css';
+import './chat-controls.css';
+import './board.css';
+import './native-shells.css';
+const engineViews = { claude:ClaudeView, antigravity:AntigravityView, codex:CodexView, opencode:OpenCodeView, codebuddy:CodeBuddyView };
+const welcomes = {
+  claude:'今天，我们写点什么？',
+  antigravity:'今天想一起完成什么？',
+  codex:'今天要构建什么？',
+  opencode:'今天在终端里构建什么？',
+  codebuddy:'让 CodeBuddy 一起写代码。',
+};
+const starters = {
+  claude:['整理项目说明','起草设计文档','解释一段代码','优化文案结构'],
+  antigravity:['检查最近改动','审阅界面实现','排查当前报错'],
+  codex:[
+    { title:'梳理代码结构', desc:'分析模块边界与核心入口' },
+    { title:'检查测试覆盖', desc:'识别关键路径与缺失用例' },
+    { title:'审查未提交改动', desc:'查找潜在风险与回归点' },
+  ],
+  opencode:[
+    { title:'阅读仓库结构', desc:'快速定位核心文件与脚本' },
+    { title:'运行并修复报错', desc:'复现问题并给出最小补丁' },
+    { title:'补充单元测试', desc:'覆盖关键边界与异常路径' },
+  ],
+  codebuddy:['分析当前项目结构','排查最近改动风险','补充接口注释与类型','编写单元测试'],
+};
+
+const providers = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy' };
+const agentDefaults = { taskId: null, prompt: '', workspaceId: '', followUp: false };
+const agentHelp = {
+  claude: { mode: 'Claude Code CLI', intro: '在工作台直接对话、读写代码与执行命令，并支持本机项目与会话导入。', setup: '在设置中扫描或选择 Claude Code CLI 后即可使用（自动读取本机配置）。' },
+  antigravity: { mode: 'Antigravity CLI', intro: '复核实现、梳理改动，或检查测试覆盖。', setup: '在设置中选择已安装的 Antigravity CLI。' },
+  codex: { mode: 'Codex App Server', intro: '调查问题，或在独立 Git worktree 中修改代码。', setup: '在设置中选择 Codex CLI，并登录 TrioDock 的独立执行器。' },
+  opencode: { mode: 'OpenCode CLI', intro: '极简终端原生编程 Agent，自动导入 ~/.local/share/opencode 历史并支持多模型切换。', setup: '在设置中扫描或选择 opencode.exe 后即可使用（复用本机 OpenCode 配置）。' },
+  codebuddy: { mode: 'CodeBuddy CLI', intro: '腾讯 CodeBuddy 编程助手，兼容流式 JSON 会话与 ~/.codebuddy 历史导入。', setup: '在设置中扫描或选择 CodeBuddy CLI 后即可使用（复用本机 CodeBuddy 配置）。' },
+};
+const pages = { board: ['进度看板', LayoutGrid], flow: ['工作流', Workflow], agents: ['Agent', Activity], inbox: ['收件箱', Inbox], settings: ['设置', Settings2] };
+const states = {
+  blocked: ['等待上游', 'neutral'], gate: ['待确认方案', 'gold'], skipped: ['已跳过', 'neutral'],
+  queued: ['排队中', 'neutral'], running: ['执行中', 'green'], approval: ['待审批', 'gold'], stopping: ['正在取消', 'neutral'],
+  manual: ['待发送', 'gold'], permission: ['待授权', 'gold'], done: ['已完成', 'green'], failed: ['失败', 'red'], interrupted: ['已中断', 'red'], canceled: ['已取消', 'neutral'],
+};
+const inProgress = ['queued', 'running', 'approval', 'stopping'];
+const canCancel = [...inProgress, 'manual', 'permission', 'blocked', 'gate'];
+const needsAttention = ['gate', 'approval', 'manual', 'permission', 'failed', 'interrupted'];
+const canRetry = ['failed', 'interrupted', 'canceled'];
+const readableTime = value => value ? new Date(value).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+const NoticeContext = React.createContext(null);
+
+function Logo({ agent, size = '' }) {
+  return <span className={`provider-logo ${agent} ${size}`} aria-hidden="true">
+    {agent === 'claude' && <Asterisk strokeWidth={2.7} />}
+    {agent === 'antigravity' && <svg viewBox="0 0 24 24" fill="none"><path d="M4 18 9.7 7.5c1.1-2 3.5-2 4.6 0L20 18" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round"/><path d="M9.5 17.8c1.4-1.9 3.6-1.9 5 0" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>}
+    {agent === 'codex' && <Terminal strokeWidth={2.25} />}
+    {agent === 'opencode' && <Code2 strokeWidth={2.3} />}
+    {agent === 'codebuddy' && <Sparkles strokeWidth={2.15} />}
+  </span>;
+}
+
+function Button({ icon: Icon, children, variant = '', ...props }) {
+  return <button className={`button ${variant}`} {...props}>{Icon && <Icon size={15} />}{children}</button>;
+}
+
+function Status({ state }) {
+  const [label, color] = states[state] || [state, 'neutral'];
+  return <span className={`status ${color} ${state === 'running' ? 'live' : ''}`}><i />{label}</span>;
+}
+
+function Modal({ title, onClose, children }) {
+  const ref = React.useRef();
+  const notice = React.useContext(NoticeContext);
+  useEffect(() => { ref.current.showModal(); }, []);
+  return <dialog ref={ref} className="modal" onCancel={event => { event.preventDefault(); onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="modal-content">
+      <div className="modal-title"><h2>{title}</h2><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={18} /></button></div>
+      {notice && <div className={`modal-notice ${notice.error ? 'inline-notice' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.text}</div>}
+      {children}
+    </div>
+  </dialog>;
+}
+
+function CreateTask({ snapshot, initial, workspace, onClose, onSubmit, perform }) {
+  const pipeline = initial === 'pipeline';
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [agent, setAgent] = useState(pipeline ? 'claude' : initial === 'chain' ? 'codex' : initial || 'codex');
+  const [workspaceId, setWorkspaceId] = useState(workspace || snapshot.workspaces[0]?.id || '');
+  const [write, setWrite] = useState(initial === 'chain');
+  const [followUp, setFollowUp] = useState(initial === 'chain');
+  const [saving, setSaving] = useState(false);
+  const connection = snapshot.connections[agent];
+  const available = pipeline
+    ? ['claude', 'codex', 'antigravity'].every(key => snapshot.connections[key]?.automatic)
+    : connection?.automatic;
+  async function submit(event) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    setSaving(true);
+    await perform(async () => {
+      if (pipeline) {
+        await api.startPipeline({ workspaceId, requestId, prompt: fields.get('prompt') });
+        onSubmit(null);
+        return;
+      }
+      const job = await api.submit({ agent, workspaceId, title: fields.get('title'), prompt: fields.get('prompt'), write, followUp });
+      onSubmit(job);
+    });
+    setSaving(false);
+  }
+  return <Modal title={pipeline ? "启动预设流水线" : "新建任务"} onClose={onClose}><form className="task-form" onSubmit={submit}>
+    {pipeline ? <p>预设模板：Claude 拆解需求 → 人工确认方案 → Codex 在独立工作树实施 → Antigravity 复核（自定义 5 引擎流请点「编辑流水线」）</p> : <><label>执行 Agent</label>
+    <div className="agent-choices" aria-label="执行 Agent">
+      {Object.entries(providers).map(([key, name]) => <button key={key} type="button" aria-pressed={agent === key}
+        className={agent === key ? 'active' : ''} onClick={() => {
+          setAgent(key);
+          if (key !== 'codex') setFollowUp(false);
+        }}><Logo agent={key} size="small" />{name}</button>)}
+    </div></>}
+    <label htmlFor="workspace">工作区</label>
+    <div className="split"><select id="workspace" value={workspaceId} required onChange={event => setWorkspaceId(event.target.value)}>
+      <option value="">选择工作区</option>{snapshot.workspaces.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select><Button type="button" icon={FolderOpen} onClick={() => perform(async () => {
+      const result = await api.pickWorkspace(pipeline ? undefined : agent);
+      if (result) setWorkspaceId(result.id);
+    })}>添加</Button></div>
+    {!pipeline && <><label htmlFor="task-title">任务名称</label><input id="task-title" name="title" placeholder="例如，修复导出按钮" required maxLength={100} autoFocus /></>}
+    <label htmlFor="task-prompt">需要做什么？</label><textarea id="task-prompt" name="prompt" placeholder="描述预期结果，并写下需要参考的文件或验证条件。" required maxLength={pipeline ? 8000 : 12000} rows={4} />
+    <div className="checks">
+      <label><input type="checkbox" checked={write} onChange={event => setWrite(event.target.checked)} />在独立 Git worktree 中允许修改</label>
+      {agent === 'codex' && <label><input type="checkbox" checked={followUp} onChange={event => setFollowUp(event.target.checked)} />完成后交给 Antigravity 只读复核</label>}
+    </div>
+    {!available && <p className="inline-notice">{agent === 'codex' && connection.cli ? '请先在设置中登录 TrioDock 的独立 Codex 执行器。' : '请在设置中检查对应的应用或执行程序。'}</p>}
+    <footer><Button type="button" onClick={onClose}>取消</Button><Button icon={ArrowRight} variant="primary" disabled={saving || !available || (agent === 'codex' && followUp && !snapshot.connections.antigravity?.automatic)}>{saving ? '正在创建' : '创建任务'}</Button></footer>
+  </form></Modal>;
+}
+
+function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgentView, perform, collapsed }) {
+  const [query,setQuery]=useState('');
+  const [searchOpen,setSearchOpen]=useState(false);
+  const [nativeProject,setNativeProject]=useState('');
+  const readIds=useWorkbench(s=>s.byContext.read||null);
+  const projectId = agentView?.workspaceId || '';
+  const project=snapshot.workspaces.find(w=>w.id===projectId);
+  const alerts = snapshot.jobs.filter(job => needsAttention.includes(job.state)).length;
+  const running = snapshot.jobs.filter(job => inProgress.includes(job.state)).length;
+  const boardBadge = snapshot.hub?.stats?.blockedTasks > 0
+    ? snapshot.hub.stats.blockedTasks
+    : snapshot.hub?.stats?.workingAgents > 0 ? snapshot.hub.stats.workingAgents : 0;
+  const navItem = (key, [name, Icon]) => <button key={key}
+          className={`nav-item ${key === page ? 'selected' : ''}`} aria-current={key === page ? 'page' : undefined} onClick={() => onNav(key)}>
+          <Icon size={17} />{name}{key === 'inbox' && alerts > 0 && <span className="badge">{alerts}</span>}
+          {key === 'board' && boardBadge > 0 && <span className="badge">{boardBadge}</span>}
+        </button>;
+  return <>
+    <aside className="rail" aria-label="Agent 工作区">
+      <button className="brand-mark" aria-label="回到工作台" title="回到工作台" onClick={() => onNav('board')}><Layers3 size={21} strokeWidth={2.15} /></button>
+      <div className="rail-rule" />
+      {Object.entries(providers).map(([key, name], index) => {
+        const busy = snapshot.jobs.some(job => job.agent === key && inProgress.includes(job.state));
+        const unread=snapshot.jobs.filter(j=>{if(j.agent!==key||![...needsAttention,'done'].includes(j.state)||!j.updated)return false;let saved=readIds?.[j.id];if(!saved){try{saved=localStorage.getItem('read/'+j.id)}catch{}}return saved!==j.updated;}).length;
+        return <button key={key} className={`rail-app ${page === key ? 'current' : ''}`} onClick={() => onNav(key)}
+          aria-current={page === key ? 'page' : undefined} title={`${name} · Ctrl+${index + 1}`} aria-label={`切换到 ${name}`}>
+          <Logo agent={key} />{busy && <span className="busy-dot" />}{unread>0&&<span className="rail-count" aria-label={unread+' 个未读任务'}>{Math.min(99,unread)}</span>}
+        </button>;
+      })}
+      <div className="rail-rule" />
+      <div className="rail-workbench" aria-label="协同工具">
+        {Object.entries(pages).filter(([key]) => key !== 'settings').map(([key, [name, Icon]]) => {
+          const count = key === 'inbox' ? alerts : key === 'board' ? boardBadge : 0;
+          return <button key={key} className={`rail-tool ${page === key ? 'current' : ''}`} title={name} aria-label={name}
+            aria-current={page === key ? 'page' : undefined} onClick={() => onNav(key)}>
+            <Icon size={18} />{count > 0 && <span className="rail-tool-badge">{Math.min(99, count)}</span>}
+          </button>;
+        })}
+      </div>
+      <div className="rail-bottom">
+        <button className={`rail-tool ${page === 'settings' ? 'current' : ''}`} title="设置" aria-label="设置" onClick={() => onNav('settings')}><Settings2 size={18} /></button>
+      </div>
+    </aside>
+    <div className="sidebar-slot" inert={collapsed} id="workspace-sidebar">
+    <aside className={`sidebar ${agentView ? `chat-sidebar engine-${page}` : ''}`}>
+      {agentView ? <>
+        <div className="chat-sidebar-heading">
+          <strong>{page === 'codex' ? 'Codex' : providers[page]}</strong>
+          <button className="icon-button" title="搜索对话" aria-label="搜索最近对话" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); setQuery(''); }}><Search size={16} /></button>
+        </div>
+        <button className="native-new-btn" onClick={() => {
+          changeAgentView({ taskId: null });
+          requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+        }}>
+          {page === 'claude' && <><span className="new-icon-dot"><Plus size={14} strokeWidth={2.6} /></span><span>新建对话</span></>}
+          {page === 'antigravity' && <><SquarePen size={14} /><span>新建对话</span></>}
+          {page === 'codex' && <><SquarePen size={14} /><span>新线程</span><kbd>Ctrl+N</kbd></>}
+          {page === 'opencode' && <><SquarePen size={14} /><span>新建会话</span><kbd>Ctrl+N</kbd></>}
+          {page === 'codebuddy' && <><span className="new-icon-dot"><Plus size={14} strokeWidth={2.6} /></span><span>新建对话</span></>}
+        </button>
+        {searchOpen && <label className="sidebar-search-always"><Search size={13} /><input autoFocus placeholder="搜索对话…" aria-label="搜索对话" value={query} onChange={event => setQuery(event.target.value)} /></label>}
+        {page === 'claude' && <>
+          {snapshot.claudeImportedProjects.length > 0 && <select className="side-project" aria-label="Claude 导出的项目" value={nativeProject} onChange={event => setNativeProject(event.target.value)}>
+            <option value="">所有对话</option>
+            {snapshot.claudeImportedProjects.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>}
+          {project?.knowledge?.length > 0 && <Knowledge workspace={project} perform={perform} />}
+        </>}
+        <ConversationSidebar agent={page} snapshot={snapshot} projectId={projectId} selectedId={agentView.taskId} query={query}
+          cloudProject={nativeProject} choose={patch => { if (patch.workspaceId && !Object.hasOwn(patch, 'taskId')) setNativeProject(''); changeAgentView(patch); }} pick={pick} perform={perform} />
+      </> : <>
+        <div className="wordmark">TrioDock<span>工作台</span></div>
+        <nav aria-label="工作台页面">
+          {Object.entries(pages).filter(([key]) => key !== 'settings').map(([key, meta]) => navItem(key, meta))}
+        </nav>
+        <div className="workspace-header"><span>工作区</span><button className="icon-button tiny" title="添加工作区" aria-label="添加工作区" onClick={pick}><Plus size={16} /></button></div>
+        <button className={`nav-item project ${!workspace ? 'selected-project' : ''}`} onClick={() => onNav('flow', '')}><Layers3 size={15} />所有工作区</button>
+        <div className="workspace-list">{snapshot.workspaces
+          .filter(item => !isUtilityDirectory(item.path) || item.manualAgents?.length || item.id === workspace)
+          .sort((a, b) => (b.nativeAgents?.length || 0) - (a.nativeAgents?.length || 0))
+          .map(item => <button title={item.name + '\n' + item.path} className={`nav-item project ${workspace === item.id ? 'selected-project' : ''}`}
+          key={item.id} onClick={() => onNav(page === 'board' ? 'board' : 'flow', item.id)}><Folder size={15} /><span>{displayProjectName(item, snapshot.workspaces)}</span></button>)}</div>
+      </>}
+      <div className="sidebar-footer">
+        <span className={`system-dot${running ? ' running' : (agentView && page !== 'codex' && snapshot.connections[page]?.automatic ? ' ready' : '')}`} />
+        {agentView
+          ? (page === 'codex' ? 'Git worktree 隔离'
+            : page === 'claude' ? (snapshot.connections.claude?.automatic ? 'Claude Code · 已连接' : 'Claude Desktop')
+            : page === 'opencode' ? (snapshot.connections.opencode?.automatic ? 'OpenCode · 已就绪' : '待配置')
+            : page === 'codebuddy' ? (snapshot.connections.codebuddy?.automatic ? 'CodeBuddy · 已就绪' : '待配置')
+            : (snapshot.connections.antigravity?.automatic ? 'Antigravity · 已就绪' : '待配置'))
+          : (running ? `${running} 项任务进行中` : '本地工作台')}
+        {agentView && page === 'claude' && snapshot.connections.claude?.desktop && (
+          <button type="button" className="text-button ms-auto" title="打开官方 Claude Desktop" onClick={() => perform(() => api.openClaudeDesktop())}>桌面端</button>
+        )}
+      </div>
+    </aside>
+    </div>
+  </>;
+}
+
+function AgentCards({ snapshot, open, connect, openSettings, balances, simple = false }) {
+  return <div className={`agent-grid ${simple ? 'compact' : ''}`}>
+    {Object.entries(providers).map(([key, name]) => {
+      const connection = snapshot.connections[key] || {};
+      const job = snapshot.jobs.find(item => item.agent === key && canCancel.includes(item.state));
+      return <article className="agent-card" key={key}>
+        <div className="agent-card-heading"><Logo agent={key} /><div><h3>{name}</h3><span className="muted small-text">{agentHelp[key].mode}</span></div>
+          <button title={`打开 ${name} 工作区`} aria-label={`打开 ${name} 工作区`} className="icon-button ms-auto" onClick={() => open(key)}><ArrowRight size={17} /></button></div>
+        <div className="agent-card-bottom">
+          <span className="connection-status"><i className={connection.automatic ? 'connected' : ''} />{connection.automatic ? '执行器已配置' : '待配置执行器'}</span>
+          {job && <Status state={job.state} />}
+        </div>
+        <AgentBalanceSummary info={balances?.[key]} />
+        {!simple && <><div className="agent-current"><span>{job ? '当前任务' : '当前空闲'}</span><strong>{job?.title}</strong></div>
+          <div className="actions"><Button icon={Radio} onClick={() => connect(key)}>测试连接</Button><Button icon={Settings2} onClick={openSettings}>配置</Button></div>
+          {connection.check && <p className="check-result" data-ok={connection.check.ok}>{connection.check.text}</p>}</>}
+      </article>;
+    })}
+  </div>;
+}
+
+function Chain({ animated = false }) {
+  return <div className={`chain ${animated ? 'animated' : ''}`} aria-label="Claude Desktop、Codex、Antigravity 依次协作">
+    {['claude', 'codex', 'antigravity'].map((agent, index) => <React.Fragment key={agent}>
+      {index > 0 && <span className="chain-link"><ChevronRight size={14} /></span>}
+      <div className="chain-node"><Logo agent={agent} /><span>{agent === 'claude' ? 'Claude' : providers[agent]}</span></div>
+    </React.Fragment>)}
+  </div>;
+}
+
+function Rows({ jobs, onSelect }) {
+  return <div className="task-rows">{jobs.map(job => <button className="task-row" type="button" onClick={() => onSelect(job.id)} key={job.id}>
+  <Logo agent={job.agent} size="small" /><span className="task-name"><strong>{job.title}</strong><small>{job.workspaceName}{job.resumeSessionId ? ' · 继续会话' : job.parentId ? ' · 上游委派' : ''}</small></span>
+    <Status state={job.state} /><span className="task-date">{readableTime(job.updated)}</span><ChevronRight size={16} />
+  </button>)}</div>;
+}
+
+function handoffSource(job, jobsById) {
+  const agent = jobsById.get(job.parentId)?.agent || job.source;
+  return agent !== job.agent && Object.hasOwn(providers, agent) ? agent : null;
+}
+
+function FlowRuns({ jobs, jobsById, onSelect }) {
+  const pipelines = Map.groupBy(jobs.filter(job => job.pipelineId).reverse(), job => job.pipelineId);
+  const runs = jobs.filter(job => !job.pipelineId);
+  const nested = runs.filter(job => {
+    const parent = jobsById.get(job.parentId);
+    return parent && !parent.pipelineId && handoffSource(job, jobsById);
+  }).reverse();
+  const children = Map.groupBy(nested, job => job.parentId);
+  const childIds = new Set(nested.map(job => job.id));
+  const roots = runs.filter(job => !childIds.has(job.id) && (job.followUp || children.has(job.id) || handoffSource(job, jobsById)));
+  if (!roots.length && !pipelines.size) return <div className="empty"><span className="empty-icon"><GitBranch size={20} /></span><div><strong>暂无跨 Agent 工作流</strong><p>模板和跨 Agent 委派会在这里显示接力关系。</p></div></div>;
+  function branch(job) {
+    const from = handoffSource(job, jobsById);
+    const route = from ? `${providers[from]} → ${providers[job.agent]}` : providers[job.agent];
+    return <li key={job.id}><button className="flow-node" onClick={() => onSelect(job.id)}>
+      <Logo agent={job.agent} size="small" /><span className="task-name"><strong title={job.title}>{job.title}</strong>
+        <small>{[route, job.workspaceName].filter(Boolean).join(' · ')}</small></span><Status state={job.state} /><ChevronRight size={15} />
+    </button>
+      {children.has(job.id) && <ul>{children.get(job.id).map(branch)}</ul>}</li>;
+  }
+  return <>{[...pipelines].reverse().map(([id,nodes])=><PipelineMap key={id} nodes={nodes.map(j=>({id:j.id,engine:j.gate?null:j.agent,label:j.title,status:states[j.state]?.[0]}))} edges={nodes.flatMap(j=>(j.dependencies||[]).map(from=>({from,to:j.id})))} onSelect={onSelect}/>)}
+    {roots.length > 0 && <ul className="flow-runs">{roots.map(branch)}</ul>}</>;
+}
+
+function WorkflowPage({ snapshot, workspace, balances, onCreate, onSelect, open, settings, perform }) {
+  const [editing,setEditing]=useState(false);
+  const jobs = snapshot.jobs.filter(job => !workspace || job.workspaceId === workspace);
+  const jobsById = new Map(jobs.map(job => [job.id, job]));
+  const active = jobs.some(job => canCancel.includes(job.state) && (job.followUp || job.pipelineId || handoffSource(job, jobsById)));
+  return <section className="page" key="workflow">
+    <div className="page-heading"><div><h1>工作流</h1><p>在同一个地方派发任务、跟进进度和查看结果。</p></div><Button icon={Plus} variant="primary" onClick={() => onCreate()}>新建任务</Button></div>
+    <div className="feature-card">
+      <div className="feature-text"><span className="feature-tag"><GitBranch size={14} /> 协作模板</span><h2>让任务接着往下走</h2><p>内置 Claude → Codex → Antigravity 预设模板；点击「编辑流水线」也可编排 OpenCode 与 CodeBuddy。</p><Button icon={ArrowRight} onClick={() => onCreate('chain')}>Codex + 复核</Button> <Button icon={Workflow} onClick={() => onCreate('pipeline')}>预设流水线</Button> <Button aria-expanded={editing} onClick={() => setEditing(!editing)}>{editing ? '收起编辑器' : '编辑流水线'}</Button></div>
+      <Chain animated={active} />
+    </div>
+    {editing && <><div className="section-heading"><h2>流水线编辑器</h2></div><PipelineEditor {...{snapshot,workspace,perform}}/></>}
+    <div className="section-heading"><h2>Agent 连接</h2><button className="text-button" onClick={settings}>管理连接 <ArrowUpRight size={14} /></button></div>
+    <AgentCards snapshot={snapshot} open={open} balances={balances} simple />
+    <div className="section-heading"><h2>接力任务</h2></div>
+    <FlowRuns {...{ jobs, jobsById, onSelect }} />
+  </section>;
+}
+
+function InboxPage({ jobs, onSelect }) {
+  const items = jobs.filter(job => needsAttention.includes(job.state));
+  return <section className="page"><div className="page-heading"><div><h1>收件箱</h1><p>处理待发送任务、审批请求和运行问题。</p></div></div>
+    {items.length ? <Rows jobs={items} onSelect={onSelect} /> : <div className="empty"><span className="empty-icon"><Bell size={20} /></span><div><strong>没有待处理事项</strong><p>需要你处理的任务会出现在这里。</p></div></div>}
+  </section>;
+}
+
+function ArchiveSettings({ threads, onBack, openConversation, perform }) {
+  const [query, setQuery] = useState('');
+  const [engine, setEngine] = useState('');
+  const [restoring, setRestoring] = useState(null);
+  const search = useRef(null);
+  useEffect(() => { search.current.focus(); }, []);
+  const term = query.trim().toLocaleLowerCase();
+  const visible = threads.filter(thread => (!engine || thread.agent === engine) &&
+    [thread.title, thread.workspaceName].some(value => value?.toLocaleLowerCase().includes(term)));
+
+  return <section className="page archive-settings" aria-labelledby="archive-heading">
+    <div className="page-heading"><h1 id="archive-heading">归档对话</h1><Button icon={ArrowLeft} onClick={onBack}>返回设置</Button></div>
+    <div className="archive-filters">
+      <input ref={search} type="search" aria-label="搜索归档对话" placeholder="按标题或项目搜索" value={query} onChange={event => setQuery(event.target.value)} />
+      <select aria-label="按 Agent 筛选" value={engine} onChange={event => setEngine(event.target.value)}>
+        <option value="">全部 Agent</option>
+        {Object.entries(providers).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+      </select>
+    </div>
+    {visible.length ? <div className="settings-group">{visible.map(thread => <div className="settings-row" key={thread.key}>
+      <button type="button" className="archive-conversation" title={thread.title} onClick={() => openConversation(thread)}>
+        <Logo agent={thread.agent} size="small" /><span className="task-name"><strong>{thread.title}</strong>
+          <small>{[providers[thread.agent], thread.workspaceName, readableTime(thread.updated || thread.created)].filter(Boolean).join(' · ')}</small></span>
+      </button>
+      <Button icon={ArchiveRestore} aria-label={'恢复对话 ' + thread.title} disabled={restoring !== null} onClick={async () => {
+        setRestoring(thread.key);
+        try { await perform(() => api.setConversationArchive(thread.key, false), '对话已恢复'); }
+        finally { setRestoring(null); }
+      }}>{restoring === thread.key ? '恢复中…' : '恢复'}</Button>
+    </div>)}</div> : <div className="empty" role="status"><span className="empty-icon"><Archive size={20} /></span>
+      <strong>{threads.length ? '没有匹配的归档对话' : '暂无归档对话'}</strong>
+    </div>}
+  </section>;
+}
+
+function SettingsPage({ snapshot, perform, pick, connect, testing, openConversation }) {
+  const [key, setKey] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [scanSummary, setScanSummary] = useState('');
+  const [requestingLogin, setRequestingLogin] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [configuringMcp, setConfiguringMcp] = useState(false);
+  const archives = useMemo(() => Object.keys(providers).flatMap(agent =>
+    conversationsFor(agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives || {}).filter(thread => thread.archived))
+    .sort((left, right) => (right.updated || right.created || '').localeCompare(left.updated || left.created || '')),
+  [snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives]);
+  const preferences = snapshot.preferences;
+  const save = change => perform(() => api.preferences(change));
+  const copyConfig = agent => perform(async () => { await api.copy(await api.mcpConfig(agent)); }, 'MCP 配置已复制');
+  if (archiveOpen) return <ArchiveSettings threads={archives} onBack={() => setArchiveOpen(false)} {...{ perform, openConversation }} />;
+  return <section className="page settings-page"><div className="page-heading"><div><h1>设置</h1><p>应用、项目授权和外观集中在这一页。</p></div></div>
+    <div className="settings-group"><button type="button" className="settings-row archive-entry" onClick={() => setArchiveOpen(true)}>
+      <Archive size={17} /><strong>归档对话</strong><span className="muted small-text">{archives.length} 条</span><ChevronRight size={15} />
+    </button></div>
+    <h2 className="settings-title"><Link2 size={17} />连接<Button icon={RotateCcw} disabled={scanning} onClick={async () => {
+      setScanning(true);
+      try {
+        const installed = await perform(() => api.discover());
+        if (installed) setScanSummary(`已找到 ${Object.values(installed).filter(item => item.cli).length} 个执行器`);
+      } finally { setScanning(false); }
+    }}>{scanning ? '正在扫描…' : '扫描并配置'}</Button></h2>
+    {scanSummary && <p className="settings-scan-result muted" role="status">{scanSummary}</p>}
+    <div className="settings-group">{Object.entries(providers).map(([agent, name]) => {
+      const { cli, check, automatic, desktop, source, login } = snapshot.connections[agent];
+      const pendingLogin = login?.state === 'starting' || login?.state === 'waiting';
+      return <div className="settings-row connection" key={agent}><Logo agent={agent} /><div className="settings-info"><strong>{name}</strong>
+        <span>{[cli ? automatic ? '执行器已配置' : '执行器已找到，待登录或填写密钥' : '未发现 CLI', desktop ? `已检测到 ${desktop}` : ''].filter(Boolean).join(' · ')}</span>
+        {cli && <span className="connection-path" title={cli}>{source} · {cli}</span>}
+        {testing[agent] ? <span role="status">正在检查执行器…</span> : check && <span className="check-result" role="status" data-ok={check.ok}>{check.text}</span>}
+        {login && <span className="check-result" role="status" data-ok={login.state !== 'error'}>{login.text}</span>}
+        {snapshot.mcpRegistration?.[agent] && <span>{({
+          added: '接力 MCP 已登记，重启对应客户端后加载', registered: '接力 MCP 已登记',
+          updated: '接力 MCP 已自动更新为当前路径，重启对应客户端后生效',
+          conflict: '已有其他同名 MCP 配置', changed: '配置正在变更，请重试',
+          unavailable: '未发现 MCP 客户端', error: '无法写入 MCP 配置，检查文件格式后重试',
+        })[snapshot.mcpRegistration[agent]]}</span>}
+        {agent === 'claude' && snapshot.mcpRegistration?.claudeCode && <span>Claude Code CLI：{({
+          added: '已自动登记（重启后生效）', registered: '已登记',
+          updated: '已自动更新路径（重启后生效）', conflict: '已有其他同名 MCP 配置',
+          changed: '配置正在变更，请重试', unavailable: '未发现 CLI', error: '写入失败',
+        })[snapshot.mcpRegistration.claudeCode]}</span>}
+      </div><div className="actions">
+        <Button disabled={testing[agent]} onClick={() => connect(agent)}>{testing[agent] ? '测试中…' : '测试'}</Button>
+        <Button onClick={() => perform(() => api.pickExecutable(agent))}>选 CLI</Button>
+        {agent === 'codex' && cli && !automatic && (pendingLogin
+          ? <Button onClick={() => perform(() => api.cancelCodexLogin())}>取消登录</Button>
+          : <Button disabled={requestingLogin} onClick={async () => {
+            setRequestingLogin(true);
+            try { await perform(() => api.loginCodex()); }
+            finally { setRequestingLogin(false); }
+          }}>{requestingLogin ? '正在启动…' : '登录执行器'}</Button>)}
+        <Button icon={Copy} onClick={() => copyConfig(agent)}>MCP</Button>
+      </div></div>;
+    })}<form className="settings-row" onSubmit={event => { event.preventDefault(); perform(async () => { await api.claudeKey(key); setKey(''); }, 'Claude API Key 已加密保存'); }}>
+      <div className="settings-info"><strong>Claude 自动执行</strong><span>为工作台对话和自动工作流配置 Console API Key</span></div>
+      <input aria-label="Claude Console API Key" type="password" placeholder={snapshot.connections.claude.hasClaudeKey ? '已配置 API Key' : 'Console API Key（可选，留空复用本机 CLI）'} value={key} onChange={event => setKey(event.target.value)} autoComplete="off" maxLength={512} />
+      <Button disabled={!key.trim()}>保存</Button>{snapshot.connections.claude.hasClaudeKey && <Button type="button" onClick={() => perform(() => api.claudeKey(''), '已移除 API Key')}>移除</Button>}
+    </form></div>
+    <h2 className="settings-title"><Link2 size={17} />接力 MCP<Button icon={RotateCcw} disabled={configuringMcp} onClick={async () => {
+      setConfiguringMcp(true);
+      try { await perform(() => api.configureNativeMcp()); }
+      finally { setConfiguringMcp(false); }
+    }}>{configuringMcp ? '正在配置…' : '重新配置'}</Button></h2>
+    <p className="muted small-text">启动时为本机客户端登记 TrioDock。重启相应客户端以加载工具，并在下方授权项目。</p>
+    <h2 className="settings-title"><Clock3 size={17} />本机项目与对话</h2>
+    <div className="settings-group">
+      <div className="settings-row"><div className="settings-info">
+        <strong>启动时自动导入</strong>
+        <span role="status">{snapshot.nativeImport.running ? '正在读取本机记录…' :
+          Object.entries(providers).map(([agent, name]) => name + ' ' + snapshot.nativeChats.filter(chat => chat.agent === agent).length + ' 条').join(' · ')}</span>
+        {!snapshot.nativeImport.running && Object.keys(snapshot.nativeImport.errors).length > 0 &&
+          <span>部分来源暂时无法读取，保留上次导入记录。</span>}
+      </div><Button disabled={snapshot.nativeImport.running} onClick={() => perform(() => api.refreshNativeHistory())}>重新导入</Button></div>
+      <div className="settings-row"><div className="settings-info"><strong>Claude Desktop 导出</strong><span>选择解压后的数据目录，之后启动时会自动刷新。</span></div>
+        <Button onClick={() => perform(() => api.pickClaudeExport())}>选择导出目录</Button></div>
+    </div>
+    <h2 className="settings-title"><Folder size={17} />工作区与共享权限 <Button icon={Plus} onClick={pick}>添加工作区</Button></h2>
+    <div className="settings-group">{snapshot.workspaces.length ? snapshot.workspaces.map(item => <div className="settings-row workspace-settings" key={item.id}>
+      <div className="settings-info"><strong>{item.name}</strong><span title={item.path}>{item.path}</span></div>
+      <div className="sharing" aria-label={`${item.name} MCP 授权`}>{Object.entries(providers).map(([key, name]) => <label key={key}><input type="checkbox" checked={item.shared.includes(key)} onChange={event => perform(() => api.workspaceSharing(item.id, key, event.target.checked))} />{key === 'claude' ? 'Claude' : name}</label>)}</div>
+      <button aria-label={`移除 ${item.name}`} title="移除工作区" className="icon-button" onClick={() => perform(() => api.removeWorkspace(item.id), '工作区已移除')}><X size={16} /></button>
+    </div>) : <div className="settings-row muted">添加工作区后，可按 Agent 授权 MCP 访问。</div>}</div>
+    <h2 className="settings-title"><GitBranch size={17}/>对话与 MCP 接力方向</h2>
+    <div className="settings-group">{Object.entries(providers).map(([from,name])=><div className="settings-row" key={from}><strong>{name} 委派给</strong><div className="sharing">{Object.entries(providers).filter(([to])=>to!==from).map(([to,label])=><label key={to}><input type="checkbox" checked={!preferences.disabledRoutes?.includes(from+'>'+to)} onChange={e=>perform(()=>api.route(from,to,e.target.checked))}/>{label}</label>)}</div></div>)}</div>
+    <h2 className="settings-title"><Settings2 size={17} />外观与快捷键</h2>
+    <div className="settings-group">
+      <div className="settings-row"><strong>主题</strong><select aria-label="主题" value={preferences.theme} onChange={event => save({ theme: event.target.value })}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
+      <label className="settings-row"><strong>界面动画</strong><input type="checkbox" checked={preferences.motion} onChange={event => save({ motion: event.target.checked })} /></label>
+      <div className="settings-row"><strong>切换 Agent 页面</strong><span className="muted"><kbd>Ctrl</kbd> <kbd>1</kbd> 至 <kbd>5</kbd></span></div>
+    </div>
+  </section>;
+}
+
+function Detail({ job, jobs, events, perform, onClose, onSelect, allowManualOpen }) {
+  const [result, setResult] = useState('');
+  if (!job) return null;
+  const parent = jobs.find(item => item.id === job.parentId);
+  const children = jobs.filter(item => item.parentId === job.id);
+  const approval = job.approval;
+  return <Modal title={job.title} onClose={onClose}>
+    <div className="detail-meta"><Logo agent={job.agent} size="small" /><span>{providers[job.agent]}</span><Status state={job.state} /><span className="muted">{readableTime(job.started || job.created)}</span></div>
+    <div className="detail-path" title={job.cwd}><Folder size={14} />{job.cwd}</div>
+    {(parent || children.length > 0) && <div className="handoff-panel"><strong>任务交接</strong>{parent && <button className="text-button" onClick={() => onSelect(parent.id)}><ArrowLeft size={14} />{parent.title}</button>}
+      {children.map(item => <button className="text-button" key={item.id} onClick={() => onSelect(item.id)}><ArrowDownRight size={14} />{item.title}<Status state={item.state} /></button>)}</div>}
+    {approval && <div className="approval-panel"><strong>{approval.method?.includes('command') ? '批准这条命令？' : approval.method?.includes('fileChange') ? '批准文件变更？' : '批准工具调用？'}</strong>
+      {approval.command && <pre>{approval.command}</pre>}<span className="muted">{approval.cwd}</span>{approval.reason && <p>{approval.reason}</p>}
+      <div className="actions"><Button onClick={() => perform(() => api.approve(job.id, false, approval.requestId))}>拒绝</Button><Button icon={Check} variant="primary" onClick={() => perform(() => api.approve(job.id, true, approval.requestId))}>仅批准本次</Button></div></div>}
+    {job.state === 'gate' && <div className="approval-panel"><strong>确认上游方案并继续执行？</strong><pre>{job.prompt}</pre>
+      <div className="actions"><Button onClick={() => perform(() => api.approve(job.id, false))}>拒绝</Button><Button onClick={() => perform(() => api.approve(job.id, true))}>确认并继续</Button></div></div>}
+    {job.state === 'permission' && <div className="approval-panel"><strong>允许 {providers[job.agent]} 修改代码？</strong><p>{providers[job.source]} 请求在 {job.workspaceName} 的独立 Git worktree 中执行这项任务。</p>
+      <div className="actions"><Button onClick={() => perform(() => api.approve(job.id, false))}>拒绝</Button><Button icon={Check} variant="primary" onClick={() => perform(() => api.approve(job.id, true))}>允许在隔离目录修改</Button></div></div>}
+    {job.state === 'manual' && <form className="approval-panel" onSubmit={event => { event.preventDefault(); perform(() => api.manualComplete(job.id, result)); }}>
+      <strong>等待在 Claude Desktop 发送</strong>{allowManualOpen && <Button type="button" icon={ExternalLink} onClick={() => perform(() => api.manualOpen(job.id))}>打开并预填</Button>}
+      <textarea value={result} onChange={event => setResult(event.target.value)} placeholder="完成后粘贴 Claude 的结果" required maxLength={120000} />
+      <Button type="submit" icon={Check} disabled={!result.trim()}>登记结果</Button>
+    </form>}
+    <details className="detail-block" open={!job.output}><summary>任务说明</summary><pre>{job.prompt}</pre></details>
+    {job.output && <div className="detail-block"><div className="block-heading"><strong>结果</strong><button className="text-button" onClick={() => perform(() => api.copy(job.output), '结果已复制')}><Copy size={14} />复制</button></div><pre>{job.output}</pre></div>}
+    {job.error && <div className="inline-notice" role="status">{job.error}</div>}
+    <ProtocolDetails job={job} />
+    <details className="detail-block"><summary>执行记录（{events.length}）</summary><ol className="timeline">{events.map(event => <li key={event.seq}><time>{readableTime(event.time)}</time><span>{event.text}</span></li>)}</ol></details>
+    <div className="actions detail-actions"><Button icon={FolderOpen} onClick={() => perform(() => api.openFolder(job.id))}>打开目录</Button>
+      {job.sessionId && <Button icon={Copy} onClick={() => perform(() => api.copy(job.sessionId), '会话编号已复制')}>复制会话编号</Button>}
+      {canCancel.includes(job.state) && job.state !== 'stopping' && <Button onClick={() => perform(() => api.cancel(job.id))}>取消任务</Button>}
+      {canRetry.includes(job.state) && <Button icon={RotateCcw} onClick={() => perform(() => api.retry(job.id))}>重试</Button>}
+    </div>
+  </Modal>;
+}
+
+function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, onSelect, collapsed, toggleSidebar, balance, balanceLoading, refreshBalance, onOptimisticJob }) {
+  const [saving, setSaving] = useState(false);
+  const [handoffTarget, setHandoffTarget] = useState(null);
+  const [handoffWrite, setHandoffWrite] = useState(false);
+  const [handoffTitle, setHandoffTitle] = useState('');
+  const [handoffFollowUp, setHandoffFollowUp] = useState(false);
+  const [attachContext, setAttachContext] = useState(true);
+  const [dismissedChoiceKey, setDismissedChoiceKey] = useState('');
+  const scrollBody = useRef(null);
+  const changesToggle = useRef(null);
+  const sentTurn = useRef(null);
+  const followBottom = useRef(false);
+  const resizerCleanup = useRef(null);
+  const [nativeDiffs, setNativeDiffs] = useState({ id: '', turns: [], loading: false });
+  const modelPreferenceKey = 'composer-model/' + agent;
+  const selectedModel = useWorkbench(state => state.byContext[modelPreferenceKey]);
+  const claudeWorkbench = useWorkbench(state => state.byContext['claude-destination']?.workbench);
+  const savedModel = selectedModel ?? snapshot.preferences.composerModels?.[agent];
+  const savedPermission = snapshot.preferences.composerPermissions?.[agent];
+  const EngineView = engineViews[agent];
+  const { mode, intro, setup } = agentHelp[agent];
+  const connection = snapshot.connections[agent];
+  const selectedJob = snapshot.jobs.find(item => item.id === view.taskId && item.agent === agent);
+  const threadId = selectedJob && conversationId(selectedJob);
+  const turns = threadId ? snapshot.jobs.filter(item => item.agent === agent && conversationId(item) === threadId).reverse() : [];
+  const job = turns.at(-1);
+  const importedId = turns[0]?.importedFrom || (!job && view.taskId);
+  const native = snapshot.nativeChats.find(item => item.id === importedId && item.agent === agent);
+  const { blocks, error: timelineError } = useTimeline(threadId);
+  const blocksByTurn = Map.groupBy(blocks, block => block.turnId);
+  const localChanges = turns.map(turn => ({ id: turn.id, files: turnFiles(blocksByTurn.get(turn.id) || []) }));
+  const nativeTurns = nativeDiffs.id === native?.id ? nativeDiffs.turns : [];
+  const changeTurns = [...nativeTurns, ...localChanges];
+  const changeCount = changeTurns.reduce((count, turn) => count + turn.files.length, 0);
+  const changesOpen = view.changesOpen ?? localChanges.some(turn => turn.files.length > 0);
+  useEffect(() => {
+    if (!native || agent !== 'codex') return;
+    let canceled = false;
+    setNativeDiffs({ id: native.id, turns: [], loading: true });
+    api.readNativeCodexChanges(native.id).then(items => {
+      if (!canceled) setNativeDiffs({ id: native.id, turns: items, loading: false });
+    }).catch(() => { if (!canceled) setNativeDiffs({ id: native.id, turns: [], loading: false }); });
+    return () => { canceled = true; };
+  }, [native?.id, agent]);
+  useEffect(() => {
+    if (job?.updated && [...needsAttention, 'done'].includes(job.state)) {
+      try { localStorage.setItem('read/' + job.id, job.updated); } catch {}
+      remember('read', { [job.id]: job.updated });
+      if (snapshot.preferences.readMarkers?.[job.id] !== job.updated) {
+        void api.preferences({ readMarker: { id: job.id, updated: job.updated } }).catch(() => {});
+      }
+    }
+  }, [job?.id, job?.updated, job?.state, snapshot.preferences.readMarkers]);
+  useEffect(() => {
+    setHandoffTarget(null);
+    setHandoffWrite(false);
+    setHandoffTitle('');
+    setHandoffFollowUp(false);
+    setDismissedChoiceKey('');
+  }, [agent, view.taskId, view.workspaceId]);
+  useEffect(() => () => { resizerCleanup.current?.(); }, []);
+
+  const sendingBlocked = turns.some(item => canCancel.includes(item.state));
+  const boundWorkspaceId = job?.workspaceId || native?.workspaceId;
+  const needsImportedWorkspace = native && !job && !native.workspaceId;
+  const workspaceId = boundWorkspaceId || (needsImportedWorkspace ? view.importWorkspaceId : view.workspaceId);
+  const scrollKey = 'scroll/' + agent + '/' + (native?.id || threadId || workspaceId);
+  const pinningBottom = useRef(false);
+  const pinToBottom = useCallback(() => {
+    const node = scrollBody.current;
+    if (!node) return;
+    pinningBottom.current = true;
+    node.scrollTop = node.scrollHeight;
+    requestAnimationFrame(() => {
+      pinningBottom.current = false;
+    });
+  }, []);
+  const handleNativeScrollMode = useCallback(mode => {
+    if (mode === 'prepend') followBottom.current = false;
+    else followBottom.current = true;
+  }, []);
+  useLayoutEffect(() => {
+    const node = scrollBody.current;
+    if (!node) return;
+    followBottom.current = true;
+    pinToBottom();
+  }, [scrollKey, pinToBottom]);
+  const hasChatView = Boolean(turns[0]?.title || native);
+  useEffect(() => {
+    const node = scrollBody.current;
+    if (!node) return;
+    const content = node.firstElementChild;
+    if (!content || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (followBottom.current) pinToBottom();
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [scrollKey, hasChatView, pinToBottom]);
+  useEffect(() => {
+    const node = scrollBody.current;
+    if (!node) return;
+    if (sentTurn.current && sentTurn.current === job?.id) {
+      sentTurn.current = null;
+      followBottom.current = true;
+    }
+    if (followBottom.current) pinToBottom();
+  }, [job?.id, job?.output, job?.state, blocks.length, pinToBottom]);
+  const activeWorkspace = snapshot.workspaces.find(item => item.id === workspaceId);
+  const mention = /^@(claude|antigravity|codex|opencode|codebuddy)\s+([\s\S]+)$/i.exec(view.prompt.trim());
+  const mentionTarget = mention?.[1].toLowerCase();
+  const target = handoffTarget || (mentionTarget && mentionTarget !== agent ? mentionTarget : null);
+  const handoff = Boolean(target && target !== agent);
+  const claudeDesktopAvailable = agent === 'claude' && Boolean(connection.desktop);
+  const desktopTransfer = claudeDesktopAvailable && !connection.automatic && !handoff;
+  const desktopAutoSend = desktopTransfer && connection.desktopAutomation && native?.source !== 'claude-desktop';
+  const attachments = view.attachments || [];
+  const rawModelId = view.modelId ?? savedModel?.modelId ?? job?.modelId ?? '';
+  const rawEffort = view.effort ?? savedModel?.effort ?? job?.effort ?? '';
+  const catalog = snapshot.modelCatalogs?.[agent];
+  const directCatalogModel = catalog?.models?.find(model => rawModelId ? model.id === rawModelId : model.isDefault);
+  const variantCatalogModel = !directCatalogModel && rawModelId
+    ? catalog?.models?.find(model => model.variantIds && Object.values(model.variantIds).includes(rawModelId))
+    : null;
+  const catalogModel = directCatalogModel || variantCatalogModel;
+  const normalizedVariantEffort = variantCatalogModel
+    ? Object.entries(variantCatalogModel.variantIds).find(([, vid]) => vid === rawModelId)?.[0] || ''
+    : '';
+  const modelId = variantCatalogModel ? variantCatalogModel.id : rawModelId;
+  const effort = rawEffort || normalizedVariantEffort;
+  const supportedEffort = agent === 'claude'
+    ? ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)
+    : (!catalog?.models || catalogModel?.efforts?.includes(effort));
+  const previousWrite = job ? Boolean(job.write) : undefined;
+  const write = view.write ?? previousWrite ?? savedPermission?.write ?? false;
+  const previousReview = job?.review ?? job?.policy?.review;
+  const review = write
+    ? (view.review ?? (job?.write ? previousReview : undefined) ?? savedPermission?.review ?? 'request-review')
+    : 'request-review';
+  const followUp = view.followUp ?? savedPermission?.followUp ?? false;
+  const useKnowledge = view.useKnowledge ?? savedPermission?.useKnowledge ?? false;
+  const composerView = { ...view, modelId, effort, write, review, followUp, useKnowledge };
+  const effectiveEffort = supportedEffort && effort ? effort : (catalogModel?.defaultEffort || '');
+  const resolvedVariantId = catalogModel?.variantIds
+    ? (catalogModel.variantIds[effectiveEffort] || catalogModel.variantIds[catalogModel.defaultEffort] || modelId)
+    : null;
+  const settings = resolvedVariantId
+    ? { modelId: resolvedVariantId, effort: undefined, write, review: write ? review : undefined, followUp: write ? followUp : false }
+    : { modelId: modelId || undefined, effort: supportedEffort && effort ? effort : undefined,
+        write, review: write ? review : undefined, followUp: write ? followUp : false };
+  const retryWithNewPermission = job?.prompt && (Boolean(job.write) !== write || (write && (previousReview ?? 'request-review') !== review));
+  const canSend = Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && (view.prompt.trim() || attachments.length)
+    && (handoff ? snapshot.connections[target]?.automatic : connection.automatic || desktopTransfer)
+    && (handoff
+      ? (target !== 'codex' || !handoffFollowUp || snapshot.connections.antigravity?.automatic)
+      : (agent !== 'codex' || !followUp || !write || snapshot.connections.antigravity?.automatic)));
+
+  function saveModel(patch) {
+    const selection = { modelId, effort, ...patch };
+    // Immediate optimistic update + immediate SQLite persistence (survives restarts instantly).
+    remember(modelPreferenceKey, selection);
+    void perform(() => api.preferences({ composerModel: { agent, ...selection } }));
+  }
+
+  function savePermission(patch) {
+    void api.preferences({ composerPermission: { agent, ...patch } }).catch(() => {});
+  }
+
+  async function submit(event, overridePrompt) {
+    event?.preventDefault?.();
+    const isOverride = typeof overridePrompt === 'string' && overridePrompt.trim().length > 0;
+    const canSubmitNow = isOverride
+      ? Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && (handoff ? snapshot.connections[target]?.automatic : connection.automatic || desktopTransfer))
+      : canSend;
+    if (!canSubmitNow || saving) return;
+    const files = activeWorkspace?.knowledge || [];
+    const message = isOverride
+      ? overridePrompt.trim()
+      : (handoff && mention && mentionTarget === target) ? mention[2] : view.prompt.trim();
+    const knowledge = agent === 'claude' && useKnowledge && files.length && !handoff && !desktopTransfer
+      ? '\n\n请参考当前工程中的文件：\n' + files.join('\n') : '';
+    const attached = attachments.map(({ name, text }) => '\n\n[附件 ' + name + ']\n' + text + '\n[附件结束]').join('');
+    const prompt = message + knowledge + attached;
+    const title = (message.split(/\r?\n/)[0] || attachments[0]?.name || '新对话').slice(0, 100);
+    setSaving(true);
+    try {
+      if (prompt.trim().length > 12000) {
+        await perform(() => { throw new Error('消息和附件合计超过 12,000 字符，请缩短后再次发送'); });
+        return;
+      }
+      if (desktopTransfer) {
+        const messages = {
+          submitted: '已在 Claude Desktop 发送',
+          clicked: '已在 Claude Desktop 点击发送，请查看结果',
+          unverified: '发送状态待确认，请在 Claude Desktop 查看结果',
+          'review-required': 'Claude Desktop 要求审阅外部提示，请查看草稿后手动发送',
+          prefilled: '草稿已带到 Claude Desktop，请在那里点发送',
+          copied: '草稿已复制，请在 Claude Desktop 粘贴发送',
+        };
+        const result = await perform(() => api.prefillClaudeDesktop(prompt, native?.source === 'claude-desktop' ? native.id : undefined, desktopAutoSend),
+          state => messages[state]);
+        if (result === 'submitted') change({ prompt: '', attachments: [] });
+        return;
+      }
+      if (handoff) {
+        const importedContext = attachContext && !job && native ? '\n\n导入对话：' + native.title + '\n' + (native.preview || '') : '';
+        const opts = {
+          title: handoffTitle.trim() || undefined,
+          write: handoffWrite,
+          followUp: target === 'codex' ? handoffFollowUp : false,
+          attachContext,
+        };
+        const child = await perform(() => job
+          ? api.handoff(job.id, target, prompt, crypto.randomUUID(), undefined, opts)
+          : api.startHandoff({
+              agent, target, workspaceId,
+              instruction: (prompt + importedContext).slice(0, 12000),
+              requestId: crypto.randomUUID(),
+              title: opts.title, write: opts.write, followUp: opts.followUp,
+            }), `已委派给 ${providers[target]}`);
+        if (child) {
+          setHandoffTarget(null);
+          setHandoffTitle('');
+          setHandoffWrite(false);
+          setHandoffFollowUp(false);
+          change({ prompt: '', attachments: [], taskId: job ? view.taskId : child.parentId });
+        }
+        return;
+      }
+      const submitted = await perform(() => job
+        ? api.continueAgent(job.id, prompt, settings)
+        : native
+          ? api.continueImported(native.id, { workspaceId, prompt, ...settings })
+          : api.submit({ agent, workspaceId, title, prompt, ...settings }));
+      if (submitted) {
+        sentTurn.current = submitted.id;
+        onOptimisticJob?.(submitted);
+        change({ prompt: '', attachments: [], terminalTab: false, ...(job ? {} : { taskId: submitted.id, workspaceId: submitted.workspaceId }) });
+        requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+      }
+    } finally { setSaving(false); }
+  }
+
+  async function retryTurn() {
+    if (saving) return;
+    if (!retryWithNewPermission) return perform(() => api.retry(job.id));
+    setSaving(true);
+    try {
+      const next = await perform(() => api.continueAgent(job.id, job.prompt, settings));
+      if (next) {
+        sentTurn.current = next.id;
+        onOptimisticJob?.(next);
+        change({ terminalTab: false });
+      }
+    } finally { setSaving(false); }
+  }
+
+  const chatTitle = turns[0]?.title || native?.title;
+  const projectLabel = (activeWorkspace?.name || native?.workspaceName || mode) + (native ? ' · ' + sourceNames[native.source] : '');
+
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const saved = snapshot.preferences.layout?.changesWidth;
+    if (typeof saved === 'number' && saved >= 260) return Math.min(1000, saved);
+    try {
+      const local = localStorage.getItem('triodock:sidebar-width');
+      return local ? Math.max(260, Math.min(1000, Number(local))) : 380;
+    } catch {
+      return 380;
+    }
+  });
+
+  const handleResizerPointerDown = useCallback((e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    let latestW = startW;
+    document.body.classList.add('resizing');
+
+    const onPointerMove = (ev) => {
+      const delta = startX - ev.clientX;
+      const minW = 260;
+      const maxW = Math.max(minW, Math.min(window.innerWidth - 300, 1000));
+      const nextW = Math.max(minW, Math.min(maxW, startW + delta));
+      latestW = nextW;
+      setSidebarWidth(nextW);
+      try {
+        localStorage.setItem('triodock:sidebar-width', String(nextW));
+      } catch {}
+    };
+
+    const onPointerUp = () => {
+      document.body.classList.remove('resizing');
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      resizerCleanup.current = null;
+      void api.preferences({ layout: { changesWidth: Math.round(latestW) } }).catch(() => {});
+    };
+
+    resizerCleanup.current = () => {
+      document.body.classList.remove('resizing');
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      resizerCleanup.current = null;
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancelOrUp => onPointerUp(onPointerCancelOrUp));
+  }, [sidebarWidth]);
+
+  useEffect(() => {
+    const handleOpenPreview = (e) => {
+      if (e.detail?.path) {
+        change({
+          changesOpen: true,
+          changeFile: undefined,
+          changeMode: 'preview',
+          changePreview: {
+            path: e.detail.path,
+            content: e.detail.content,
+            virtual: Boolean(e.detail.virtual),
+            nonce: Date.now(),
+          },
+        });
+      }
+    };
+    window.addEventListener('triodock:open-preview', handleOpenPreview);
+    return () => window.removeEventListener('triodock:open-preview', handleOpenPreview);
+  }, [change]);
+
+  const showChanges = (turnId, filePath, mode = 'diff') => change({
+    changesOpen: true,
+    changeTurn: turnId,
+    changeFile: filePath,
+    changeMode: mode,
+    changePreview: null,
+  });
+  const copyResponse = text => perform(() => api.copy(text), '结果已复制');
+  const hasTranscript = Boolean(chatTitle || native);
+  const lastAssistantText = job?.state === 'done' ? job.output : '';
+  const choiceKey = job?.id && lastAssistantText ? `${job.id}:${lastAssistantText.length}` : '';
+  const detectedChoice = useMemo(() => {
+    if (!hasTranscript || sendingBlocked || handoff || desktopTransfer || !lastAssistantText) return null;
+    return extractChoices(lastAssistantText);
+  }, [hasTranscript, sendingBlocked, handoff, desktopTransfer, lastAssistantText]);
+  const activeChoice = detectedChoice && dismissedChoiceKey !== choiceKey ? detectedChoice : null;
+  const pickChoiceOption = option => {
+    const draft = view.prompt.trim();
+    const composed = draft
+      ? `选择 ${option.id}（${option.label}）\n\n${draft}`
+      : `选择 ${option.id}（${option.label}）`;
+    const readyToSend = Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && connection.automatic);
+    if (readyToSend) {
+      setDismissedChoiceKey(choiceKey);
+      void submit(null, composed);
+    } else {
+      change({ prompt: composed });
+      requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+    }
+  };
+  const projectList = projectsFor(snapshot, agent);
+  const selectNewChatProject = nextId => {
+    const carry = {};
+    if (view.prompt) carry.prompt = view.prompt;
+    if (view.attachments?.length) carry.attachments = view.attachments;
+    change({ workspaceId: nextId, taskId: null, ...carry });
+    requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+  };
+  const pickNewChatFolder = async () => {
+    const created = await perform(() => api.pickWorkspace(agent));
+    if (created?.id) selectNewChatProject(created.id);
+  };
+  const composerElement = (
+    <>
+      {!connection.automatic && !desktopTransfer && !handoff && <div className="agent-setup" role="status"><span>{setup}</span><Button icon={Settings2} onClick={openSettings}>打开设置</Button></div>}
+      <form className="agent-composer" onSubmit={submit}>
+        {!hasTranscript && !desktopTransfer && (
+          <ComposerProjectPicker
+            agent={agent}
+            name={providers[agent]}
+            workspace={activeWorkspace}
+            projectList={projectList}
+            allWorkspaces={snapshot.workspaces}
+            disabled={saving}
+            onSelect={selectNewChatProject}
+            onPickFolder={pickNewChatFolder}
+          />
+        )}
+        {activeChoice && (
+          <QuestionChoiceCard
+            choice={activeChoice}
+            disabled={saving || sendingBlocked}
+            hasDraft={Boolean(view.prompt.trim())}
+            onPick={pickChoiceOption}
+            onDismiss={() => setDismissedChoiceKey(choiceKey)}
+          />
+        )}
+        {desktopTransfer && <div className="continuing-label">{native?.source === 'claude-desktop' ? '打开这条桌面对话，在原会话粘贴并发送。' :
+          desktopAutoSend ? '在 Claude Desktop 打开新对话，验证草稿后点击发送。' : '将草稿带到 Claude Desktop，在那里确认发送。'}</div>}
+        {needsImportedWorkspace && !desktopTransfer ? <label className="continuing-label">接续所用项目
+          <select aria-label="接续所用项目" value={view.importWorkspaceId || ''} onChange={event => change({ importWorkspaceId: event.target.value })}>
+            <option value="">选择项目</option>
+            {projectList.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+          </select>
+        </label> : hasTranscript && !activeWorkspace && !desktopTransfer && <div className="continuing-label">请先在左侧选择或添加项目。</div>}
+        <textarea rows={hasTranscript ? 1 : 2} aria-label={providers[agent] + ' 任务说明'}
+          placeholder={hasTranscript
+            ? (agent === 'claude' ? '回复 Claude…'
+              : agent === 'codex' ? '输入后续指令…'
+              : agent === 'opencode' ? '继续在 OpenCode 中输入指令…'
+              : agent === 'codebuddy' ? '回复 CodeBuddy…'
+              : '向 Antigravity 提问，或输入 @ 引用上下文…')
+            : (agent === 'claude' ? '今天我能帮你做什么？'
+              : agent === 'codex' ? '让 Codex 帮你修改代码、调试或重构…'
+              : agent === 'opencode' ? '输入命令或任务，由 OpenCode 直接分析与修改代码…'
+              : agent === 'codebuddy' ? '让 CodeBuddy 帮你编写、解释或修复代码…'
+              : '描述任务，由 Antigravity 规划、实现与验证…')}
+          value={view.prompt} maxLength={12000} onChange={event => change({ prompt: event.target.value })} onKeyDown={event => {
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.altKey) {
+              event.preventDefault();
+              const el = event.currentTarget;
+              const start = el.selectionStart ?? el.value.length;
+              const end = el.selectionEnd ?? el.value.length;
+              const next = el.value.slice(0, start) + '\n' + el.value.slice(end);
+              if (next.length <= 12000) {
+                change({ prompt: next });
+                requestAnimationFrame(() => {
+                  try { el.setSelectionRange(start + 1, start + 1); } catch {}
+                });
+              }
+              return;
+            }
+            if (!event.shiftKey && !event.metaKey) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }} />
+        <ComposerToolbar key={agent} agent={agent} name={providers[agent]} view={composerView} workspace={activeWorkspace}
+          ready={connection.automatic} antigravityReady={snapshot.connections.antigravity.automatic}
+          executor={connection.cli}
+          running={Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping')}
+          onStop={() => job && perform(() => api.cancel(job.id))}
+          {...{ change, saveModel, savePermission, handoff, saving, canSend, perform, catalog, desktopTransfer, desktopAutoSend }} />
+      </form>
+      {agent === 'codex' && hasTranscript && <div className="codex-status-strip">
+        <GitStatus workspaceId={activeWorkspace?.id} job={job} />
+        {activeWorkspace && <span className="codex-status-repo">{activeWorkspace.name}</span>}
+      </div>}
+    </>
+  );
+  return <section className={`agent-workspace ${agent}-workspace`}>
+    <header className="titlebar native-titlebar">
+      <div className="native-titlebar-left">
+        <button className="icon-button sidebar-toggle" aria-label="切换工程侧栏" aria-controls="workspace-sidebar" aria-expanded={!collapsed} onClick={toggleSidebar}><PanelLeft size={15}/></button>
+        {agent === 'antigravity' && activeWorkspace && <><span className="native-titlebar-crumb">{activeWorkspace.name}</span><ChevronRight size={12} className="muted" /></>}
+        <span className="native-titlebar-title" title={chatTitle}>{chatTitle || (agent === 'claude' || agent === 'codebuddy' ? '新对话' : agent === 'codex' ? '新线程' : '新会话')}</span>
+        {agent === 'codex' && hasTranscript && activeWorkspace && <GitStatus workspaceId={activeWorkspace?.id} job={job} />}
+      </div>
+      <div className="native-titlebar-actions">
+        <AgentBalanceBadge
+          agent={agent}
+          name={providers[agent]}
+          info={balance}
+          loading={balanceLoading}
+          onRefresh={refreshBalance}
+        />
+        {!desktopTransfer && <HandoffBar
+          compact
+          agent={agent}
+          target={target}
+          onSelectTarget={next => {
+            setHandoffTarget(next);
+            if (next) setHandoffFollowUp(false);
+            if (!next && mention && mentionTarget !== agent) change({ prompt: mention[2] });
+          }}
+          handoffWrite={handoffWrite}
+          setHandoffWrite={setHandoffWrite}
+          handoffTitle={handoffTitle}
+          setHandoffTitle={setHandoffTitle}
+          handoffFollowUp={handoffFollowUp}
+          setHandoffFollowUp={setHandoffFollowUp}
+          attachContext={attachContext}
+          setAttachContext={setAttachContext}
+          hasContext={Boolean(job || native)}
+          availableAgents={Object.keys(providers).filter(key => key !== agent)}
+          connections={snapshot.connections}
+          providers={providers}
+          Logo={Logo}
+          disabled={saving || sendingBlocked}
+        />}
+        {(job || native) && <button ref={changesToggle} className={`native-header-btn${changesOpen ? ' active' : ''}`} type="button" aria-controls="conversation-changes-slot" aria-expanded={changesOpen} onClick={() => change({ changesOpen: !changesOpen })}>
+          <FileDiff size={14} />{agent === 'claude' ? '产物与变更' : agent === 'codex' ? '审查变更' : '审阅'}{changeCount > 0 ? ` (${changeCount})` : ''}
+        </button>}
+        {!connection.automatic && !desktopTransfer && <button type="button" className="native-header-pill" onClick={openSettings}><i />待配置</button>}
+        {isDesktop && <div className="window-actions"><button aria-label="最小化" onClick={() => api.chrome('min')}><Minus size={14} /></button><button aria-label="最大化或还原" onClick={() => api.chrome('max')}><Square size={12} /></button><button aria-label="关闭窗口" className="close" onClick={() => api.chrome('close')}><X size={16} /></button></div>}
+      </div>
+    </header>
+    <div
+      className={`conversation-content${hasTranscript ? ' has-transcript' : ' is-welcome'}${changesOpen ? ' with-changes' : ''}`}
+      style={{ '--changes-width': `${sidebarWidth}px` }}
+    >
+      {hasTranscript ? <>
+        <div className="agent-workspace-body" key={scrollKey} ref={scrollBody} tabIndex={0} role="region" aria-label="对话内容"
+          onScroll={event => {
+            if (pinningBottom.current) return;
+            const node = event.currentTarget;
+            followBottom.current = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
+          }}>
+          {timelineError && <p role="alert">{timelineError}</p>}
+          <EngineView job={job} blocks={blocksByTurn.get(job?.id) || []} artifactBlocks={blocks} view={view} change={change} perform={perform}
+            defaultPanelWidth={snapshot.preferences.layout?.artifactWidth}
+            onCommitPanelWidth={width => void api.preferences({ layout: { artifactWidth: Math.round(width) } }).catch(() => {})}>
+            {native && <NativeMessages key={native.id} chat={native} name={providers[agent]} changes={nativeTurns}
+              showChanges={(turnId, filePath, mode) => showChanges(turnId, filePath, mode)} copy={copyResponse} scrollBody={scrollBody}
+              onScrollMode={handleNativeScrollMode} />}
+            {turns.map((turn, index) => {
+              const turnBlocks = blocksByTurn.get(turn.id) || [];
+              const artifacts = agent === 'claude' ? turnBlocks.filter(block => block.kind === 'artifact') : [];
+              return <section className="chat-turn" key={turn.id}>
+              <ChatMessage agent={agent} role="user" text={turn.prompt} />
+              <ExecutionTrace engine={agent} blocks={turnBlocks} started={turn.started} finished={turn.updated} running={inProgress.includes(turn.state)} />
+              <ChatMessage agent={agent} name={providers[agent]} text={turn.output} copy={copyResponse} streaming={inProgress.includes(turn.state)}>
+                {turn.permissionNotice && <p className="inline-notice" role="status">{turn.permissionNotice}</p>}
+                {turn.error && <p className="inline-notice">{turn.error}</p>}
+                {!turn.output && !turn.error && <p className="muted">{turn.state === 'running' ? '正在生成结果…' : states[turn.state]?.[0]}</p>}
+              </ChatMessage>
+              <RunBlocks engine={agent} blocks={artifacts} onArtifact={artifact => change({ artifact })} />
+              <ChangeSummary
+                files={localChanges[index].files}
+                showChanges={() => showChanges(turn.id, undefined, 'diff')}
+                onPreviewFile={(filePath, mode) => showChanges(turn.id, filePath, mode || 'preview')}
+              />
+              {snapshot.jobs.filter(child => child.parentId === turn.id && child.agent !== agent).map(child =>
+                <details className="detail-block" key={child.id}><summary>{providers[child.agent]} · {child.title} <Status state={child.state} /></summary>
+                  <pre>{child.output || child.error || states[child.state]?.[0]}</pre><Button onClick={() => onSelect(child.id)}>查看接力任务</Button></details>)}
+              </section>;
+            })}
+            {job && <div className="actions chat-actions">
+              <Button icon={ListTree} onClick={() => onSelect(job.id)}>{job.state === 'approval' || job.state === 'permission' ? '查看审批' : '查看任务详情'}</Button>
+              {canRetry.includes(job.state) && <Button icon={RotateCcw} disabled={saving} onClick={retryTurn}>{retryWithNewPermission ? '按新权限重试' : '重试'}</Button>}
+            </div>}
+          </EngineView>
+        </div>
+        <div className="agent-composer-area">{composerElement}</div>
+      </> : <div className="agent-workspace-body welcome-stage">
+        <div className="welcome-hero">
+          {agent === 'claude' && <div className="welcome-hero-row">
+            <span className="welcome-hero-mark"><Asterisk size={38} strokeWidth={2.5} /></span>
+            <h2>{welcomes.claude}</h2>
+          </div>}
+          {agent === 'antigravity' && <div className="agy-welcome-head">
+            <span className="welcome-hero-mark"><svg viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M4 18 9.7 7.5c1.1-2 3.5-2 4.6 0L20 18" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"/><path d="M9.5 17.8c1.4-1.9 3.6-1.9 5 0" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"/></svg></span>
+            <div>
+              <h2>{welcomes.antigravity}</h2>
+              <p>规划、构建与验证 — 你的独立工作台会话。</p>
+            </div>
+          </div>}
+          {agent === 'codex' && <h2>{welcomes.codex}</h2>}
+          {agent === 'opencode' && <div className="opencode-welcome-head">
+            <span className="welcome-hero-mark opencode"><Code2 size={24} strokeWidth={2.2} /></span>
+            <div>
+              <h2>{welcomes.opencode}</h2>
+              <p>终端原生编程会话 · 支持多供应商模型与本地历史导入。</p>
+            </div>
+          </div>}
+          {agent === 'codebuddy' && <div className="codebuddy-welcome-head">
+            <span className="welcome-hero-mark codebuddy"><Sparkles size={24} strokeWidth={2.1} /></span>
+            <div>
+              <h2>{welcomes.codebuddy}</h2>
+              <p>Tencent CodeBuddy CLI · 自动衔接本机项目与会话记录。</p>
+            </div>
+          </div>}
+        </div>
+        <div className="welcome-composer-wrap">
+          {composerElement}
+          {agent === 'codex' ? <div className="codex-quick-grid">
+            {starters.codex.map(item => <button key={item.title} type="button" className="codex-quick-card" onClick={() => { change({ prompt: item.title }); document.querySelector('.agent-composer textarea')?.focus(); }}>
+              <strong>{item.title}</strong><small>{item.desc}</small>
+            </button>)}
+          </div> : agent === 'opencode' ? <div className="codex-quick-grid opencode-quick-grid">
+            {starters.opencode.map(item => <button key={item.title} type="button" className="codex-quick-card" onClick={() => { change({ prompt: item.title }); document.querySelector('.agent-composer textarea')?.focus(); }}>
+              <strong>{item.title}</strong><small>{item.desc}</small>
+            </button>)}
+          </div> : agent === 'antigravity' ? <div className="agy-task-grid">
+            {[
+              { title: '检查最近改动', desc: '梳理变更与潜在回归', Icon: FileCode2 },
+              { title: '审阅界面实现', desc: '定位布局与交互问题', Icon: LayoutGrid },
+              { title: '排查当前报错', desc: '分析日志并给出修复', Icon: Terminal },
+            ].map(({ title, desc, Icon }) => <button key={title} type="button" className="agy-task-card" onClick={() => { change({ prompt: title }); document.querySelector('.agent-composer textarea')?.focus(); }}>
+              <Icon size={15} /><span><strong>{title}</strong><small>{desc}</small></span>
+            </button>)}
+          </div> : <div className="welcome-pills">
+            {(starters[agent] || starters.claude).map(text => <button key={text} type="button" className="welcome-pill" onClick={() => { change({ prompt: text }); document.querySelector('.agent-composer textarea')?.focus(); }}>
+              {text}
+            </button>)}
+          </div>}
+        </div>
+      </div>}
+      <div className="conversation-changes-slot" id="conversation-changes-slot" inert={!changesOpen}>
+        {changesOpen && (
+          <div
+            className="changes-resizer"
+            onPointerDown={handleResizerPointerDown}
+            role="separator"
+            aria-orientation="vertical"
+            title="按住拖拽调整侧边栏宽度"
+          />
+        )}
+        {(job || native || view.changePreview?.path) && <ConversationChanges key={native?.id || threadId || 'preview'} turns={changeTurns} visible={changesOpen}
+          close={() => { change({ changesOpen: false }); changesToggle.current?.focus(); }}
+          selectedTurn={view.changeTurn} selectTurn={changeTurn => change({ changeTurn })}
+          initialFile={view.changeFile} initialTab={view.changeMode}
+          previewFile={view.changePreview}
+          onClearPreview={() => change({ changePreview: null })}
+          onSelectFile={changeFile => change({ changeFile, changePreview: null })}
+          activeWorkspace={activeWorkspace}
+          loading={nativeDiffs.id === native?.id && nativeDiffs.loading} />}
+      </div>
+    </div>
+  </section>;
+}
+
+function App() {
+  const [snapshot, setSnapshot] = useState(null);
+  const [authNeeded, setAuthNeeded] = useState(false);
+  const [webTokenInput, setWebTokenInput] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [page, setPage] = useState('flow');
+  const [workspace, setWorkspace] = useState('');
+  const [notice, setNotice] = useState(null);
+  const [testing, setTesting] = useState({});
+  const [balances, setBalances] = useState({});
+  const [balanceLoading, setBalanceLoading] = useState({});
+  const [form, setForm] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [events, setEvents] = useState([]);
+  const [collapsed,setCollapsed]=useState(false);
+  const hydratedPrefs = useRef(false);
+  const pendingOptimisticJobs = useRef(new Map());
+  const agent=Object.hasOwn(providers,page)?page:null;
+  const rememberedProject = useWorkbench(s => s.byContext['project/' + page]?.id);
+  const availableProjects = projectsFor(snapshot, agent);
+  const projectKey = availableProjects.find(item => item.id === rememberedProject)?.id
+    || snapshot?.workspaces?.find(item => item.id === rememberedProject)?.id
+    || availableProjects[0]?.id
+    || '';
+  const workspaceKey=page+'/'+projectKey;
+  const currentTask=useWorkbench(s=>s.byContext[workspaceKey]?.taskId)||null;
+  const contextKey=workspaceKey+'/'+(currentTask||'new');
+  const context=useWorkbench(s=>s.byContext[contextKey]);
+  const agentView=agent?{...agentDefaults,...context,taskId:currentTask,workspaceId:projectKey}:null;
+  const changeAgentView=useCallback((target,patch)=>{
+    const options = projectsFor(snapshot, target);
+    const remembered = recalled('project/' + target).id;
+    const prevProject = options.find(item => item.id === remembered)?.id
+      || snapshot?.workspaces?.find(item => item.id === remembered)?.id
+      || options[0]?.id
+      || '';
+    const nextProject=patch.workspaceId??prevProject;
+    const key=target+'/'+nextProject;
+    const current=recalled(key).taskId||null;
+    const fromKey = target + '/' + prevProject;
+    const fromTask = recalled(fromKey).taskId || 'new';
+    const {taskId,workspaceId,...rest}=patch;
+    if(workspaceId!==undefined){
+      remember('project/'+target,{id:workspaceId});
+      void api.preferences({ agentProject: { agent: target, workspaceId } }).catch(() => {});
+    }
+    if(taskId!==undefined)remember(key,{taskId});
+    remember(key+'/'+(taskId===undefined?current||'new':taskId||'new'),rest);
+    if(taskId && rest.prompt==='')remember(fromKey+'/'+fromTask,{prompt:'',attachments:[]});
+  },[snapshot]);
+  const onNav = useCallback((next, project) => {
+    if (project !== undefined) setWorkspace(project);
+    setPage(next);
+    setSelected(null);
+    void api.preferences({ lastPage: next, ...(project !== undefined ? { lastWorkspace: project } : {}) }).catch(() => {});
+  }, []);
+  const toggleSidebar = useCallback(() => {
+    setCollapsed(prev => {
+      const next = !prev;
+      void api.preferences({ sidebarCollapsed: next }).catch(() => {});
+      return next;
+    });
+  }, []);
+  const showNotice = useCallback((text, error = false) => {
+    setNotice({ text, error });
+    if (error) ruiToast.error(text, 6500);
+    else ruiToast.success(text, 3500);
+  }, []);
+  const upsertJob = useCallback(nextJob => {
+    if (!nextJob?.id) return;
+    pendingOptimisticJobs.current.set(nextJob.id, { job: nextJob, at: Date.now(), updated: nextJob.updated || '' });
+    setSnapshot(prev => {
+      if (!prev) return prev;
+      const exists = prev.jobs.some(item => item.id === nextJob.id);
+      const jobs = exists
+        ? prev.jobs.map(item => item.id === nextJob.id ? { ...item, ...nextJob } : item)
+        : [nextJob, ...prev.jobs];
+      return { ...prev, jobs };
+    });
+  }, []);
+  const perform = useCallback(async (fn, message) => {
+    try { const outcome = await fn(); if (message) showNotice(typeof message === 'function' ? message(outcome) : message); return outcome; }
+    catch (error) {
+      const raw = error?.message || String(error || '操作失败');
+      showNotice(raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, ''), true);
+    }
+  }, []);
+
+  useEffect(() => {
+    let seq = 0;
+    let disposed = false;
+    const onUnauthorized = () => setAuthNeeded(true);
+    window.addEventListener('triodock:unauthorized', onUnauthorized);
+    const refresh = () => perform(async () => {
+      const currentSeq = ++seq;
+      const next = await api.snapshot();
+      if (disposed || currentSeq !== seq) return;
+      if (!hydratedPrefs.current && next?.preferences) {
+        hydratedPrefs.current = true;
+        const p = next.preferences;
+        if (p.lastPage && (Object.hasOwn(pages, p.lastPage) || Object.hasOwn(providers, p.lastPage))) setPage(p.lastPage);
+        if (typeof p.lastWorkspace === 'string') setWorkspace(p.lastWorkspace);
+        if (typeof p.sidebarCollapsed === 'boolean') setCollapsed(p.sidebarCollapsed);
+        if (p.agentProjects && typeof p.agentProjects === 'object') {
+          for (const [k, wsId] of Object.entries(p.agentProjects)) {
+            if (typeof wsId === 'string' && wsId) remember('project/' + k, { id: wsId });
+          }
+        }
+        if (p.readMarkers && typeof p.readMarkers === 'object') remember('read', p.readMarkers);
+      }
+      setAuthNeeded(false);
+      const pending = pendingOptimisticJobs.current;
+      if (pending.size > 0 && Array.isArray(next?.jobs)) {
+        const now = Date.now();
+        const serverMap = new Map(next.jobs.map(item => [item.id, item]));
+        const patched = [...next.jobs];
+        for (const [id, entry] of pending.entries()) {
+          const srv = serverMap.get(id);
+          if (now - entry.at > 10_000) {
+            pending.delete(id);
+            continue;
+          }
+          if (!srv) {
+            patched.unshift(entry.job);
+          } else if (entry.updated && (!srv.updated || srv.updated < entry.updated)) {
+            const idx = patched.findIndex(item => item.id === id);
+            if (idx >= 0) patched[idx] = { ...srv, ...entry.job };
+          } else {
+            pending.delete(id);
+          }
+        }
+        setSnapshot({ ...next, jobs: patched });
+      } else {
+        setSnapshot(next);
+      }
+    });
+    const detach = api.subscribe(refresh);
+    refresh();
+    return () => {
+      disposed = true;
+      window.removeEventListener('triodock:unauthorized', onUnauthorized);
+      detach();
+    };
+  }, [perform]);
+  useEffect(() => {
+    if (!selected) return;
+    let current = true;
+    let seq = 0;
+    const refresh = () => perform(async () => {
+      const currentSeq = ++seq;
+      const rows = await api.events(selected);
+      if (current && currentSeq === seq) setEvents(rows);
+    });
+    const detach = api.subscribe(refresh);
+    refresh();
+    return () => { current = false; detach(); };
+  }, [selected, perform]);
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = setTimeout(() => setNotice(null), notice.error ? 6500 : 3500);
+    return () => clearTimeout(timeout);
+  }, [notice]);
+
+  useEffect(() => {
+    const shortcut = event => {
+      if (!event.ctrlKey || event.altKey || event.shiftKey || event.repeat || form || selected) return;
+      if (event.key.toLowerCase() === 'n') {
+        const tag = event.target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
+        event.preventDefault();
+        if (agent) {
+          changeAgentView(agent, { taskId: null });
+          requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+        } else setForm({});
+      }
+      const target = Object.keys(providers)[Number(event.key) - 1];
+      if (target) { event.preventDefault(); onNav(target); }
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [agent, form, selected, onNav, changeAgentView]);
+
+  const loadBalances = useCallback(async (force = false) => {
+    setBalanceLoading(prev => ({ ...prev, all: true }));
+    try {
+      const next = await api.balances({ force });
+      if (next && typeof next === 'object') setBalances(next);
+    } catch {
+      // keep previous balance snapshot on transient errors
+    } finally {
+      setBalanceLoading(prev => ({ ...prev, all: false }));
+    }
+  }, []);
+  const refreshBalance = useCallback(async target => {
+    setBalanceLoading(prev => ({ ...prev, [target]: true }));
+    try {
+      const next = await api.balance(target, true);
+      if (next) setBalances(prev => ({ ...prev, [target]: next }));
+    } catch {
+      // keep previous balance snapshot on transient errors
+    } finally {
+      setBalanceLoading(prev => ({ ...prev, [target]: false }));
+    }
+  }, []);
+  const hasSnapshot = Boolean(snapshot);
+  useEffect(() => {
+    if (!hasSnapshot) return;
+    void loadBalances(false);
+    const timer = setInterval(() => { void loadBalances(false); }, 300_000);
+    return () => clearInterval(timer);
+  }, [hasSnapshot, loadBalances]);
+
+  if (authNeeded && !isDesktop) return <div className="web-auth-screen">
+    <Layers3 size={32} />
+    <strong>TrioDock 网页控制台</strong>
+    <p className="muted">请输入本地后端启动时打印（或桌面端设置页中复制）的 64 位访问令牌。</p>
+    <form className="web-auth-form" onSubmit={async event => {
+      event.preventDefault();
+      setAuthError('');
+      try {
+        await authenticateWeb(webTokenInput);
+        setAuthNeeded(false);
+        setWebTokenInput('');
+        const next = await api.snapshot();
+        if (!hydratedPrefs.current && next?.preferences) {
+          hydratedPrefs.current = true;
+          const p = next.preferences;
+          if (p.lastPage && (Object.hasOwn(pages, p.lastPage) || Object.hasOwn(providers, p.lastPage))) setPage(p.lastPage);
+          if (typeof p.lastWorkspace === 'string') setWorkspace(p.lastWorkspace);
+          if (typeof p.sidebarCollapsed === 'boolean') setCollapsed(p.sidebarCollapsed);
+          if (p.agentProjects && typeof p.agentProjects === 'object') {
+            for (const [k, wsId] of Object.entries(p.agentProjects)) {
+              if (typeof wsId === 'string' && wsId) remember('project/' + k, { id: wsId });
+            }
+          }
+          if (p.readMarkers && typeof p.readMarkers === 'object') remember('read', p.readMarkers);
+        }
+        setSnapshot(next);
+      } catch (error) {
+        setAuthError(error.message || '令牌无效');
+      }
+    }}>
+      <input type="password" placeholder="粘贴访问令牌…" value={webTokenInput} onChange={event => setWebTokenInput(event.target.value)} required autoFocus />
+      <Button variant="primary">进入看板</Button>
+    </form>
+    {authError && <p className="inline-notice" role="alert">{authError}</p>}
+  </div>;
+  if (!snapshot) return <div className="loading"><Layers3 size={30} /><strong>TrioDock</strong><p>{isDesktop ? '正在加载工作台…' : '正在连接本地后端服务…'}</p></div>;
+  const pick = scope => perform(() => api.pickWorkspace(typeof scope === 'string' ? scope : undefined));
+  const select = id => { setEvents([]); setSelected(id); };
+  const openConversation = thread => {
+    const hasProject = projectsFor(snapshot, thread.agent).some(project => project.id === thread.workspaceId);
+    changeAgentView(thread.agent, { taskId: thread.id, workspaceId: hasProject ? thread.workspaceId : undefined });
+    onNav(thread.agent);
+  };
+  const connect = async agent => {
+    if (testing[agent]) return;
+    setTesting(previous => ({ ...previous, [agent]: true }));
+    try {
+      await perform(async () => {
+        const check = await api.connect(agent);
+        showNotice(check.text, !check.ok);
+      });
+    } finally {
+      setTesting(previous => ({ ...previous, [agent]: false }));
+    }
+  };
+  const agentTask = snapshot.jobs.find(job => job.id === selected);
+  const theme = snapshot.preferences.theme;
+
+  return <NoticeContext.Provider value={notice}><div className="app-shell" data-engine={agent||"workbench"} data-collapsed={collapsed} data-theme={theme} data-motion={snapshot.preferences.motion}>
+    <Sidebar key={page} {...{ perform, snapshot, page, workspace, onNav, pick, agentView, collapsed }} changeAgentView={patch => changeAgentView(agent, patch)} />
+    <div className={`main-shell${agent ? ' is-native' : ''}`}>
+      {!agent && <header className="titlebar"><div className="breadcrumbs"><button className="icon-button sidebar-toggle" aria-label="切换工程侧栏" aria-controls="workspace-sidebar" aria-expanded={!collapsed} onClick={toggleSidebar}><PanelLeft size={15}/></button><span>工作台</span><ChevronRight size={13} /><strong>{pages[page][0]}</strong></div>
+        {isDesktop && <div className="window-actions"><button aria-label="最小化" onClick={() => api.chrome('min')}><Minus size={14} /></button><button aria-label="最大化或还原" onClick={() => api.chrome('max')}><Square size={12} /></button><button aria-label="关闭窗口" className="close" onClick={() => api.chrome('close')}><X size={16} /></button></div>}
+      </header>}
+      <main key={page}>
+        {agent && <AgentWorkspace agent={agent} snapshot={snapshot} view={agentView} change={patch => changeAgentView(agent, patch)} perform={perform} openSettings={() => onNav('settings')} onSelect={select} collapsed={collapsed} toggleSidebar={toggleSidebar} balance={balances[agent]} balanceLoading={Boolean(balanceLoading[agent] || balanceLoading.all)} refreshBalance={refreshBalance} onOptimisticJob={upsertJob} />}
+        {page === 'board' && <ProgressBoard snapshot={snapshot} workspace={workspace} perform={perform} />}
+        {page === 'flow' && <WorkflowPage {...{ snapshot, workspace, perform, balances }} onCreate={initial => setForm({ initial })} onSelect={select} open={onNav} settings={() => onNav('settings')} />}
+        {page === 'agents' && <section className="page"><div className="page-heading"><div><h1>Agent</h1><p>查看各 Agent 的连接、余额额度与当前执行情况。</p></div><Button icon={RotateCcw} disabled={Boolean(balanceLoading.all)} onClick={() => loadBalances(true)}>{balanceLoading.all ? '刷新中…' : '刷新全部余额'}</Button></div><AgentCards snapshot={snapshot} open={onNav} connect={connect} openSettings={() => onNav('settings')} balances={balances} />
+          <div className="section-heading"><h2><Clock3 size={17} /> 最近任务</h2></div>{snapshot.jobs.length > 0 ? <Rows jobs={snapshot.jobs.slice(0, 30)} onSelect={select} /> : <div className="empty">暂无运行记录</div>}</section>}
+        {page === 'inbox' && <InboxPage jobs={snapshot.jobs} onSelect={select} />}
+        {page === 'settings' && <SettingsPage {...{ snapshot, perform, pick, connect, testing, openConversation }} />}
+      </main>
+    </div>
+    {form && <CreateTask snapshot={snapshot} initial={form.initial} workspace={workspace} onClose={() => setForm(null)} perform={perform}
+      onSubmit={job => { setForm(null); setPage('flow'); if (job) select(job.id); }} />}
+    {agentTask && <Detail key={selected} job={agentTask} jobs={snapshot.jobs} events={events} perform={perform} onSelect={select} onClose={() => setSelected(null)} allowManualOpen={!agent} />}
+  </div></NoticeContext.Provider>;
+}
+
+createRoot(document.getElementById('root')).render(
+  <RuiTooltipProvider selector="[data-tooltip]">
+    <App />
+  </RuiTooltipProvider>,
+);

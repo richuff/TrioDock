@@ -1,0 +1,174 @@
+export type TrioDockApi = Record<string, any> & {
+  mode: 'desktop' | 'web';
+  subscribe: (callback: () => void) => () => void;
+  onClaudeTerminal: (callback: (payload: any) => void) => () => void;
+};
+
+const desktopBridge = typeof window !== 'undefined' ? (window as any).triodock : undefined;
+export const isDesktop = Boolean(desktopBridge && (desktopBridge.mode === 'desktop' || typeof desktopBridge.chrome === 'function'));
+
+let sharedSource: EventSource | null = null;
+let sourceRefCount = 0;
+const changeListeners = new Set<() => void>();
+const terminalListeners = new Set<(payload: any) => void>();
+
+function ensureEventSource() {
+  if (sharedSource || typeof EventSource === 'undefined') return;
+  const source = new EventSource('/api/events', { withCredentials: true });
+  source.addEventListener('changed', () => {
+    for (const listener of changeListeners) listener();
+  });
+  source.addEventListener('claude-terminal', event => {
+    try {
+      const payload = JSON.parse((event as MessageEvent).data);
+      for (const listener of terminalListeners) listener(payload);
+    } catch {
+      // Ignore malformed terminal chunk
+    }
+  });
+  source.onerror = () => {
+    // EventSource reconnects automatically; probe auth state if needed
+  };
+  sharedSource = source;
+}
+
+function releaseEventSource() {
+  if (sourceRefCount > 0) return;
+  sharedSource?.close();
+  sharedSource = null;
+}
+
+async function invokeWeb(action: string, ...args: any[]) {
+  const response = await fetch('/api/invoke', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, args }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    window.dispatchEvent(new CustomEvent('triodock:unauthorized'));
+    throw new Error(payload?.error || '未授权：请输入访问令牌');
+  }
+  if (!response.ok || payload?.error) {
+    throw new Error(payload?.error || `请求失败（${response.status}）`);
+  }
+  return payload.value;
+}
+
+export async function authenticateWeb(token: string) {
+  const response = await fetch('/api/auth', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: token.trim() }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload?.error || '访问令牌无效');
+  return true;
+}
+
+function browserPickTextFiles(): Promise<Array<{ name: string; text: string }>> {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.onchange = async () => {
+      const files = [...(input.files || [])];
+      if (files.length > 8) {
+        reject(new Error('一次最多选择 8 个附件'));
+        return;
+      }
+      try {
+        const items = await Promise.all(files.map(async file => {
+          if (file.size > 49152) throw new Error(`${file.name} 超过文本附件大小限制`);
+          const text = await file.text();
+          if (!text.trim() || text.includes('\0')) throw new Error(`${file.name} 不是可用的文本附件`);
+          return { name: file.name, text };
+        }));
+        resolve(items);
+      } catch (error) {
+        reject(error);
+      }
+    };
+    input.oncancel = () => resolve([]);
+    input.click();
+  });
+}
+
+function createWebApi(): TrioDockApi {
+  const overrides: Record<string, (...args: any[]) => any> = {
+    chrome: () => {},
+    copy: async (text: string) => {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+      await invokeWeb('copy', text);
+    },
+    pasteAttachment: async () => {
+      if (!navigator.clipboard?.readText) throw new Error('浏览器不支持直接读取剪贴板，请使用 Ctrl+V 粘贴');
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) throw new Error('剪贴板中没有可用的文本');
+      if (text.length > 12000) throw new Error('剪贴板文本超过任务长度限制');
+      return { name: '剪贴板文本', text };
+    },
+    pickAttachments: () => browserPickTextFiles(),
+    pickWorkspace: async (agent?: string, explicitPath?: string) => {
+      const target = explicitPath ?? window.prompt('请输入本地项目目录完整路径（例如 D:\\my-project）：');
+      if (!target?.trim()) return null;
+      return invokeWeb('pickWorkspace', agent, target.trim());
+    },
+    pickClaudeExport: async (explicitFolder?: string) => {
+      const target = explicitFolder ?? window.prompt('请输入已解压的 Claude 数据导出目录路径：');
+      if (!target?.trim()) return false;
+      return invokeWeb('pickClaudeExport', target.trim());
+    },
+    pickExecutable: async (agent: string, explicitPath?: string) => {
+      const target = explicitPath ?? window.prompt(`请输入 ${agent} 执行程序路径（.exe）：`);
+      if (!target?.trim()) return;
+      return invokeWeb('pickExecutable', agent, target.trim());
+    },
+    knowledge: async (workspaceId: string, remove?: string, explicitFiles?: string[]) => {
+      if (typeof remove === 'string' || Array.isArray(explicitFiles)) {
+        return invokeWeb('knowledge', workspaceId, remove, explicitFiles);
+      }
+      const raw = window.prompt('请输入工程内的参考文件相对路径（多个用逗号分隔）：');
+      if (!raw?.trim()) return undefined;
+      const files = raw.split(',').map(item => item.trim()).filter(Boolean);
+      return invokeWeb('knowledge', workspaceId, undefined, files);
+    },
+    subscribe(callback: () => void) {
+      changeListeners.add(callback);
+      sourceRefCount += 1;
+      ensureEventSource();
+      return () => {
+        changeListeners.delete(callback);
+        sourceRefCount = Math.max(0, sourceRefCount - 1);
+        releaseEventSource();
+      };
+    },
+    onClaudeTerminal(callback: (payload: any) => void) {
+      terminalListeners.add(callback);
+      sourceRefCount += 1;
+      ensureEventSource();
+      return () => {
+        terminalListeners.delete(callback);
+        sourceRefCount = Math.max(0, sourceRefCount - 1);
+        releaseEventSource();
+      };
+    },
+  };
+
+  return new Proxy({ mode: 'web' } as TrioDockApi, {
+    get(target, prop: string) {
+      if (prop in target) return target[prop];
+      if (prop in overrides) return overrides[prop];
+      return (...args: any[]) => invokeWeb(prop, ...args);
+    },
+  });
+}
+
+export const api: TrioDockApi = isDesktop
+  ? (desktopBridge.mode ? desktopBridge : { ...desktopBridge, mode: 'desktop' })
+  : createWebApi();

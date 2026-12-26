@@ -1,0 +1,83 @@
+import { classifyConversation, cleanChatTitle, displayProjectName, isUtilityDirectory } from '../../desktop/history-classifier.mjs';
+
+export { displayProjectName, isUtilityDirectory };
+export const conversationId = job => job.conversationId || job.id;
+
+export function conversationsFor(agent, jobs, nativeChats, archives) {
+  const threads = new Map();
+  const withContinuation = new Map();
+  for (const job of jobs.filter(job => job.agent === agent).reverse()) {
+    const key = conversationId(job);
+    const root = threads.get(key);
+    if (root) {
+      root.updated = job.updated || job.created;
+      root.latestId = job.id;
+    } else {
+      threads.set(key, { ...job, key, latestId: job.id, archived: archives[key] === true, managed: true });
+    }
+    if (job.importedFrom) withContinuation.set(job.importedFrom, key);
+  }
+  for (const item of nativeChats.filter(chat => chat.agent === agent)) {
+    const archived = archives[item.id] ?? !!item.archived;
+    const continuation = threads.get(withContinuation.get(item.id));
+    if (continuation) continuation.archived = archives[continuation.key] ?? archived;
+    else {
+      const cleanedTitle = cleanChatTitle(item.title, item.preview, item.title || '对话');
+      threads.set(item.id, { ...item, title: cleanedTitle, rawTitle: item.title, key: item.id, latestId: item.id, archived });
+    }
+  }
+  const all = [...threads.values()].sort((left, right) => (right.updated || '').localeCompare(left.updated || ''));
+  const titleCounts = new Map();
+  for (const thread of all) {
+    if (thread.managed || thread.archived) continue;
+    const key = String(thread.title || '').trim().toLowerCase();
+    if (key) titleCounts.set(key, (titleCounts.get(key) || 0) + 1);
+  }
+  return all.map(thread => {
+    if (thread.managed) return { ...thread, bucket: 'normal' };
+    const count = titleCounts.get(String(thread.title || '').trim().toLowerCase()) || 1;
+    const { kind, reason } = classifyConversation(thread, count);
+    return { ...thread, bucket: kind, bucketReason: reason };
+  });
+}
+
+export function groupConversations(threads) {
+  const normal = [];
+  const scheduledGroups = new Map();
+  const noise = [];
+  for (const thread of threads) {
+    if (thread.bucket === 'noise') {
+      noise.push(thread);
+    } else if (thread.bucket === 'scheduled') {
+      const groupKey = String(thread.title || '').trim().toLowerCase();
+      if (!scheduledGroups.has(groupKey)) {
+        scheduledGroups.set(groupKey, {
+          key: 'sched:' + groupKey,
+          title: thread.title,
+          workspaceId: thread.workspaceId,
+          workspaceName: thread.workspaceName,
+          latest: thread,
+          items: [],
+        });
+      }
+      scheduledGroups.get(groupKey).items.push(thread);
+    } else {
+      normal.push(thread);
+    }
+  }
+  return {
+    normal,
+    scheduled: [...scheduledGroups.values()],
+    noise,
+  };
+}
+
+export function projectsFor(snapshot, agent) {
+  if (!snapshot) return [];
+  if (!agent) return snapshot.workspaces;
+  const used = new Set(snapshot.jobs.filter(job => job.agent === agent).map(job => job.workspaceId));
+  const indexed = new Set(snapshot.nativeChats.filter(chat => chat.agent === agent).map(chat => chat.workspaceId));
+  return snapshot.workspaces.filter(workspace => workspace.manualAgents?.includes(agent) ||
+    workspace.nativeAgents?.includes(agent) || used.has(workspace.id) ||
+    (!workspace.nativeAgents && indexed.has(workspace.id)));
+}

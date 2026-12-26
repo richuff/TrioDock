@@ -1,0 +1,221 @@
+import React, { useEffect, useState, useMemo } from 'react';
+import { Copy, Check, FolderOpen, FileText, Code2, Image as ImageIcon, AlertCircle } from 'lucide-react';
+import { api } from '../client/api';
+import { RenderedMarkdown } from './RenderedMarkdown';
+
+function extractContentFromPatch(patchText) {
+  if (!patchText) return '';
+  const lines = patchText.split(/\r?\n/);
+  const result = [];
+  let inHunk = false;
+  for (const line of lines) {
+    if (line.startsWith('@@')) {
+      inHunk = true;
+      continue;
+    }
+    if (inHunk) {
+      if (line.startsWith('+') && !line.startsWith('+++')) {
+        result.push(line.slice(1));
+      } else if (line.startsWith(' ')) {
+        result.push(line.slice(1));
+      }
+    }
+  }
+  return result.join('\n');
+}
+
+function getFileType(filePath) {
+  if (!filePath) return 'text';
+  const ext = filePath.split('.').at(-1)?.toLowerCase() || '';
+  if (['md', 'markdown'].includes(ext)) return 'markdown';
+  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext)) return 'image';
+  if (['html', 'htm'].includes(ext)) return 'html';
+  return 'code';
+}
+
+export function FilePreview({ file, activeWorkspace }) {
+  const filePath = file?.path || '';
+  const isVirtual = Boolean(file?.virtual);
+  const virtualContent = typeof file?.content === 'string' ? file.content : '';
+  const fileType = useMemo(() => getFileType(filePath), [filePath]);
+  const [data, setData] = useState({ loading: true, content: '', dataUrl: '', resolvedPath: '', fromDisk: false, fromAttachment: false });
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (!filePath) return;
+
+    if (isVirtual) {
+      setData({
+        loading: false,
+        content: virtualContent,
+        dataUrl: '',
+        resolvedPath: filePath,
+        fromDisk: false,
+        fromAttachment: true,
+      });
+      return;
+    }
+
+    setData({ loading: true, content: '', dataUrl: '', resolvedPath: '', fromDisk: false, fromAttachment: false });
+
+    async function load() {
+      try {
+        if (api?.readFile) {
+          const res = await api.readFile(filePath, activeWorkspace?.id);
+          if (res && active) {
+            setData({
+              loading: false,
+              content: res.content || '',
+              dataUrl: res.dataUrl || '',
+              resolvedPath: res.path || filePath,
+              fromDisk: true,
+              fromAttachment: false,
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fallback to patch extraction
+      }
+
+      if (!active) return;
+      const fallbackText = virtualContent || extractContentFromPatch(file?.patch?.text);
+      setData({
+        loading: false,
+        content: fallbackText,
+        dataUrl: '',
+        resolvedPath: filePath,
+        fromDisk: false,
+        fromAttachment: Boolean(virtualContent),
+      });
+    }
+
+    load();
+    return () => { active = false; };
+  }, [filePath, isVirtual, virtualContent, file?.patch?.text, activeWorkspace?.id]);
+
+  const handleCopy = async () => {
+    if (!data.content) return;
+    try {
+      if (api?.copy) {
+        await api.copy(data.content);
+      } else {
+        await navigator.clipboard.writeText(data.content);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleOpenFolder = () => {
+    const target = data.resolvedPath || filePath;
+    if (api?.openPath) {
+      api.openPath(target);
+    }
+  };
+
+  const fileName = filePath.split(/[/\\]/).at(-1) || filePath;
+
+  if (!file) {
+    return <div className="file-preview-empty muted small-text">请在上方选择一个文件查看预览。</div>;
+  }
+
+  return (
+    <div className="file-preview-container">
+      <div className="file-preview-toolbar">
+        <div className="file-preview-info">
+          {fileType === 'markdown' && <FileText size={14} className="preview-type-icon" />}
+          {fileType === 'image' && <ImageIcon size={14} className="preview-type-icon" />}
+          {(fileType === 'code' || fileType === 'html') && <Code2 size={14} className="preview-type-icon" />}
+          <strong className="preview-filename" title={data.resolvedPath || filePath}>{fileName}</strong>
+          {data.fromDisk ? (
+            <span className="file-source-tag from-disk" title="从本地磁盘实时读取">实时文件</span>
+          ) : data.fromAttachment ? (
+            <span className="file-source-tag from-attachment" title="来自发送或待发送的附件内容">附件快照</span>
+          ) : (
+            <span className="file-source-tag from-patch" title="基于本轮变更构建补丁内容">变更快照</span>
+          )}
+        </div>
+        <div className="file-preview-actions">
+          {data.content && (
+            <button
+              type="button"
+              className="icon-button tiny"
+              title={copied ? '已复制' : '复制内容'}
+              onClick={handleCopy}
+              aria-label="复制文件内容"
+            >
+              {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
+            </button>
+          )}
+          {data.fromDisk && (
+            <button
+              type="button"
+              className="icon-button tiny"
+              title="在系统文件管理器中定位"
+              onClick={handleOpenFolder}
+              aria-label="打开所在文件夹"
+            >
+              <FolderOpen size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="file-preview-body">
+        {data.loading && (
+          <div className="file-preview-loading muted small-text">
+            <span>正在读取文件预览…</span>
+          </div>
+        )}
+
+        {!data.loading && fileType === 'image' && data.dataUrl && (
+          <div className="file-preview-image-wrap">
+            <img src={data.dataUrl} alt={fileName} className="file-preview-image" />
+          </div>
+        )}
+
+        {!data.loading && fileType === 'markdown' && (
+          <div className="file-preview-markdown prose">
+            {data.content ? (
+              <RenderedMarkdown>{data.content}</RenderedMarkdown>
+            ) : (
+              <p className="muted small-text">此 Markdown 文件内容为空。</p>
+            )}
+          </div>
+        )}
+
+        {!data.loading && fileType === 'html' && (
+          <div className="file-preview-html-wrap">
+            <iframe
+              title={`HTML 预览 - ${fileName}`}
+              srcDoc={data.content}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              className="file-preview-html-frame"
+            />
+          </div>
+        )}
+
+        {!data.loading && fileType === 'code' && (
+          <div className="file-preview-code-wrap">
+            {data.content ? (
+              <pre className="file-preview-code"><code>{data.content}</code></pre>
+            ) : (
+              <p className="muted small-text">此文件内容为空或无法提取文本。</p>
+            )}
+          </div>
+        )}
+
+        {!data.loading && !data.content && !data.dataUrl && (
+          <div className="file-preview-empty muted small-text">
+            <AlertCircle size={15} /> 暂未读取到文件正文内容。
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

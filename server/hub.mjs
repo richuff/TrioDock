@@ -1,0 +1,736 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+
+const agentClient = z.enum(['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'custom', 'user']);
+const agentStatus = z.enum(['working', 'idle', 'blocked', 'offline']);
+const taskStatus = z.enum(['todo', 'in_progress', 'blocked', 'handoff', 'done', 'failed']);
+const prioritySchema = z.enum(['low', 'normal', 'high']);
+
+const checkinSchema = z.object({
+  agentId: z.string().trim().min(1).max(120).optional(),
+  client: agentClient.optional(),
+  name: z.string().trim().min(1).max(80).optional(),
+  role: z.string().trim().max(100).optional(),
+  workspace: z.string().trim().max(400).optional(),
+  status: agentStatus.optional(),
+  currentAction: z.string().trim().max(300).optional(),
+});
+
+const listSchema = z.object({
+  workspace: z.string().trim().max(400).optional(),
+  status: taskStatus.optional(),
+  includeDone: z.boolean().optional(),
+}).optional();
+
+const claimSchema = z.object({
+  taskId: z.string().uuid().optional(),
+  title: z.string().trim().min(1).max(140).optional(),
+  description: z.string().trim().max(4000).optional(),
+  workspace: z.string().trim().max(400).optional(),
+  priority: prioritySchema.optional(),
+  targetFiles: z.array(z.string().trim().min(1).max(400)).max(40).optional(),
+  agentId: z.string().trim().min(1).max(120).optional(),
+  agentName: z.string().trim().max(80).optional(),
+  currentAction: z.string().trim().max(300).optional(),
+});
+
+const reportSchema = z.object({
+  taskId: z.string().uuid().optional(),
+  agentId: z.string().trim().min(1).max(120).optional(),
+  agentName: z.string().trim().max(80).optional(),
+  action: z.string().trim().min(1).max(300),
+  progress: z.number().int().min(0).max(100).optional(),
+  detail: z.string().trim().max(4000).optional(),
+  status: z.enum(['in_progress', 'blocked']).optional(),
+  artifacts: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+});
+
+const finishSchema = z.object({
+  taskId: z.string().uuid(),
+  agentId: z.string().trim().min(1).max(120).optional(),
+  agentName: z.string().trim().max(80).optional(),
+  status: z.enum(['done', 'blocked', 'failed', 'handoff']),
+  summary: z.string().trim().min(1).max(4000),
+  handoffTo: z.string().trim().max(80).optional(),
+  artifacts: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+});
+
+const createTaskUiSchema = z.object({
+  title: z.string().trim().min(1).max(140),
+  description: z.string().trim().max(4000).optional(),
+  workspace: z.string().trim().max(400).optional(),
+  priority: prioritySchema.optional(),
+  handoffTo: z.string().trim().max(80).optional(),
+  targetFiles: z.array(z.string().trim().min(1).max(400)).max(40).optional(),
+  status: z.enum(['todo', 'in_progress', 'blocked', 'handoff', 'done', 'failed']).optional(),
+});
+
+const updateTaskUiSchema = z.object({
+  taskId: z.string().uuid(),
+  status: taskStatus.optional(),
+  priority: prioritySchema.optional(),
+  progress: z.number().int().min(0).max(100).optional(),
+  handoffTo: z.string().trim().max(80).optional(),
+  summary: z.string().trim().max(4000).optional(),
+  currentAction: z.string().trim().max(300).optional(),
+  title: z.string().trim().min(1).max(140).optional(),
+});
+
+const IDLE_AFTER_MS = 5 * 60_000;
+const OFFLINE_AFTER_MS = 30 * 60_000;
+
+export const HUB_ACTIONS = new Set([
+  'agent_checkin',
+  'list_hub_tasks',
+  'claim_task',
+  'report_progress',
+  'finish_task',
+]);
+
+function normalizeFilePath(value) {
+  return String(value || '').replaceAll('\\', '/').trim().toLowerCase();
+}
+
+function parseJsonArray(text) {
+  try {
+    const parsed = JSON.parse(text || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseJsonObject(text) {
+  try {
+    const parsed = JSON.parse(text || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function formatAgent(row, now = Date.now()) {
+  const ageMs = Math.max(0, now - Date.parse(row.last_seen_at || 0));
+  let effectiveStatus = row.status;
+  let stale = false;
+  if (row.status !== 'offline') {
+    if (ageMs > OFFLINE_AFTER_MS) {
+      effectiveStatus = 'offline';
+      stale = true;
+    } else if (ageMs > IDLE_AFTER_MS && row.status === 'working') {
+      effectiveStatus = 'idle';
+      stale = true;
+    }
+  }
+  return {
+    id: row.id,
+    client: row.client,
+    name: row.name,
+    role: row.role,
+    workspace: row.workspace,
+    status: effectiveStatus,
+    reportedStatus: row.status,
+    stale,
+    currentTaskId: row.current_task_id || null,
+    currentAction: row.current_action,
+    lastSeenAt: row.last_seen_at,
+    meta: parseJsonObject(row.meta),
+  };
+}
+
+function formatTask(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    workspace: row.workspace,
+    status: row.status,
+    priority: row.priority,
+    progress: row.progress,
+    assigneeAgentId: row.assignee_agent_id || null,
+    assigneeClient: row.assignee_client || null,
+    assigneeName: row.assignee_name || null,
+    handoffTo: row.handoff_to || null,
+    targetFiles: parseJsonArray(row.target_files),
+    artifacts: parseJsonArray(row.artifacts),
+    summary: row.summary,
+    currentAction: row.current_action,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function formatReport(row) {
+  return {
+    seq: row.seq,
+    id: row.id,
+    taskId: row.task_id || null,
+    agentId: row.agent_id || null,
+    client: row.client,
+    agentName: row.agent_name,
+    kind: row.kind,
+    message: row.message,
+    progress: row.progress,
+    artifacts: parseJsonArray(row.artifacts),
+    createdAt: row.created_at,
+  };
+}
+
+export class ProgressHub {
+  constructor(store, { changed = () => {} } = {}) {
+    this.store = store;
+    this.changed = changed;
+  }
+
+  resolveAgentId(principal, input) {
+    if (input?.agentId) return input.agentId;
+    if (principal?.jobId) return `${principal.agent}:job:${principal.jobId}`;
+    return `${principal?.agent || 'custom'}:default`;
+  }
+
+  resolveAgentName(principal, input, existing) {
+    if (input?.name || input?.agentName) return input.name || input.agentName;
+    if (existing?.name) return existing.name;
+    const labels = { claude: 'Claude Desktop', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy', user: '用户', custom: 'Agent' };
+    return labels[principal?.agent] || principal?.agent || 'Agent';
+  }
+
+  touchAgent({ id, client, name, role, workspace, status, currentTaskId, currentAction, meta }) {
+    const now = new Date().toISOString();
+    const existing = this.store.db.prepare('SELECT * FROM hub_agents WHERE id = ?').get(id);
+    const next = {
+      id,
+      client: client || existing?.client || 'custom',
+      name: name || existing?.name || id,
+      role: role ?? existing?.role ?? '',
+      workspace: workspace ?? existing?.workspace ?? '',
+      status: status || existing?.status || 'working',
+      current_task_id: currentTaskId !== undefined ? currentTaskId : (existing?.current_task_id || null),
+      current_action: currentAction !== undefined ? currentAction : (existing?.current_action || ''),
+      last_seen_at: now,
+      meta: JSON.stringify(meta ?? parseJsonObject(existing?.meta)),
+    };
+    this.store.db.prepare(`
+      INSERT INTO hub_agents (id, client, name, role, workspace, status, current_task_id, current_action, last_seen_at, meta)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        client = excluded.client,
+        name = excluded.name,
+        role = excluded.role,
+        workspace = excluded.workspace,
+        status = excluded.status,
+        current_task_id = excluded.current_task_id,
+        current_action = excluded.current_action,
+        last_seen_at = excluded.last_seen_at,
+        meta = excluded.meta
+    `).run(next.id, next.client, next.name, next.role, next.workspace, next.status, next.current_task_id, next.current_action, next.last_seen_at, next.meta);
+    return formatAgent(next);
+  }
+
+  addReport({ taskId = null, agentId = null, client = 'user', agentName = '', kind = 'progress', message, progress = null, artifacts = [] }) {
+    const now = new Date().toISOString();
+    const id = randomUUID();
+    this.store.db.prepare(`
+      INSERT INTO hub_reports (id, task_id, agent_id, client, agent_name, kind, message, progress, artifacts, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, taskId, agentId, client, agentName, kind, String(message).slice(0, 4000), progress, JSON.stringify(artifacts), now);
+    const row = this.store.db.prepare('SELECT * FROM hub_reports WHERE id = ?').get(id);
+    return formatReport(row);
+  }
+
+  findConflicts(taskId, workspace, targetFiles) {
+    if (!targetFiles?.length) return [];
+    const wanted = new Set(targetFiles.map(normalizeFilePath).filter(Boolean));
+    if (!wanted.size) return [];
+    const rows = this.store.db.prepare(`
+      SELECT * FROM hub_tasks WHERE status IN ('in_progress', 'blocked') AND id != ?
+    `).all(taskId || '');
+    const wsKey = workspace ? normalizeFilePath(workspace).replace(/\/+$/, '') : '';
+    const conflicts = [];
+    for (const row of rows) {
+      if (wsKey && row.workspace && normalizeFilePath(row.workspace).replace(/\/+$/, '') !== wsKey) continue;
+      const otherFiles = parseJsonArray(row.target_files);
+      const overlap = otherFiles.filter(file => wanted.has(normalizeFilePath(file)));
+      if (overlap.length) {
+        conflicts.push({
+          taskId: row.id,
+          title: row.title,
+          assigneeName: row.assignee_name || row.assignee_client || '未知 Agent',
+          files: overlap,
+        });
+      }
+    }
+    return conflicts;
+  }
+
+  checkin(principal = { agent: 'custom' }, input = {}) {
+    const data = checkinSchema.parse(input);
+    const id = this.resolveAgentId(principal, data);
+    const existing = this.store.db.prepare('SELECT * FROM hub_agents WHERE id = ?').get(id);
+    const client = data.client || principal.agent || existing?.client || 'custom';
+    const name = this.resolveAgentName(principal, data, existing);
+    const agent = this.store.transaction(() => {
+      const saved = this.touchAgent({
+        id,
+        client,
+        name,
+        role: data.role,
+        workspace: data.workspace,
+        status: data.status || 'working',
+        currentAction: data.currentAction,
+      });
+      this.addReport({
+        agentId: id,
+        client,
+        agentName: name,
+        kind: 'checkin',
+        message: data.currentAction || `${name} 已上线${data.role ? `（${data.role}）` : ''}`,
+      });
+      return saved;
+    });
+    this.changed();
+    return agent;
+  }
+
+  listTasks(input) {
+    const data = listSchema.parse(input) || {};
+    const rows = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC LIMIT 200').all();
+    const wsKey = data.workspace?.toLowerCase();
+    return rows.map(formatTask).filter(task => {
+      if (wsKey && (!task.workspace || !task.workspace.toLowerCase().includes(wsKey))) return false;
+      if (data.status && task.status !== data.status) return false;
+      if (!data.status && !data.includeDone && task.status === 'done') return false;
+      return true;
+    });
+  }
+
+  claimTask(principal = { agent: 'custom' }, input = {}) {
+    const data = claimSchema.parse(input);
+    const agentId = this.resolveAgentId(principal, data);
+    const existingAgent = this.store.db.prepare('SELECT * FROM hub_agents WHERE id = ?').get(agentId);
+    const client = principal.agent || existingAgent?.client || 'custom';
+    const agentName = this.resolveAgentName(principal, data, existingAgent);
+    const now = new Date().toISOString();
+
+    const result = this.store.transaction(() => {
+      let task;
+      if (data.taskId) {
+        const row = this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(data.taskId);
+        if (!row) throw new Error('任务不存在');
+        const nextFiles = data.targetFiles?.length
+          ? [...new Set([...parseJsonArray(row.target_files), ...data.targetFiles])]
+          : parseJsonArray(row.target_files);
+        const currentAction = data.currentAction || row.current_action || `由 ${agentName} 认领处理`;
+        this.store.db.prepare(`
+          UPDATE hub_tasks
+          SET status = 'in_progress', assignee_agent_id = ?, assignee_client = ?, assignee_name = ?,
+              target_files = ?, current_action = ?, handoff_to = NULL, updated_at = ?
+          WHERE id = ?
+        `).run(agentId, client, agentName, JSON.stringify(nextFiles), currentAction, now, row.id);
+        task = formatTask(this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(row.id));
+      } else {
+        if (!data.title) throw new Error('新建任务需要提供 title');
+        const id = randomUUID();
+        const currentAction = data.currentAction || '开始执行任务';
+        const targetFiles = data.targetFiles || [];
+        this.store.db.prepare(`
+          INSERT INTO hub_tasks (
+            id, title, description, workspace, status, priority, progress,
+            assignee_agent_id, assignee_client, assignee_name, handoff_to,
+            target_files, artifacts, summary, current_action, created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, 'in_progress', ?, 0, ?, ?, ?, NULL, ?, '[]', '', ?, ?, ?, ?)
+        `).run(
+          id,
+          data.title,
+          data.description || '',
+          data.workspace || existingAgent?.workspace || '',
+          data.priority || 'normal',
+          agentId,
+          client,
+          agentName,
+          JSON.stringify(targetFiles),
+          currentAction,
+          agentName,
+          now,
+          now,
+        );
+        task = formatTask(this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(id));
+      }
+
+      const conflicts = this.findConflicts(task.id, task.workspace, task.targetFiles);
+      this.touchAgent({
+        id: agentId,
+        client,
+        name: agentName,
+        workspace: task.workspace || existingAgent?.workspace || '',
+        status: 'working',
+        currentTaskId: task.id,
+        currentAction: task.currentAction || task.title,
+      });
+      this.addReport({
+        taskId: task.id,
+        agentId,
+        client,
+        agentName,
+        kind: 'claim',
+        message: `${agentName} 认领任务「${task.title}」${conflicts.length ? `（存在 ${conflicts.length} 项文件重叠提醒）` : ''}`,
+        progress: task.progress,
+      });
+      return { task, conflicts };
+    });
+
+    this.changed();
+    return result;
+  }
+
+  reportProgress(principal = { agent: 'custom' }, input = {}) {
+    const data = reportSchema.parse(input);
+    const agentId = this.resolveAgentId(principal, data);
+    const existingAgent = this.store.db.prepare('SELECT * FROM hub_agents WHERE id = ?').get(agentId);
+    const client = principal.agent || existingAgent?.client || 'custom';
+    const agentName = this.resolveAgentName(principal, data, existingAgent);
+    const now = new Date().toISOString();
+
+    const result = this.store.transaction(() => {
+      const targetTaskId = data.taskId || existingAgent?.current_task_id || null;
+      let task = null;
+      if (targetTaskId) {
+        const row = this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(targetTaskId);
+        if (!row) throw new Error('任务不存在');
+        const nextProgress = row.status === 'done' ? row.progress : (data.progress ?? row.progress);
+        const nextStatus = row.status === 'done' ? 'done' : (data.status || (row.status === 'todo' || row.status === 'handoff' ? 'in_progress' : row.status));
+        const nextArtifacts = data.artifacts?.length
+          ? [...new Set([...parseJsonArray(row.artifacts), ...data.artifacts])]
+          : parseJsonArray(row.artifacts);
+        this.store.db.prepare(`
+          UPDATE hub_tasks
+          SET status = ?, progress = ?, current_action = ?, artifacts = ?,
+              assignee_agent_id = COALESCE(assignee_agent_id, ?),
+              assignee_client = COALESCE(assignee_client, ?),
+              assignee_name = COALESCE(assignee_name, ?),
+              updated_at = ?
+          WHERE id = ?
+        `).run(nextStatus, nextProgress, data.action, JSON.stringify(nextArtifacts), agentId, client, agentName, now, row.id);
+        task = formatTask(this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(row.id));
+      }
+
+      const agent = this.touchAgent({
+        id: agentId,
+        client,
+        name: agentName,
+        status: data.status === 'blocked' ? 'blocked' : 'working',
+        currentTaskId: task?.id ?? existingAgent?.current_task_id ?? null,
+        currentAction: data.action,
+      });
+
+      const report = this.addReport({
+        taskId: task?.id || null,
+        agentId,
+        client,
+        agentName,
+        kind: data.status === 'blocked' ? 'blocked' : 'progress',
+        message: data.detail ? `${data.action} — ${data.detail}` : data.action,
+        progress: data.progress ?? task?.progress ?? null,
+        artifacts: data.artifacts || [],
+      });
+
+      return { agent, task, report };
+    });
+
+    this.changed();
+    return result;
+  }
+
+  finishTask(principal = { agent: 'custom' }, input = {}) {
+    const data = finishSchema.parse(input);
+    const agentId = this.resolveAgentId(principal, data);
+    const existingAgent = this.store.db.prepare('SELECT * FROM hub_agents WHERE id = ?').get(agentId);
+    const client = principal.agent || existingAgent?.client || 'custom';
+    const agentName = this.resolveAgentName(principal, data, existingAgent);
+    const now = new Date().toISOString();
+
+    const result = this.store.transaction(() => {
+      const row = this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(data.taskId);
+      if (!row) throw new Error('任务不存在');
+      const nextProgress = data.status === 'done' ? 100 : row.progress;
+      const nextArtifacts = data.artifacts?.length
+        ? [...new Set([...parseJsonArray(row.artifacts), ...data.artifacts])]
+        : parseJsonArray(row.artifacts);
+      this.store.db.prepare(`
+        UPDATE hub_tasks
+        SET status = ?, progress = ?, summary = ?, handoff_to = ?, current_action = ?, artifacts = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        data.status,
+        nextProgress,
+        data.summary,
+        data.status === 'handoff' ? (data.handoffTo || '任意可用 Agent') : null,
+        data.summary.slice(0, 300),
+        JSON.stringify(nextArtifacts),
+        now,
+        row.id,
+      );
+      const task = formatTask(this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(row.id));
+
+      const ownsCurrent = !existingAgent?.current_task_id || existingAgent.current_task_id === task.id;
+      const nextAgentStatus = data.status === 'blocked' ? 'blocked' : (ownsCurrent ? 'idle' : (existingAgent?.status || 'idle'));
+      this.touchAgent({
+        id: agentId,
+        client,
+        name: agentName,
+        status: nextAgentStatus,
+        currentTaskId: data.status === 'blocked' ? task.id : (ownsCurrent ? null : existingAgent.current_task_id),
+        currentAction: data.status === 'done' ? `已完成：${task.title}` : data.summary.slice(0, 300),
+      });
+
+      const report = this.addReport({
+        taskId: task.id,
+        agentId,
+        client,
+        agentName,
+        kind: data.status,
+        message: data.status === 'handoff'
+          ? `发起交接${task.handoffTo ? ` → ${task.handoffTo}` : ''}：${data.summary}`
+          : data.summary,
+        progress: nextProgress,
+        artifacts: data.artifacts || [],
+      });
+
+      return { task, report };
+    });
+
+    this.changed();
+    return result;
+  }
+
+  createTask(input) {
+    const data = createTaskUiSchema.parse(input);
+    const now = new Date().toISOString();
+    const id = randomUUID();
+    const task = this.store.transaction(() => {
+      this.store.db.prepare(`
+        INSERT INTO hub_tasks (
+          id, title, description, workspace, status, priority, progress,
+          assignee_agent_id, assignee_client, assignee_name, handoff_to,
+          target_files, artifacts, summary, current_action, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, '[]', '', '', 'user', ?, ?)
+      `).run(
+        id,
+        data.title,
+        data.description || '',
+        data.workspace || '',
+        data.status || (data.handoffTo ? 'handoff' : 'todo'),
+        data.priority || 'normal',
+        data.handoffTo || null,
+        JSON.stringify(data.targetFiles || []),
+        now,
+        now,
+      );
+      this.addReport({
+        taskId: id,
+        client: 'user',
+        agentName: '工作台',
+        kind: 'create',
+        message: `新建任务「${data.title}」${data.handoffTo ? `（期望交接：${data.handoffTo}）` : ''}`,
+      });
+      return formatTask(this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(id));
+    });
+    this.changed();
+    return task;
+  }
+
+  updateTask(input) {
+    const data = updateTaskUiSchema.parse(input);
+    const now = new Date().toISOString();
+    const task = this.store.transaction(() => {
+      const row = this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(data.taskId);
+      if (!row) throw new Error('任务不存在');
+      const nextStatus = data.status ?? row.status;
+      const nextProgress = data.progress ?? (nextStatus === 'done' ? 100 : row.progress);
+      this.store.db.prepare(`
+        UPDATE hub_tasks
+        SET title = ?, status = ?, priority = ?, progress = ?, handoff_to = ?, summary = ?, current_action = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        data.title ?? row.title,
+        nextStatus,
+        data.priority ?? row.priority,
+        nextProgress,
+        data.handoffTo !== undefined ? (data.handoffTo || null) : row.handoff_to,
+        data.summary ?? row.summary,
+        data.currentAction ?? row.current_action,
+        now,
+        row.id,
+      );
+      this.addReport({
+        taskId: row.id,
+        client: 'user',
+        agentName: '工作台',
+        kind: 'update',
+        message: `更新任务「${data.title ?? row.title}」状态为 ${nextStatus}（${nextProgress}%）`,
+        progress: nextProgress,
+      });
+      return formatTask(this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(row.id));
+    });
+    this.changed();
+    return task;
+  }
+
+  deleteTask(taskId) {
+    const id = z.string().uuid().parse(taskId);
+    const changes = this.store.db.prepare('DELETE FROM hub_tasks WHERE id = ?').run(id).changes;
+    if (changes) {
+      this.store.db.prepare('UPDATE hub_agents SET current_task_id = NULL WHERE current_task_id = ?').run(id);
+      this.changed();
+    }
+    return { deleted: changes > 0 };
+  }
+
+  clearOfflineAgents() {
+    const now = Date.now();
+    const rows = this.store.db.prepare('SELECT * FROM hub_agents').all();
+    let removed = 0;
+    for (const row of rows) {
+      const formatted = formatAgent(row, now);
+      if (formatted.status === 'offline') {
+        removed += this.store.db.prepare('DELETE FROM hub_agents WHERE id = ?').run(row.id).changes;
+      }
+    }
+    if (removed) this.changed();
+    return { removed };
+  }
+
+  syncJob(job, eventLabel) {
+    if (!job?.id || !job?.agent) return;
+    const validClients = new Set(['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'custom', 'user']);
+    const client = validClients.has(job.agent) ? job.agent : 'custom';
+    const labels = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy' };
+    const agentId = `triodock:${client}`;
+    const agentName = `TrioDock · ${labels[client] || client}`;
+    const now = new Date().toISOString();
+    const stateMap = {
+      queued: { taskStatus: 'todo', agentStatus: 'idle', progress: 5, kind: 'claim', text: `已加入队列：「${job.title}」` },
+      running: { taskStatus: 'in_progress', agentStatus: 'working', progress: 35, kind: 'progress', text: `开始执行：「${job.title}」` },
+      approval: { taskStatus: 'blocked', agentStatus: 'blocked', progress: 50, kind: 'blocked', text: `等待审批：「${job.title}」` },
+      permission: { taskStatus: 'blocked', agentStatus: 'blocked', progress: 50, kind: 'blocked', text: `等待写入授权：「${job.title}」` },
+      gate: { taskStatus: 'blocked', agentStatus: 'blocked', progress: 50, kind: 'blocked', text: `等待人工确认：「${job.title}」` },
+      manual: { taskStatus: 'handoff', agentStatus: 'idle', progress: 15, kind: 'handoff', text: `等待在外部窗口发送：「${job.title}」` },
+      stopping: { taskStatus: 'in_progress', agentStatus: 'working', progress: 80, kind: 'progress', text: `正在停止：「${job.title}」` },
+      done: { taskStatus: 'done', agentStatus: 'idle', progress: 100, kind: 'done', text: `已完成：「${job.title}」` },
+      failed: { taskStatus: 'failed', agentStatus: 'idle', progress: 0, kind: 'failed', text: `执行失败：「${job.title}」` },
+      interrupted: { taskStatus: 'failed', agentStatus: 'idle', progress: 0, kind: 'failed', text: `已中断：「${job.title}」` },
+      canceled: { taskStatus: 'failed', agentStatus: 'idle', progress: 0, kind: 'failed', text: `已取消：「${job.title}」` },
+    };
+    const meta = stateMap[job.state] || { taskStatus: 'in_progress', agentStatus: 'working', progress: 35, kind: 'progress', text: `状态更新：${job.state}` };
+    const summaryText = job.state === 'done'
+      ? String(job.output || '').replace(/\s+/g, ' ').trim().slice(0, 260)
+      : (job.error || eventLabel || '');
+    const currentAction = meta.taskStatus === 'done'
+      ? `已完成：${job.title}`.slice(0, 300)
+      : String(eventLabel || job.title || '').slice(0, 300);
+
+    try {
+      this.store.transaction(() => {
+        const existingTask = this.store.db.prepare('SELECT id, status, progress FROM hub_tasks WHERE id = ?').get(job.id);
+        const existingAgent = this.store.db.prepare('SELECT id FROM hub_agents WHERE id = ?').get(agentId);
+        const currentTaskId = (meta.agentStatus === 'working' || meta.agentStatus === 'blocked') ? job.id : null;
+        if (existingAgent) {
+          this.store.db.prepare(`
+            UPDATE hub_agents
+            SET client = ?, name = ?, workspace = ?, status = ?, current_task_id = ?, current_action = ?, last_seen_at = ?
+            WHERE id = ?
+          `).run(client, agentName, job.cwd || '', meta.agentStatus, currentTaskId, currentAction, now, agentId);
+        } else {
+          this.store.db.prepare(`
+            INSERT INTO hub_agents (id, client, name, role, workspace, status, current_task_id, current_action, meta, last_seen_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+          `).run(agentId, client, agentName, '工作台内置会话', job.cwd || '', meta.agentStatus, currentTaskId, currentAction, now);
+        }
+
+        const safeTitle = String(job.title || '会话任务').slice(0, 140);
+        const safeDesc = String(job.prompt || '').slice(0, 600);
+        if (existingTask) {
+          this.store.db.prepare(`
+            UPDATE hub_tasks
+            SET status = ?, progress = ?, assignee_agent_id = ?, assignee_client = ?, assignee_name = ?,
+                summary = ?, current_action = ?, updated_at = ?
+            WHERE id = ?
+          `).run(
+            meta.taskStatus,
+            meta.taskStatus === 'failed' ? existingTask.progress : meta.progress,
+            agentId, client, agentName,
+            summaryText, currentAction, now,
+            job.id,
+          );
+        } else {
+          this.store.db.prepare(`
+            INSERT INTO hub_tasks (
+              id, title, description, workspace, status, priority, progress,
+              assignee_agent_id, assignee_client, assignee_name, handoff_to,
+              target_files, artifacts, summary, current_action, created_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'normal', ?, ?, ?, ?, NULL, '[]', '[]', ?, ?, ?, ?, ?)
+          `).run(
+            job.id, safeTitle, safeDesc, job.cwd || '', meta.taskStatus, meta.progress,
+            agentId, client, agentName,
+            summaryText, currentAction, client, job.created || now, now,
+          );
+        }
+
+        if (!existingTask || existingTask.status !== meta.taskStatus) {
+          const msg = summaryText && (meta.taskStatus === 'failed' || meta.taskStatus === 'blocked')
+            ? `${meta.text} — ${summaryText.slice(0, 160)}`
+            : meta.text;
+          this.addReport({
+            taskId: job.id,
+            agentId,
+            client,
+            agentName,
+            kind: meta.kind,
+            message: msg.slice(0, 400),
+            progress: meta.taskStatus === 'failed' ? existingTask?.progress ?? 0 : meta.progress,
+          });
+        }
+      });
+    } catch {
+      // Never let Hub sync interrupt scheduler execution
+    }
+  }
+
+  snapshot(workspaceFilter) {
+    const now = Date.now();
+    const wsKey = typeof workspaceFilter === 'string' && workspaceFilter.trim() ? workspaceFilter.trim().toLowerCase() : '';
+    const agents = this.store.db.prepare('SELECT * FROM hub_agents ORDER BY last_seen_at DESC').all()
+      .map(row => formatAgent(row, now))
+      .filter(agent => !wsKey || (agent.workspace && agent.workspace.toLowerCase().includes(wsKey)));
+    const tasks = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC LIMIT 300').all()
+      .map(formatTask)
+      .filter(task => !wsKey || (task.workspace && task.workspace.toLowerCase().includes(wsKey)));
+    const reports = this.store.db.prepare('SELECT * FROM hub_reports ORDER BY seq DESC LIMIT 80').all()
+      .map(formatReport);
+    return {
+      agents,
+      tasks,
+      reports,
+      stats: {
+        onlineAgents: agents.filter(a => a.status !== 'offline').length,
+        workingAgents: agents.filter(a => a.status === 'working').length,
+        blockedAgents: agents.filter(a => a.status === 'blocked').length,
+        activeTasks: tasks.filter(t => t.status === 'in_progress').length,
+        blockedTasks: tasks.filter(t => t.status === 'blocked' || t.status === 'failed').length,
+        handoffTasks: tasks.filter(t => t.status === 'handoff').length,
+        todoTasks: tasks.filter(t => t.status === 'todo').length,
+        doneTasks: tasks.filter(t => t.status === 'done').length,
+      },
+    };
+  }
+
+  dispatch(principal, action, input) {
+    if (action === 'agent_checkin') return this.checkin(principal, input);
+    if (action === 'list_hub_tasks') return { tasks: this.listTasks(input), agents: this.snapshot(input?.workspace).agents };
+    if (action === 'claim_task') return this.claimTask(principal, input);
+    if (action === 'report_progress') return this.reportProgress(principal, input);
+    if (action === 'finish_task') return this.finishTask(principal, input);
+    throw new Error('未知进度 Hub 操作');
+  }
+}

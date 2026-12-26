@@ -1,0 +1,587 @@
+import { createReadStream } from 'node:fs';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { basename, isAbsolute, join, parse, relative, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { worker } from './process.mjs';
+import { cleanChatTitle, isNoiseRawMessage, stripInjectedXml } from './history-classifier.mjs';
+
+const CLEAN_VERSION = 3;
+const codebuddySkippedCache = new Map();
+const agyReplayCache = new Map();
+const AGY_REPLAY_TTL_MS = 60_000;
+const AGY_REPLAY_MAX = 20;
+
+const validId = value => typeof value === 'string' && /^[\w-]{1,120}$/.test(value);
+const objects = value => value && typeof value === 'object' ? Object.values(value) : [];
+const date = value => {
+  const time = typeof value === 'number' && value < 1e12 ? value * 1000 : value;
+  return new Date(Number.isNaN(new Date(time).getTime()) ? 0 : time).toISOString();
+};
+const titleFor = (text, fallback) => typeof text === 'string' && text.trim() ? text.trim().replace(/\s+/g, ' ').slice(0, 180) : fallback;
+
+function decode(text, fallback = null) {
+  try { return JSON.parse(text); } catch { return fallback; }
+}
+async function json(path) {
+  try {
+    if ((await stat(path)).size > 128 * 1024 * 1024) return null;
+    return decode(await readFile(path, 'utf8'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    return null;
+  }
+}
+function query(path, sql, params = []) {
+  let db;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    return db.prepare(sql).all(...params);
+  } catch (error) {
+    if (/open database|no such table|no such column|busy|locked/i.test(error.message)) return [];
+    throw error;
+  } finally { db?.close(); }
+}
+async function* logs(file) {
+  const stream = createReadStream(file, { encoding: 'utf8' });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      const record = decode(line);
+      if (record && typeof record === 'object') yield record;
+    }
+  } finally { lines.close(); stream.destroy(); }
+}
+async function* files(root, test, depth = 4) {
+  let entries;
+  try { entries = await readdir(root, { withFileTypes: true }); }
+  catch (err) { if (err.code === 'ENOENT') return; throw err; }
+  for (const entry of entries) {
+    if (entry.isDirectory() && depth > 0) yield* files(join(root, entry.name), test, depth - 1);
+    if (entry.isFile() && test(entry.name)) yield join(root, entry.name);
+  }
+}
+function textParts(value) {
+  if (typeof value === 'string') return value;
+  if (!Array.isArray(value)) return '';
+  return value.filter(part => ['text', 'input_text', 'output_text'].includes(part?.type) && typeof part.text === 'string')
+    .map(part => part.text).join('\n');
+}
+function bounds(root, path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) return false;
+  const suffix = relative(root, path);
+  return suffix !== '..' && !suffix.startsWith('..' + sep) && !isAbsolute(suffix);
+}
+function attachmentMessage(role, text) {
+  return typeof text === 'string' && text.trim() ? { role, text } : null;
+}
+
+async function codexHistory(root) {
+  const state = await json(join(root, '.codex-global-state.json')) || {};
+  const db = join(root, 'state_5.sqlite');
+  const names = new Map(query(db, 'SELECT id,name FROM projects').map(project => [project.id, project.name]));
+  const roots = new Map();
+  for (const row of query(db, 'SELECT project_id,path FROM project_roots ORDER BY position')) {
+    if (!roots.has(row.project_id)) roots.set(row.project_id, row.path);
+  }
+  for (const project of objects(state['local-projects'])) {
+    if (!project?.rootPaths?.[0] || roots.has(project.id)) continue;
+    roots.set(project.id, project.rootPaths[0]);
+    names.set(project.id, project.name);
+  }
+  const projects = [...roots].map(([id, path]) => ({ path, name: names.get(id) }));
+  if (!projects.length) {
+    const owner = state['electron-renderer-content-owner'] || 'signed-out';
+    const savedRoots = state['electron-owner-value:electron-saved-workspace-roots:' + owner] || state['electron-saved-workspace-roots'];
+    if (Array.isArray(savedRoots)) projects.push(...savedRoots.map(path => ({ path })));
+  }
+  function placement(nativeId, cwd, projectId) {
+    const assignment = state['thread-project-assignments']?.[nativeId];
+    const explicit = roots.get(projectId) || (assignment?.projectKind === 'local' && roots.get(assignment.projectId));
+    if (explicit) return { path: explicit, exactProject: true };
+    if (projectId || assignment || state['projectless-thread-ids']?.includes(nativeId)) return { path: null };
+    return { path: cwd };
+  }
+  const library = join(root, 'thread_history_1.sqlite');
+  const sessions = join(root, 'sessions');
+  const archive = join(root, 'archived_sessions');
+  const list = new Map();
+  const rows = query(db, 'SELECT id,title,name,preview,first_user_message,cwd,rollout_path,project_id,updated_at,created_at,archived FROM threads WHERE agent_path IS NULL AND attached_thread_parent_id IS NULL ORDER BY updated_at DESC');
+  for (const row of rows) {
+    if (!validId(row.id)) continue;
+    list.set(row.id, {
+      nativeId: row.id, source: 'codex', title: titleFor(row.name || row.title || row.first_user_message, 'Codex 对话'),
+      ...placement(row.id, row.cwd, row.project_id), preview: row.preview || row.first_user_message || '',
+      updated: date(row.updated_at), created: date(row.created_at), library,
+      archived: Boolean(row.archived),
+      log: bounds(sessions, row.rollout_path) || bounds(archive, row.rollout_path) ? row.rollout_path : null,
+    });
+  }
+  if (!rows.length) {
+    const index = new Map();
+    try {
+      for await (const entry of logs(join(root, 'session_index.jsonl'))) if (validId(entry.id)) index.set(entry.id, entry);
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    for (const directory of [sessions, archive]) {
+      for await (const log of files(directory, name => name.startsWith('rollout-') && name.endsWith('.jsonl'))) {
+        let info;
+        let prompt = '';
+        for await (const record of logs(log)) {
+          if (record.type === 'session_meta') {
+            info = record.payload;
+            if (info?.agent_path || info?.attached_thread) break;
+          }
+          if (record.type === 'event_msg' && record.payload?.type === 'user_message') {
+            prompt = record.payload.message;
+            if (prompt) break;
+          }
+        }
+        const nativeId = info?.id;
+        if (!validId(nativeId) || info.agent_path || info.attached_thread) continue;
+        const label = index.get(nativeId);
+        list.set(nativeId, { nativeId, archived: directory === archive, source: 'codex', title: titleFor(label?.thread_name || prompt, 'Codex 对话'),
+          ...placement(nativeId, info.cwd), preview: prompt, updated: date(label?.updated_at || (await stat(log)).mtimeMs), created: date(info.timestamp), library, log });
+      }
+    }
+  }
+  return { projects, chats: [...list.values()] };
+}
+
+export async function readClaudeExport(folder) {
+  const rows = await json(join(folder, 'conversations.json'));
+  if (!Array.isArray(rows)) throw new Error('所选文件夹缺少可读取的 conversations.json');
+  return rows;
+}
+
+async function claudeHistory(roots, exportFolder, previous) {
+  const projects = [];
+  const chats = [];
+  const collections = [];
+  const known = new Map(previous.filter(entry => entry.source === 'claude-code').map(entry => [entry.log, entry]));
+  for (const root of [...new Set(roots)]) {
+    const projectList = await json(root + '.json');
+    projects.push(...Object.keys(projectList?.projects || {}).map(path => ({ path })));
+    for await (const log of files(join(root, 'projects'), name => name.endsWith('.jsonl'), 1)) {
+      const info = await stat(log);
+      const modified = info.mtimeMs;
+      const size = info.size;
+      const cached = known.get(log);
+      if (cached?.modified === modified && cached?.size === size && cached?.cleanVersion === CLEAN_VERSION) { chats.push(cached); continue; }
+      let first;
+      let fallbackFirst;
+      let cwd;
+      let custom;
+      for await (const record of logs(log)) {
+        if (record.type === 'custom-title') custom = record.customTitle;
+        if (record.isSidechain || record.type !== 'user' || record.isMeta) continue;
+        cwd ||= record.cwd;
+        const rawText = textParts(record.message?.content);
+        if (!rawText.trim()) continue;
+        if (!fallbackFirst) fallbackFirst = record;
+        if (!first && !isNoiseRawMessage(rawText)) first = record;
+      }
+      const chosen = first || fallbackFirst;
+      const nativeId = chosen?.sessionId;
+      if (!validId(nativeId)) continue;
+      const preview = textParts(chosen.message.content);
+      chats.push({ source: 'claude-code', nativeId, path: cwd, modified, size, cleanVersion: CLEAN_VERSION, log,
+        title: cleanChatTitle(custom || preview, preview, 'Claude Code 对话'), preview, updated: date(modified), created: date(chosen.timestamp) });
+    }
+  }
+
+  if (exportFolder) {
+    const file = join(exportFolder, 'conversations.json');
+    const exported = await readClaudeExport(exportFolder);
+    const projectNames = new Map(objects(await json(join(exportFolder, 'projects.json')))
+      .filter(project => project?.uuid || project?.id).map(project => [project.uuid || project.id, project.name]));
+    collections.push(...[...projectNames.values()].filter(name => typeof name === 'string' && name.trim()));
+    for (const row of exported) {
+      const nativeId = row?.uuid || row?.id;
+      if (!validId(nativeId)) continue;
+      const projectId = row.project_uuid || row.project_id || row.project?.uuid;
+      chats.push({ source: 'claude-desktop', nativeId, title: titleFor(row.name || row.title, 'Claude 对话'),
+        projectLabel: titleFor(projectNames.get(projectId) || row.project?.name, ''), updated: date(row.updated_at || row.created_at), created: date(row.created_at), log: file });
+    }
+  }
+  return { projects, chats, collections };
+}
+
+function agyHistory(root) {
+  const chats = [];
+  for (const [source, folder] of [['agy-ide', 'antigravity'], ['agy-cli', 'antigravity-cli']]) {
+    const library = join(root, folder, 'conversation_summaries.db');
+    const rows = query(library, "SELECT conversation_id,title,preview,workspace_uris,last_modified_time FROM conversation_summaries WHERE coalesce(parent_conversation_id,'')='' ORDER BY last_modified_time DESC");
+    for (const row of rows) {
+      if (!validId(row.conversation_id)) continue;
+      const uri = decode(row.workspace_uris, [])?.[0];
+      let path;
+      if (typeof uri === 'string') {
+        try { path = uri.startsWith('file:') ? fileURLToPath(uri) : uri; } catch { /* Not a local project. */ }
+      }
+      chats.push({ source, nativeId: row.conversation_id, title: titleFor(row.title || row.preview, 'Antigravity 对话'),
+        path, preview: row.preview || '', updated: date(row.last_modified_time), library });
+    }
+  }
+  return { projects: [], chats };
+}
+
+function opencodeHistory(root) {
+  const library = join(root, 'opencode.db');
+  const projectMap = new Map(query(library, 'SELECT id,worktree,name FROM project').map(project => [project.id, project]));
+  const rows = query(
+    library,
+    "SELECT id,project_id,directory,title,time_created,time_updated,time_archived FROM session_v2 WHERE coalesce(parent_id,'')='' ORDER BY time_updated DESC",
+  );
+  const projects = [];
+  const seenProjects = new Set();
+  for (const project of projectMap.values()) {
+    if (!project.worktree || seenProjects.has(project.worktree.toLowerCase())) continue;
+    seenProjects.add(project.worktree.toLowerCase());
+    projects.push({ path: project.worktree, name: project.name || undefined });
+  }
+  const chats = [];
+  for (const row of rows) {
+    if (!validId(row.id)) continue;
+    const project = projectMap.get(row.project_id);
+    chats.push({
+      source: 'opencode',
+      nativeId: row.id,
+      title: cleanChatTitle(row.title, '', 'OpenCode 对话'),
+      path: row.directory || project?.worktree || undefined,
+      preview: row.title || '',
+      updated: date(row.time_updated || row.time_created),
+      created: date(row.time_created || row.time_updated),
+      archived: Boolean(row.time_archived),
+      library,
+    });
+  }
+  return { projects, chats };
+}
+
+async function codebuddyHistory(root, previous) {
+  const chats = [];
+  const known = new Map(previous.filter(entry => entry.source === 'codebuddy').map(entry => [entry.log, entry]));
+  for await (const log of files(join(root, 'projects'), name => name.endsWith('.jsonl'), 1)) {
+    const info = await stat(log);
+    if (!info.size) continue;
+    const modified = info.mtimeMs;
+    const size = info.size;
+    const skipped = codebuddySkippedCache.get(log);
+    if (skipped?.modified === modified && skipped?.size === size && skipped?.cleanVersion === CLEAN_VERSION) continue;
+    const cached = known.get(log);
+    if (cached?.modified === modified && cached?.size === size && cached?.cleanVersion === CLEAN_VERSION) {
+      chats.push(cached);
+      continue;
+    }
+    let first;
+    let fallbackFirst;
+    let cwd;
+    let sessionId;
+    for await (const record of logs(log)) {
+      if (typeof record.cwd === 'string' && record.cwd && !cwd) cwd = record.cwd;
+      if (typeof record.sessionId === 'string' && record.sessionId && !sessionId) sessionId = record.sessionId;
+      if (record.type !== 'message' || record.role !== 'user') continue;
+      const rawText = textParts(record.content);
+      if (!rawText.trim()) continue;
+      if (!fallbackFirst) fallbackFirst = record;
+      if (!first && !isNoiseRawMessage(rawText)) first = record;
+    }
+    const chosen = first || fallbackFirst;
+    const nativeId = sessionId || chosen?.sessionId || basename(log, '.jsonl');
+    if (!chosen || !validId(nativeId)) continue;
+    // Skip pure CLI command / caveat-only sessions (e.g. /login, /model, /stats) with no real user prompt.
+    if (!first) {
+      codebuddySkippedCache.set(log, { modified, size, cleanVersion: CLEAN_VERSION });
+      continue;
+    }
+    const preview = stripInjectedXml(textParts(chosen.content)) || textParts(chosen.content);
+    chats.push({
+      source: 'codebuddy',
+      nativeId,
+      path: cwd,
+      modified,
+      size,
+      cleanVersion: CLEAN_VERSION,
+      log,
+      title: cleanChatTitle(preview, preview, 'CodeBuddy 对话'),
+      preview,
+      updated: date(modified),
+      created: date(chosen.timestamp || modified),
+    });
+  }
+  return { projects: [], chats };
+}
+
+export async function scanNativeHistory({ home, codexRoot, claudeRoot, opencodeRoot, codebuddyRoot, exportFolder, previous = [] }) {
+  return Promise.allSettled([
+    codexHistory(codexRoot),
+    claudeHistory([join(home, '.claude'), claudeRoot].filter(Boolean), exportFolder, previous),
+    Promise.resolve().then(() => agyHistory(join(home, '.gemini'))),
+    Promise.resolve().then(() => opencodeHistory(opencodeRoot || join(home, '.local', 'share', 'opencode'))),
+    codebuddyHistory(codebuddyRoot || join(home, '.codebuddy'), previous),
+  ]);
+}
+
+async function nativeProject(path, home) {
+  if (typeof path !== 'string' || !isAbsolute(path)) return null;
+  try {
+    const normalized = await realpath(path);
+    const key = item => process.platform === 'win32' ? item.toLowerCase() : item;
+    if (normalized === parse(normalized).root || key(normalized) === key(home)) return null;
+    if (!(await stat(normalized)).isDirectory()) return null;
+    return normalized;
+  } catch { return null; }
+}
+
+export async function mergeNativeHistory(results, { home, workspaces, previous, uuid }) {
+  const agents = ['codex', 'claude', 'antigravity', 'opencode', 'codebuddy'];
+  const entries = new Map(workspaces.map(entry => [entry.path.toLowerCase(), { ...entry, nativeAgents: [] }]));
+  const resolved = new Map();
+  async function canonical(path) {
+    if (!resolved.has(path)) resolved.set(path, await nativeProject(path, home));
+    return resolved.get(path);
+  }
+
+  async function register(path, name, agent) {
+    const fullPath = await canonical(path);
+    if (!fullPath) return null;
+    const key = fullPath.toLowerCase();
+    if (!entries.has(key)) entries.set(key, { id: uuid(), path: fullPath, name: titleFor(name, basename(fullPath)), shared: [], nativeAgents: [] });
+    const workspace = entries.get(key);
+    if (!workspace.nativeAgents.includes(agent)) workspace.nativeAgents.push(agent);
+    return workspace;
+  }
+
+  const chats = [];
+  const errors = {};
+  const collections = [];
+  for (const [index, result] of results.entries()) {
+    const agent = agents[index];
+    if (result.status === 'rejected') {
+      chats.push(...previous.filter(entry => entry.agent === agent));
+      const oldIds = new Set(previous.filter(chat => chat.agent === agent).map(chat => chat.workspaceId));
+      for (const original of workspaces) {
+        if (original.nativeAgents?.includes(agent) || (!original.nativeAgents && oldIds.has(original.id))) {
+          entries.get(original.path.toLowerCase()).nativeAgents.push(agent);
+        }
+      }
+      errors[agent] = true;
+      continue;
+    }
+    if (result.value.collections) collections.push(...result.value.collections);
+    const declared = new Map();
+    for (const item of result.value.projects) {
+      const workspace = await register(item.path, item.name, agent);
+      if (workspace) declared.set(workspace.id, workspace);
+    }
+    const declaredProjects = [...declared.values()].sort((left, right) => right.path.length - left.path.length);
+    const seen = new Set();
+    for (const chat of result.value.chats) {
+      if (seen.has(chat.nativeId)) continue;
+      seen.add(chat.nativeId);
+      const cwd = await canonical(chat.path);
+      let workspace = null;
+      if (cwd) {
+        if (chat.exactProject) {
+          workspace = await register(cwd, undefined, agent);
+        } else if (agent === 'codex' && result.value.projects.length) {
+          // The official project list is authoritative. A standalone CLI cwd is not a new sidebar project.
+          workspace = declaredProjects.find(item => bounds(item.path, cwd)) || null;
+        } else {
+          workspace = await register(cwd, undefined, agent);
+        }
+      }
+      chats.push({ ...chat, id: 'native-' + agent + '-' + chat.nativeId, agent, workspaceId: workspace?.id || null,
+        workspaceName: workspace?.name || chat.projectLabel || '' });
+    }
+  }
+  return { workspaces: [...entries.values()], chats, errors, collections: [...new Set(collections)] };
+}
+
+async function* transcript(chat) {
+  if (chat.source === 'codex') {
+    const columns = "FROM thread_items WHERE thread_id=? AND item_type IN ('userMessage','agentMessage') ORDER BY rollout_ordinal";
+    const withTurns = query(chat.library, `SELECT item_type,item_json,turn_id ${columns}`, [chat.nativeId]);
+    const items = withTurns.length ? withTurns : query(chat.library, `SELECT item_type,item_json ${columns}`, [chat.nativeId]);
+    if (items.length) {
+      for (const row of items) {
+        const item = decode(row.item_json);
+        const user = row.item_type === 'userMessage';
+        const message = attachmentMessage(user ? 'user' : 'assistant', user ? textParts(item?.content) : item?.text);
+        if (message) yield row.turn_id ? { ...message, turnId: row.turn_id } : message;
+      }
+      return;
+    }
+    if (!chat.log) return;
+    for await (const record of logs(chat.log)) {
+      const payload = record.payload;
+      if (record.type === 'response_item' && payload?.type === 'message' && ['user', 'assistant'].includes(payload.role)) {
+        if (payload.role === 'user' && payload.content?.some(part => /^<environment_context>|^# AGENTS\.md instructions/.test(part.text || ''))) continue;
+        yield attachmentMessage(payload.role, textParts(payload.content));
+      }
+    }
+  } else if (chat.source === 'claude-code') {
+    for await (const record of logs(chat.log)) {
+      if (record.isSidechain || record.isMeta || !['user', 'assistant'].includes(record.type)) continue;
+      const raw = textParts(record.message?.content);
+      yield attachmentMessage(record.type, record.type === 'user' ? stripInjectedXml(raw) : raw);
+    }
+  } else if (chat.source === 'claude-desktop') {
+    const exportData = await json(chat.log);
+    const row = exportData?.find(item => (item.uuid || item.id) === chat.nativeId);
+    for (const message of row?.chat_messages || row?.messages || []) {
+      const role = message.sender === 'human' || message.role === 'user' ? 'user' : 'assistant';
+      yield attachmentMessage(role, textParts(message.content) || message.text);
+    }
+  } else if (chat.source === 'codebuddy') {
+    for await (const record of logs(chat.log)) {
+      if (record.type !== 'message' || !['user', 'assistant'].includes(record.role)) continue;
+      const raw = textParts(record.content);
+      const cleaned = record.role === 'user' ? stripInjectedXml(raw) : raw;
+      if (record.role === 'user' && /^<(?:system-reminder|command-name|local-command-)/i.test(raw.trim())) {
+        if (!cleaned || /^\/(?:model|stats|login|logout|status|clear|help|compact)\b/i.test(cleaned)) continue;
+      }
+      yield attachmentMessage(record.role, cleaned);
+    }
+  } else if (chat.source === 'opencode') {
+    const rows = query(chat.library, "SELECT id,type,data FROM session_message WHERE session_id=? AND type IN ('user','assistant') ORDER BY seq", [chat.nativeId]);
+    const partsByMsg = new Map();
+    for (const partRow of query(chat.library, "SELECT message_id,data FROM session_part WHERE session_id=? AND type='text' ORDER BY ordinal", [chat.nativeId])) {
+      const part = decode(partRow.data);
+      const text = typeof part?.text === 'string' ? part.text : '';
+      if (!text) continue;
+      const list = partsByMsg.get(partRow.message_id) || [];
+      list.push(text);
+      partsByMsg.set(partRow.message_id, list);
+    }
+    for (const row of rows) {
+      const data = decode(row.data);
+      const fromParts = (partsByMsg.get(row.id) || []).join('\n');
+      if (row.type === 'user') {
+        const text = data?.metadata?.displayText || data?.text || fromParts || textParts(data?.content);
+        yield attachmentMessage('user', stripInjectedXml(text));
+      } else {
+        yield attachmentMessage('assistant', fromParts || textParts(data?.content));
+      }
+    }
+  } else {
+    for (const row of query(chat.library, 'SELECT user_body,agent_body FROM conversations_fts WHERE conversation_id=? ORDER BY CAST(chunk_index AS INTEGER)', [chat.nativeId])) {
+      yield attachmentMessage('user', row.user_body);
+      yield attachmentMessage('assistant', row.agent_body);
+    }
+  }
+}
+
+async function loadAntigravitySession(chat, agy, home) {
+  const cacheKey = `${chat.source}:${chat.nativeId}`;
+  const hit = agyReplayCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < AGY_REPLAY_TTL_MS) return hit.messages;
+  const args = ['acp', '--sandbox', '--include-default-customizations=false'];
+  if (chat.source === 'agy-ide') args.push('--app-data-dir', 'antigravity');
+  const cwd = await nativeProject(chat.path, home) || home;
+  const result = Promise.withResolvers();
+  const messages = [];
+  let previous;
+  const process = worker(agy, args, {
+    cwd,
+    onMessage(message) {
+      if (message.id === 1 && !message.method) {
+        if (message.error || !message.result?.agentCapabilities?.loadSession) result.resolve([]);
+        else process.send({ jsonrpc: '2.0', id: 2, method: 'session/load', params: { sessionId: chat.nativeId, cwd, mcpServers: [] } });
+      } else if (message.id === 2 && !message.method) result.resolve(message.error ? [] : messages);
+      else if (message.method === 'session/update' && message.params?.sessionId === chat.nativeId) {
+        const update = message.params.update;
+        const role = update?.sessionUpdate === 'user_message_chunk' ? 'user'
+          : update?.sessionUpdate === 'agent_message_chunk' ? 'assistant' : null;
+        const chunk = update?.content?.type === 'text' && update.content.text;
+        if (!role || typeof chunk !== 'string' || !chunk) return;
+        if (previous?.role === role) previous.text += chunk;
+        else {
+          previous = { role, text: chunk };
+          messages.push(previous);
+        }
+      } else if (message.method && message.id !== undefined) {
+        process.send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'History reader does not expose any client tools' } });
+      }
+    },
+  });
+  const fallback = new Promise(resolve => {
+    process.done.then(() => resolve([]), () => resolve([]));
+  });
+  let timer;
+  try {
+    try {
+      process.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
+    } catch {
+      return [];
+    }
+    const loaded = await Promise.race([result.promise, fallback, new Promise(resolve => { timer = setTimeout(() => resolve([]), 8500); })]);
+    if (loaded.length) {
+      agyReplayCache.delete(cacheKey);
+      if (agyReplayCache.size >= AGY_REPLAY_MAX) agyReplayCache.delete(agyReplayCache.keys().next().value);
+      agyReplayCache.set(cacheKey, { at: Date.now(), messages: loaded });
+    }
+    return loaded;
+  } finally {
+    clearTimeout(timer);
+    try { process.end(); } catch {}
+    const stop = setTimeout(() => { void process.stop().catch(() => {}); }, 1000);
+    stop.unref();
+    void process.done.then(() => clearTimeout(stop), () => clearTimeout(stop));
+  }
+}
+
+export async function readNativeHistory(chat, before, { agy, home } = {}) {
+  const antigravity = chat.source.startsWith('agy-');
+  if (typeof before === 'number' && before <= 0) {
+    return { items: [], next: null, partial: antigravity };
+  }
+  const replay = antigravity && agy && home ? await loadAntigravitySession(chat, agy, home) : [];
+  const pageSize = 40;
+  const page = [];
+  let count = 0;
+  for await (const item of replay.length ? replay : transcript(chat)) {
+    if (!item) continue;
+    page[count % pageSize] = item;
+    count++;
+    if (count === before) break;
+  }
+  // The cursor marks the oldest visible ordinal, so later appends don't move older pages.
+  const split = count >= pageSize ? count % pageSize : 0;
+  return { items: [...page.slice(split), ...page.slice(0, split)], next: count > pageSize ? count - pageSize : null,
+    partial: antigravity && !replay.length };
+}
+
+export function readNativeCodexChanges(chat) {
+  if (chat.source !== 'codex' || !chat.library) return [];
+  const turns = new Map();
+  const rows = query(chat.library, "SELECT turn_id,item_json FROM thread_items WHERE thread_id=? AND item_type='fileChange' ORDER BY rollout_ordinal", [chat.nativeId]);
+  for (const row of rows) {
+    const item = decode(row.item_json);
+    if (!Array.isArray(item?.changes) || item.status === 'declined' || item.status === 'failed') continue;
+    if (!turns.has(row.turn_id)) turns.set(row.turn_id, new Map());
+    for (const change of item.changes) {
+      if (typeof change.path !== 'string') continue;
+      const entry = { path: change.path, patch: { text: typeof change.diff === 'string' ? change.diff : '' } };
+      turns.get(row.turn_id).set(change.path, entry);
+    }
+  }
+  return [...turns].map(([id, files]) => ({ id, files: [...files.values()] }));
+}
+
+export async function nativeTranscriptSeed(chat, runtime) {
+  const items = [];
+  let length = 0;
+  const agy = chat.source.startsWith('agy-') && runtime?.agy;
+  const replay = agy ? await loadAntigravitySession(chat, agy, runtime.home) : [];
+  for await (const item of replay.length ? replay : transcript(chat)) {
+    if (!item) continue;
+    items.push({ role: item.role, text: item.text.slice(-20000) });
+    length += items.at(-1).text.length;
+    while (length > 60000 || items.length > 80) length -= items.shift().text.length;
+  }
+  return items;
+}
+
+

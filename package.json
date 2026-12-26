@@ -1,0 +1,80 @@
+{
+  "name": "triodock",
+  "productName": "TrioDock",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Windows workspace for Claude Desktop, Codex, and Antigravity",
+  "main": "desktop/main.mjs",
+  "scripts": {
+    "build:desktop": "tsc -p tsconfig.desktop.json",
+    "build:web": "vite build && vite build --config vite.preview.js && vite build --config vite.mermaid.js",
+    "build": "npm run build:desktop && npm run build:web",
+    "start": "npm run build && electron .",
+    "start:desktop": "npm run build && electron .",
+    "start:server": "npm run build:desktop && node server/index.mjs",
+    "dev:web": "vite",
+    "test": "npm run build:desktop && node --test test/*.test.mjs",
+    "package:win": "npm run build && electron-builder --win nsis --x64",
+    "package:portable": "npm run build && electron-builder --win --dir --x64 --publish never && node build/package-portable.mjs",
+    "deploy": "powershell -ExecutionPolicy Bypass -File ./deploy.ps1"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "lucide-react": "^0.545.0",
+    "node-pty": "^1.1.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "smol-toml": "^1.9.1",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@shikijs/core": "^4.6.0",
+    "@shikijs/engine-javascript": "^4.6.0",
+    "@shikijs/langs": "^4.6.0",
+    "@shikijs/themes": "^4.6.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "diff": "^9.0.0",
+    "electron": "^45.0.0",
+    "electron-builder": "^26.15.0",
+    "mermaid": "^12.3.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "sucrase": "^3.35.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.0.0",
+    "zustand": "^5.1.0"
+  },
+  "build": {
+    "appId": "app.triodock.desktop",
+    "asar": false,
+    "npmRebuild": false,
+    "files": [
+      "server/**/*",
+      "desktop/**/*",
+      "dist/**/*",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/icon.ico",
+        "to": "triodock.ico"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    }
+  }
+}

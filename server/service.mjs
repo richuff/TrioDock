@@ -1,0 +1,1015 @@
+import { homedir, tmpdir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, realpath, stat } from 'node:fs/promises';
+import { join, basename, parse, relative, isAbsolute } from 'node:path';
+import { EventEmitter } from 'node:events';
+import { z } from 'zod';
+import { createIdentity, matchToken, listenBridge } from '../desktop/bridge.mjs';
+import { codexEnvironment, codexProfileArgs } from '../desktop/codex-profile.mjs';
+import { findExecutors, groupAntigravityModels, normalizeAntigravitySelection, openClaudeDesktop, openClaudeDraft, readClaudeModelInfo, readCodeBuddyModelInfo, resolveAntigravityModel, windowsCatalog } from '../desktop/discovery.mjs';
+import { agentDesktopClient, submitPrefilledClaudeDraft } from '../desktop/claude-accessibility.mjs';
+import { createModelCatalog } from '../desktop/model-catalog.mjs';
+import { codexMcpSnippet, opencodeMcpConfig, registerNativeMcp } from '../desktop/native-mcp.mjs';
+import { createClaudeTerminal } from '../desktop/claude-terminal.mjs';
+import { nativeExecutable, nodeScriptExecutable, run } from '../desktop/process.mjs';
+import { listCodexModels, loginCodex } from '../desktop/adapters/codex.mjs';
+import { reviewPipeline, listDefinitions, saveDefinition } from '../desktop/orchestration/pipeline.mjs';
+import { nativeTranscriptSeed, mergeNativeHistory, readClaudeExport, readNativeCodexChanges, readNativeHistory, scanNativeHistory } from '../desktop/native-history.mjs';
+import { Scheduler, taskReview } from '../desktop/scheduler.mjs';
+import { Store, activeStates, agents } from '../desktop/store.mjs';
+import { createBalanceService } from '../desktop/usage.mjs';
+import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
+
+const agentId = z.enum(agents);
+const id = z.string().uuid();
+const defaults = { theme: 'system', motion: true };
+
+export function createTrioDockService({
+  dataDir,
+  tempDir = tmpdir(),
+  mode = 'server',
+  nodeExecutable,
+  packagedRuntime = false,
+  autoDiscover = true,
+  mcpScriptPath = join(import.meta.dirname, '../desktop/mcp.mjs'),
+  platform = {},
+  preview,
+  getServerInfo = () => ({ mode, httpEnabled: false, httpUrl: null, port: null }),
+  nativeHistoryHome = process.env.TRIODOCK_NATIVE_HISTORY_HOME || homedir(),
+  env = process.env,
+} = {}) {
+  if (!dataDir) throw new Error('TrioDockService 需要提供 dataDir');
+
+  const events = new EventEmitter();
+  const connections = {};
+  const taskTokens = new Map();
+  let commands = {};
+  let discovered = {};
+  let executiveCatalog = {};
+  let store;
+  let hub;
+  let modelCatalog;
+  let scheduler;
+  let claudeTerminal;
+  let changeTimer;
+  let stopBridge;
+  let socketPath;
+  let tokens;
+  let nodePath = nodeExecutable || '';
+  let codexProfile;
+  let codexReady = false;
+  let signIn;
+  let loginStatus = null;
+  let discoveryRequest;
+  let mcpRegistration = {};
+  let mcpRegistrationRequest;
+  let openingClaudeDraft = false;
+  let nativeImport;
+  const continuingImports = new Set();
+  let nativeImportStatus = { running: false, errors: {} };
+  let closed = false;
+
+  const changed = () => {
+    if (changeTimer || closed) return;
+    changeTimer = setTimeout(() => {
+      changeTimer = null;
+      if (!closed) events.emit('changed');
+    }, 90);
+  };
+  const balanceService = createBalanceService({
+    home: nativeHistoryHome,
+    env,
+    getCommands: () => commands,
+    skipCli: Boolean(env.TRIODOCK_NATIVE_HISTORY_HOME),
+  });
+
+  const prefs = () => ({ ...defaults, ...store.get('preferences', {}) });
+  const agyCatalogGrouped = () => {
+    const raw = modelCatalog.snapshot('antigravity', commands.antigravity);
+    return raw ? { ...raw, models: groupAntigravityModels(raw.models) } : null;
+  };
+  const resolveModelForAgent = (agent, modelId, effort) => {
+    if (agent !== 'antigravity') return { modelId, effort };
+    const grouped = agyCatalogGrouped()?.models;
+    return resolveAntigravityModel(grouped, modelId, effort);
+  };
+  const workspaces = () => store.get('workspaces', []);
+  const imported = () => store.get('nativeChats', []);
+  const chosen = () => store.get('executables', {});
+
+  const claudeKey = () => {
+    const encrypted = store.get('claudeKey', null);
+    if (encrypted && platform.secretBox?.isAvailable?.()) {
+      try {
+        const decrypted = platform.secretBox.decrypt(encrypted);
+        if (decrypted) return decrypted;
+      } catch {
+        // Fall through to env fallback
+      }
+    }
+    return env.ANTHROPIC_API_KEY || '';
+  };
+
+  const jobById = value => {
+    const job = store.job(id.parse(value));
+    if (!job) throw new Error('任务不存在');
+    return job;
+  };
+
+  function getOrCreateWebToken() {
+    let token = store.get('webToken', null);
+    if (!token || typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) {
+      token = createIdentity();
+      store.set('webToken', token);
+    }
+    return token;
+  }
+
+  function refreshNativeHistory() {
+    if (nativeImport) return nativeImport;
+    nativeImportStatus = { ...nativeImportStatus, running: true };
+    changed();
+    const override = env.TRIODOCK_NATIVE_HISTORY_HOME;
+    const previous = imported();
+    const initial = workspaces();
+    const exportFolder = store.get('claudeExportFolder', '');
+    nativeImport = (async () => {
+      const result = await scanNativeHistory({
+        home: nativeHistoryHome,
+        codexRoot: (!override && env.CODEX_HOME) || join(nativeHistoryHome, '.codex'),
+        claudeRoot: !override && env.CLAUDE_CONFIG_DIR,
+        opencodeRoot: (!override && env.XDG_DATA_HOME && join(env.XDG_DATA_HOME, 'opencode')) || join(nativeHistoryHome, '.local', 'share', 'opencode'),
+        codebuddyRoot: join(nativeHistoryHome, '.codebuddy'),
+        exportFolder,
+        previous,
+      });
+      const data = await mergeNativeHistory(result, { home: nativeHistoryHome, workspaces: initial, previous, uuid: randomUUID });
+      if (closed) return;
+      store.transaction(() => {
+        const list = workspaces();
+        const paths = new Map(list.map(workspace => [workspace.path.toLowerCase(), workspace]));
+        const ignored = new Set(store.get('dismissedNativeWorkspaces', []));
+        const ids = new Map();
+        for (const workspace of data.workspaces) {
+          const key = workspace.path.toLowerCase();
+          const current = paths.get(key);
+          if (current) paths.set(key, { ...current, nativeAgents: workspace.nativeAgents });
+          else if (!ignored.has(key) && workspace.nativeAgents?.length) paths.set(key, workspace);
+          ids.set(workspace.id, paths.get(key)?.id || null);
+        }
+        const chats = data.chats.map(chat => ({ ...chat, workspaceId: ids.get(chat.workspaceId) || null }));
+        store.set('workspaces', [...paths.values()]);
+        store.set('nativeChats', chats);
+        if (!data.errors.claude) store.set('claudeImportedProjects', data.collections);
+      });
+      nativeImportStatus = { running: false, errors: data.errors };
+    })().catch(error => {
+      console.warn('Native history import:', error.code || error.name);
+      nativeImportStatus = { running: false, errors: { import: true } };
+    }).finally(() => { nativeImport = null; changed(); });
+    return nativeImport;
+  }
+
+  function discover() {
+    return discoveryRequest ??= scanExecutors().finally(() => { discoveryRequest = null; });
+  }
+
+  async function scanExecutors() {
+    const catalog = windowsCatalog();
+    const firstScan = !Object.keys(discovered).length;
+    if (firstScan) publishDiscovery(await findExecutors(chosen(), {}));
+    if (closed) return;
+    const earlyCommand = firstScan && !signIn ? commands.codex : '';
+    const earlyLogin = earlyCommand ? verifyCodexLogin(earlyCommand) : null;
+    executiveCatalog = await catalog;
+    if (closed) return;
+    publishDiscovery(await findExecutors(chosen(), executiveCatalog));
+    if (closed) return;
+    if (!signIn) await (earlyLogin && earlyCommand === commands.codex ? earlyLogin : verifyCodexLogin());
+    changed();
+  }
+
+  function publishDiscovery(next) {
+    if (next.codex.cli !== commands.codex) codexReady = false;
+    for (const agent of agents) {
+      if (commands[agent] && next[agent].cli !== commands[agent]) modelCatalog.invalidate(agent);
+    }
+    for (const agent of agents) if (next[agent].cli !== commands[agent]) delete connections[agent];
+    discovered = next;
+    commands = Object.fromEntries(Object.entries(next).map(([name, entry]) => [name, entry.cli]));
+    nodePath = packagedRuntime ? (nodeExecutable || process.execPath) : (commands.node || nodeExecutable || process.execPath);
+    changed();
+  }
+
+  async function verifyCodexLogin(command = commands.codex) {
+    let ready = false;
+    try {
+      if (!command) return false;
+      if (!(await stat(join(codexProfile, 'auth.json'))).isFile()) return false;
+      await run(command, [...codexProfileArgs, 'login', 'status'], { cwd: codexProfile, env: codexEnvironment(codexProfile), timeout: 6000 });
+      ready = true;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (command === commands.codex && codexReady !== ready) {
+        if (codexReady && !ready) modelCatalog.invalidate('codex');
+        codexReady = ready;
+        changed();
+      }
+    }
+  }
+
+  function mcpConfigFor(token, agent) {
+    if (!nodePath) throw new Error('找不到 Node.js，请安装 Node.js 24 或使用 Windows 安装版');
+    return {
+      command: nodePath,
+      args: [mcpScriptPath],
+      env: {
+        TRIODOCK_PIPE: socketPath,
+        TRIODOCK_MCP_TOKEN: token,
+        TRIODOCK_MCP_AGENT: agent,
+        ...(packagedRuntime ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+      },
+    };
+  }
+
+  function configureNativeMcp() {
+    if (closed) return Promise.resolve(mcpRegistration);
+    const fixture = env.TRIODOCK_NATIVE_HISTORY_HOME;
+    return mcpRegistrationRequest ??= registerNativeMcp({
+      home: nativeHistoryHome,
+      appData: fixture ? join(fixture, 'AppData', 'Roaming') : env.APPDATA,
+      localAppData: fixture ? join(fixture, 'AppData', 'Local') : env.LOCALAPPDATA,
+      codexHome: fixture ? undefined : env.CODEX_HOME,
+      geminiHome: fixture ? undefined : env.GEMINI_HOME,
+      xdgConfigHome: fixture ? undefined : env.XDG_CONFIG_HOME,
+      installed: {
+        claude: executiveCatalog.desktop?.claude,
+        claudeCode: Boolean(commands.claude),
+        codex: executiveCatalog.desktop?.codex || commands.codex,
+        antigravity: executiveCatalog.desktop?.antigravity || commands.antigravity,
+        opencode: Boolean(executiveCatalog.desktop?.opencode || commands.opencode),
+        codebuddy: Boolean(executiveCatalog.desktop?.codebuddy || commands.codebuddy),
+      },
+      appId: executiveCatalog.claudeDesktopId,
+      config: agent => mcpConfigFor(tokens[agent], agent),
+    }).then(result => { mcpRegistration = result; changed(); return result; })
+      .finally(() => { mcpRegistrationRequest = null; });
+  }
+
+  function taskMcp(job) {
+    const workspace = scheduler.workspace(job.workspaceId);
+    if (!nodePath || !workspace.shared.includes(job.agent)) return null;
+    const token = createIdentity();
+    taskTokens.set(job.id, {
+      token,
+      jobId: job.id,
+      agent: job.agent,
+      workspaceId: job.workspaceId,
+      cwd: job.cwd,
+      depth: job.depth,
+      isolated: job.isolated,
+      baseCommit: job.baseCommit,
+    });
+    return mcpConfigFor(token, job.agent);
+  }
+
+  function authorize(token) {
+    for (const principal of taskTokens.values()) if (matchToken(principal.token, token)) return principal;
+    for (const agent of agents) if (matchToken(tokens[agent], token)) return { agent };
+    return null;
+  }
+
+  function snapshot() {
+    const serverInfo = getServerInfo();
+    const agyCatalog = agyCatalogGrouped();
+    const rawPrefs = prefs();
+    const normalizedPrefs = rawPrefs.composerModels?.antigravity && agyCatalog?.models
+      ? {
+          ...rawPrefs,
+          composerModels: {
+            ...rawPrefs.composerModels,
+            antigravity: normalizeAntigravitySelection(
+              agyCatalog.models,
+              rawPrefs.composerModels.antigravity.modelId,
+              rawPrefs.composerModels.antigravity.effort,
+            ),
+          },
+        }
+      : rawPrefs;
+    return {
+      mode,
+      serverInfo: {
+        mode: serverInfo.mode || mode,
+        httpEnabled: Boolean(serverInfo.httpEnabled),
+        httpUrl: serverInfo.httpUrl || null,
+        port: serverInfo.port || null,
+      },
+      preferences: normalizedPrefs,
+      mcpRegistration,
+      workspaces: workspaces(),
+      jobs: store.jobs(),
+      hub: hub.snapshot(),
+      conversationArchives: store.get('conversationArchives', {}),
+      nativeChats: imported().map(({ id: chatId, agent, source, title, workspaceId, workspaceName, updated, created, preview: text, archived }) => ({
+        id: chatId, agent, source, title, workspaceId, workspaceName, updated, created, archived, preview: text?.slice(0, 180),
+      })),
+      nativeImport: nativeImportStatus,
+      claudeImportedProjects: store.get('claudeImportedProjects', []),
+      modelCatalogs: {
+        claude: modelCatalog.snapshot('claude', commands.claude),
+        codex: modelCatalog.snapshot('codex', codexReady && !signIn && commands.codex),
+        antigravity: agyCatalog,
+        opencode: modelCatalog.snapshot('opencode', commands.opencode),
+        codebuddy: modelCatalog.snapshot('codebuddy', commands.codebuddy),
+      },
+      connections: Object.fromEntries(agents.map(agent => [agent, {
+        cli: commands[agent] || '',
+        source: discovered[agent]?.source || '',
+        desktop: discovered[agent]?.desktop || '',
+        check: connections[agent] || null,
+        login: agent === 'codex' ? loginStatus : null,
+        ...(agent === 'claude' ? { desktopAutomation: Boolean(commands.desktopAutomation), hasClaudeKey: Boolean(claudeKey()) } : {}),
+        automatic: agent === 'codex' ? codexReady : agent === 'claude' ? Boolean(commands.claude) : Boolean(commands[agent]),
+      }])),
+    };
+  }
+
+  function normalizeTargetPath(rawValue, workspaceId) {
+    const raw = z.string().min(1).max(2000).parse(rawValue);
+    let cleanPath = raw;
+    if (/^file:\/\//i.test(raw)) {
+      cleanPath = raw.replace(/^file:\/\/\/?/i, '');
+      try { cleanPath = decodeURIComponent(cleanPath); } catch { /* leave as-is */ }
+      if (process.platform === 'win32') cleanPath = cleanPath.replace(/^\/([a-zA-Z]:)/, '$1');
+      else if (!cleanPath.startsWith('/')) cleanPath = '/' + cleanPath;
+    }
+    if (process.platform === 'win32') cleanPath = cleanPath.replaceAll('/', '\\');
+    if (isAbsolute(cleanPath)) return cleanPath;
+    const ws = workspaceId ? workspaces().find(w => w.id === workspaceId) : null;
+    return ws?.path ? join(ws.path, cleanPath) : cleanPath;
+  }
+
+  async function pickWorkspaceDir(value, explicitPath) {
+    const requestedAgents = value === undefined ? agents : [agentId.parse(value)];
+    let selectedPath = explicitPath ? z.string().trim().min(1).max(1000).parse(explicitPath) : null;
+    if (!selectedPath) {
+      if (!platform.pickDirectory) throw new Error('网页端请填写本地项目目录路径');
+      selectedPath = await platform.pickDirectory({ title: '选择一个项目目录' });
+      if (!selectedPath) return null;
+    }
+    const path = await realpath(selectedPath);
+    if (path === parse(path).root) throw new Error('请选择项目子目录');
+    const list = workspaces();
+    const existing = list.find(item => item.path.toLowerCase() === path.toLowerCase());
+    const workspace = existing
+      ? { ...existing, manualAgents: [...new Set([...(existing.manualAgents || []), ...requestedAgents])] }
+      : { id: randomUUID(), name: basename(path), path, shared: [], manualAgents: requestedAgents };
+    store.transaction(() => {
+      store.set('dismissedNativeWorkspaces', store.get('dismissedNativeWorkspaces', []).filter(entry => entry !== path.toLowerCase()));
+      store.set('workspaces', existing ? list.map(item => item.id === workspace.id ? workspace : item) : [...list, workspace]);
+    });
+    changed();
+    return workspace;
+  }
+
+  const handlers = {
+    claudeTerminal: action => claudeTerminal.handle(action),
+    openClaudeDesktop: () => openClaudeDesktop(executiveCatalog.claudeDesktopId),
+    prefillClaudeDesktop: async (value, chatId, automatic) => {
+      const prompt = z.string().trim().min(1).max(12000).parse(value);
+      if (!executiveCatalog.claudeDesktopId) throw new Error('找不到 Claude Desktop，请先在设置中重新扫描。');
+      const recordId = z.string().max(170).optional().parse(chatId);
+      const autoSend = z.boolean().optional().parse(automatic);
+      const chat = recordId && imported().find(item => item.id === recordId && item.source === 'claude-desktop');
+      const nativeId = chat && id.safeParse(chat.nativeId).success ? chat.nativeId : undefined;
+      if (openingClaudeDraft) throw new Error('Claude Desktop 正在处理上一条草稿');
+      openingClaudeDraft = true;
+      try {
+        const opened = await openClaudeDraft(prompt, nativeId, {
+          open: async url => {
+            if (!platform.openExternal) throw new Error('当前运行模式无法直接唤起 Claude Desktop，请复制草稿后粘贴。');
+            await platform.openExternal(url);
+          },
+          copy: async text => {
+            if (platform.clipboardWrite) await platform.clipboardWrite(text);
+          },
+        });
+        if (opened !== 'prefilled' || !autoSend || recordId || !commands.desktopAutomation) return opened;
+        const automation = agentDesktopClient(commands.desktopAutomation, join(dataDir, 'claude-automation'));
+        return await submitPrefilledClaudeDraft(automation, prompt);
+      } finally {
+        openingClaudeDraft = false;
+      }
+    },
+    preview: (kind, value) => {
+      if (!preview) throw new Error('预览服务未初始化');
+      return preview.build(kind, value);
+    },
+    releasePreview: url => preview?.release(url),
+    snapshot,
+    serverInfo: () => getServerInfo(),
+    discover: async () => {
+      await discover();
+      if (!closed && commands.claude) void handlers.claudeModels(true).catch(() => {});
+      if (!closed && commands.codebuddy) void handlers.codebuddyModels(true).catch(() => {});
+      void configureNativeMcp().catch(err => console.warn('MCP registration:', err.message));
+      void refreshNativeHistory();
+      return snapshot().connections;
+    },
+    configureNativeMcp: async () => { await discover(); return configureNativeMcp(); },
+    refreshNativeHistory,
+    setConversationArchive: (value, archived) => {
+      const key = z.string().max(170).parse(value);
+      const status = z.boolean().parse(archived);
+      const jobs = store.jobs().filter(item => (item.conversationId || item.id) === key);
+      const native = imported().some(item => item.id === key);
+      if (!jobs.length && !native) throw new Error('找不到对话');
+      if (status && jobs.some(item => [...activeStates, 'blocked', 'gate', 'permission', 'manual'].includes(item.state))) {
+        throw new Error('请先完成或停止当前对话中的任务');
+      }
+      store.set('conversationArchives', { ...store.get('conversationArchives', {}), [key]: status });
+      changed();
+    },
+    readNativeCodexChanges: value => {
+      const chat = imported().find(item => item.id === z.string().max(170).parse(value));
+      if (!chat) throw new Error('找不到历史对话');
+      return readNativeCodexChanges(chat);
+    },
+    readNativeHistory: (chatId, before) => {
+      const key = z.string().max(170).parse(chatId);
+      const chat = imported().find(item => item.id === key);
+      if (!chat) throw new Error('找不到该导入会话');
+      return readNativeHistory(chat, z.number().int().positive().nullish().parse(before), {
+        agy: env.TRIODOCK_NATIVE_HISTORY_HOME ? null : commands.antigravity,
+        home: nativeHistoryHome,
+      });
+    },
+    pickClaudeExport: async explicitFolder => {
+      let folder = explicitFolder ? z.string().trim().min(1).max(1000).parse(explicitFolder) : null;
+      if (!folder) {
+        if (!platform.pickDirectory) throw new Error('网页端请填写 Claude 数据导出目录路径');
+        folder = await platform.pickDirectory({ title: '选择已解压的 Claude 数据导出目录' });
+        if (!folder) return false;
+      }
+      await readClaudeExport(folder);
+      if (nativeImport) await nativeImport;
+      store.set('claudeExportFolder', folder);
+      await refreshNativeHistory();
+      if (nativeImportStatus.errors.claude) throw new Error('Claude 数据导出无法读取');
+      return true;
+    },
+    events: value => store.events(id.parse(value)),
+    connect: async value => {
+      const agent = agentId.parse(value);
+      if (!commands[agent]) publishDiscovery(await findExecutors(chosen(), executiveCatalog));
+      const command = commands[agent];
+      if (!command) {
+        connections[agent] = { ok: false, text: '找不到执行程序，请重新扫描或手动选择' };
+      } else {
+        try {
+          const useNode = agent === 'codebuddy' && nodeScriptExecutable(command);
+          const launchFile = useNode ? nodePath : command;
+          const launchArgs = useNode ? [command, '--version'] : ['--version'];
+          const { stdout, stderr } = await run(launchFile, launchArgs, {
+            timeout: 7500,
+            ...(agent === 'codex' ? { cwd: codexProfile, env: codexEnvironment(codexProfile) } : {}),
+            ...(useNode && packagedRuntime ? { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } } : {}),
+          });
+          if (agent === 'codex' && !signIn) await verifyCodexLogin(command);
+          const version = (stdout || stderr).trim().split(/\r?\n/)[0].slice(0, 140);
+          let detail = '已启动 CLI，首次运行时会验证登录。';
+          if (agent === 'claude') detail = claudeKey() ? '已配置 Console API Key。' : '已就绪（使用本机 Claude Code 配置）。';
+          if (agent === 'opencode') detail = '已就绪（使用本机 OpenCode 配置）。';
+          if (agent === 'codebuddy') detail = '已就绪（使用本机 CodeBuddy 配置）。';
+          if (agent === 'codex') {
+            detail = codexReady ? 'TrioDock 独立 CLI 已登录。' : '检测到 CLI，请先登录 TrioDock 的独立执行器。';
+          }
+          connections[agent] = { ok: true, text: `${version} ${detail}` };
+          void refreshNativeHistory();
+        } catch (error) {
+          connections[agent] = { ok: false, text: error.killed ? '执行器测试超时，请重试。' : (error.stderr?.trim() || error.message).slice(0, 500) };
+        }
+      }
+      changed();
+      return connections[agent];
+    },
+    pickWorkspace: (value, explicitPath) => pickWorkspaceDir(value, explicitPath),
+    knowledge: async (workspaceId, remove, explicitFiles) => {
+      const workspace = scheduler.workspace(id.parse(workspaceId));
+      let files = workspace.knowledge || [];
+      if (typeof remove === 'string') {
+        files = files.filter(file => file !== remove);
+      } else {
+        let picked = Array.isArray(explicitFiles) ? explicitFiles : null;
+        if (!picked) {
+          if (!platform.pickFiles) throw new Error('网页端请传入工程内的相对文件路径');
+          picked = await platform.pickFiles({ defaultPath: workspace.path, multi: true, title: '添加项目参考文件' });
+          if (!picked) return files;
+        }
+        for (const file of picked) {
+          const target = isAbsolute(file) ? file : join(workspace.path, file);
+          const rel = relative(workspace.path, await realpath(target));
+          if (isAbsolute(rel) || rel === '..' || rel.startsWith('..\\') || rel.startsWith('../')) {
+            throw new Error('请选择当前工程中的文件');
+          }
+          files = [...new Set([...files, rel])];
+        }
+      }
+      store.set('workspaces', workspaces().map(w => w.id === workspace.id ? { ...w, knowledge: files } : w));
+      changed();
+      return files;
+    },
+    gitState: async (workspaceId, jobId) => {
+      const workspace = scheduler.workspace(id.parse(workspaceId));
+      const job = jobId ? jobById(jobId) : null;
+      if (job && job.workspaceId !== workspace.id) throw new Error('工程与任务不匹配');
+      if (!commands.git) return null;
+      const cwd = job?.cwd || workspace.path;
+      try {
+        const [head, branch] = await Promise.all([
+          run(commands.git, ['rev-parse', '--verify', 'HEAD'], { cwd }),
+          run(commands.git, ['symbolic-ref', '--short', '-q', 'HEAD'], { cwd }).catch(() => null),
+        ]);
+        return { commit: head.stdout.trim(), branch: branch?.stdout.trim() || null };
+      } catch {
+        return null;
+      }
+    },
+    workspaceSharing: (workspaceId, value, enabled) => {
+      const workspace = scheduler.workspace(id.parse(workspaceId));
+      const agent = agentId.parse(value);
+      const shared = new Set(workspace.shared);
+      if (enabled === true) shared.add(agent);
+      else shared.delete(agent);
+      store.set('workspaces', workspaces().map(item => item.id === workspace.id ? { ...item, shared: [...shared] } : item));
+      changed();
+    },
+    removeWorkspace: value => {
+      const workspaceId = id.parse(value);
+      if (store.jobs().some(job => job.workspaceId === workspaceId && [...activeStates, 'manual', 'permission', 'blocked', 'gate'].includes(job.state))) {
+        throw new Error('工作区仍有未完成任务');
+      }
+      const removed = workspaces().find(item => item.id === workspaceId);
+      if (removed) store.transaction(() => {
+        store.set('dismissedNativeWorkspaces', [...new Set([...store.get('dismissedNativeWorkspaces', []), removed.path.toLowerCase()])]);
+        store.set('workspaces', workspaces().filter(item => item.id !== workspaceId));
+        store.set('nativeChats', imported().map(chat => chat.workspaceId === workspaceId ? { ...chat, workspaceId: null } : chat));
+      });
+      changed();
+    },
+    pickExecutable: async (value, explicitPath) => {
+      const agent = agentId.parse(value);
+      let filePath = explicitPath ? z.string().trim().min(1).max(1000).parse(explicitPath) : null;
+      if (!filePath) {
+        if (!platform.pickFiles) throw new Error('网页端请填写可执行文件路径');
+        const picked = await platform.pickFiles({
+          multi: false,
+          ...(agent === 'codebuddy' ? {} : { filters: [{ name: 'Windows executable', extensions: ['exe'] }] }),
+          title: '选择执行器',
+        });
+        if (!picked?.length) return;
+        filePath = picked[0];
+      }
+      const resolved = await realpath(filePath);
+      const validScript = agent === 'codebuddy' && nodeScriptExecutable(resolved);
+      if (!nativeExecutable(resolved) && !validScript) {
+        throw new Error(agent === 'codebuddy' ? '请选择官方可执行文件或 CodeBuddy Node 脚本入口' : '请选择官方 .exe 文件');
+      }
+      const complete = chosen();
+      store.set('executables', { ...complete, [agent]: { cli: resolved } });
+      delete connections[agent];
+      await discover();
+    },
+    route: (from, to, enabled) => {
+      agentId.parse(from); agentId.parse(to); z.boolean().parse(enabled);
+      if (from === to) throw new Error('请选择其他 Agent');
+      const current = store.get('preferences', {});
+      const disabled = new Set(current.disabledRoutes || []);
+      const route = from + '>' + to;
+      if (enabled) disabled.delete(route); else disabled.add(route);
+      store.set('preferences', { ...current, disabledRoutes: [...disabled] });
+      changed();
+    },
+    preferences: input => {
+      const prefPage = z.enum(['board', 'flow', 'agents', 'inbox', 'settings', ...agents]);
+      const { composerModel, composerPermission, agentProject, layout, readMarker, ...changes } = z.object({
+        motion: z.boolean(),
+        theme: z.enum(['system', 'light', 'dark']),
+        lastPage: prefPage,
+        lastWorkspace: z.string().max(120),
+        sidebarCollapsed: z.boolean(),
+        composerModel: z.object({ agent: agentId, modelId: z.string().max(160), effort: z.string().max(32) }),
+        composerPermission: z.object({
+          agent: agentId,
+          write: z.boolean().optional(),
+          review: taskReview.optional(),
+          followUp: z.boolean().optional(),
+          useKnowledge: z.boolean().optional(),
+        }),
+        agentProject: z.object({ agent: agentId, workspaceId: z.string().max(120) }),
+        layout: z.object({
+          changesWidth: z.number().int().min(260).max(1200).optional(),
+          artifactWidth: z.number().int().min(320).max(1200).optional(),
+        }),
+        readMarker: z.object({ id: z.string().max(170), updated: z.string().max(80) }),
+      }).partial().parse(input);
+      const next = { ...prefs(), ...changes };
+      if (composerModel) {
+        const { agent, ...selection } = composerModel;
+        next.composerModels = { ...next.composerModels, [agent]: selection };
+      }
+      if (composerPermission) {
+        const { agent, ...perm } = composerPermission;
+        next.composerPermissions = { ...next.composerPermissions, [agent]: { ...next.composerPermissions?.[agent], ...perm } };
+      }
+      if (agentProject) {
+        next.agentProjects = { ...next.agentProjects, [agentProject.agent]: agentProject.workspaceId };
+      }
+      if (layout) {
+        next.layout = { ...next.layout, ...layout };
+      }
+      if (readMarker) {
+        const entries = Object.entries({ ...next.readMarkers, [readMarker.id]: readMarker.updated });
+        next.readMarkers = Object.fromEntries(entries.slice(-300));
+      }
+      store.set('preferences', next);
+      changed();
+    },
+    claudeKey: input => {
+      const value = z.string().trim().max(512).parse(input);
+      if (!platform.secretBox?.isAvailable?.()) {
+        if (!value) {
+          store.set('claudeKey', null);
+          delete connections.claude;
+          changed();
+          return;
+        }
+        throw new Error('当前运行环境不支持系统凭据加密，请在桌面端保存或使用环境变量 ANTHROPIC_API_KEY');
+      }
+      store.set('claudeKey', value ? platform.secretBox.encrypt(value) : null);
+      delete connections.claude;
+      changed();
+    },
+    loginCodex: () => {
+      const command = commands.codex;
+      if (!command) throw new Error('请先选择 Codex CLI 可执行文件');
+      if (signIn) return;
+      const attempt = new AbortController();
+      signIn = attempt;
+      loginStatus = { state: 'starting', text: '正在准备浏览器登录…' };
+      changed();
+      void loginCodex(command, codexProfile, async url => {
+        if (platform.openExternal) {
+          await platform.openExternal(url);
+          loginStatus = { state: 'waiting', text: '请在浏览器完成 ChatGPT 授权。' };
+        } else {
+          loginStatus = { state: 'waiting', text: '请打开以下授权链接完成登录：' + url, url };
+        }
+        changed();
+      }, attempt.signal).then(async success => {
+        if (success) {
+          modelCatalog.invalidate('codex');
+          if (!(await verifyCodexLogin(command))) throw new Error('浏览器授权已返回，但独立执行器尚未确认登录');
+          void refreshNativeHistory();
+        }
+        loginStatus = success
+          ? { state: 'success', text: 'Codex 独立执行器已登录。' }
+          : { state: 'idle', text: '已取消登录。' };
+      }).catch(error => {
+        const detail = error.message.replace(/https?:\/\/\S+/g, '[授权地址]').slice(0, 350);
+        loginStatus = { state: 'error', text: '登录失败 · ' + detail };
+      }).finally(() => { signIn = null; changed(); });
+    },
+    cancelCodexLogin: () => signIn?.abort(),
+    mcpConfig: value => {
+      const agent = agentId.parse(value);
+      const data = mcpConfigFor(tokens[agent], agent);
+      if (agent === 'codex') return codexMcpSnippet(data);
+      if (agent === 'opencode') return JSON.stringify({ mcp: { servers: { triodock: opencodeMcpConfig(data) } } }, null, 2);
+      return JSON.stringify({ mcpServers: { triodock: data } }, null, 2);
+    },
+    pickAttachments: async () => {
+      if (!platform.pickFiles) throw new Error('请在浏览器中使用文件选择器添加文本附件');
+      const filePaths = await platform.pickFiles({ title: '添加文本附件', multi: true });
+      if (!filePaths?.length) return [];
+      if (filePaths.length > 8) throw new Error('一次最多选择 8 个附件');
+      return Promise.all(filePaths.map(async path => {
+        const name = basename(path);
+        if (!(await stat(path)).isFile()) throw new Error('请选择文件');
+        const file = await open(path, 'r');
+        try {
+          const buffer = Buffer.alloc(49153);
+          const { bytesRead } = await file.read(buffer);
+          if (bytesRead === buffer.length) throw new Error(name + ' 超过文本附件大小限制');
+          let text;
+          try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead)); }
+          catch { throw new Error(name + ' 需要使用 UTF-8 文本格式'); }
+          if (!text.trim() || text.includes('\0')) throw new Error(name + ' 不是可用的文本附件');
+          return { name, text };
+        } finally { await file.close(); }
+      }));
+    },
+    pasteAttachment: async () => {
+      if (!platform.clipboardRead) throw new Error('请在浏览器中使用粘贴读取剪贴板');
+      const text = await platform.clipboardRead();
+      if (!text.trim()) throw new Error('剪贴板中没有可用的文本');
+      if (text.length > 12000) throw new Error('剪贴板文本超过任务长度限制');
+      return { name: '剪贴板文本', text };
+    },
+    claudeModels: force => {
+      const file = commands.claude;
+      if (!file) throw new Error('请先配置 Claude Code 执行器');
+      const claudeEnv = env.TRIODOCK_NATIVE_HISTORY_HOME ? { ...env, CLAUDE_CONFIG_DIR: undefined } : env;
+      return modelCatalog.refresh('claude', file, async () => {
+        const info = await readClaudeModelInfo({ home: nativeHistoryHome, env: claudeEnv });
+        return info.models;
+      }, z.boolean().optional().parse(force));
+    },
+    antigravityModels: force => {
+      const file = commands.antigravity;
+      if (!file) throw new Error('请先配置 Antigravity 执行器');
+      return modelCatalog.refresh('antigravity', file, async signal => {
+        const { stdout } = await run(file, ['models'], { timeout: 16000, signal });
+        const rawModels = stdout.split(/\r?\n/).flatMap(line => {
+          const match = /^([\w.-]+)\t+(.+)$/.exec(line.trim());
+          return match ? [{ id: match[1], label: match[2] }] : [];
+        });
+        if (!rawModels.length) throw new Error('执行器未返回可用模型');
+        return groupAntigravityModels(rawModels);
+      }, z.boolean().optional().parse(force));
+    },
+    terminal: (jobId, action) => scheduler.terminal(jobId, action),
+    codexModels: force => {
+      const file = commands.codex;
+      if (!codexReady || signIn || !file) throw new Error('请先登录 TrioDock 独立 Codex 执行器');
+      return modelCatalog.refresh('codex', file, signal => listCodexModels(file, codexProfile, undefined, signal), z.boolean().optional().parse(force));
+    },
+    opencodeModels: force => {
+      const file = commands.opencode;
+      if (!file) throw new Error('请先配置 OpenCode 执行器');
+      return modelCatalog.refresh('opencode', file, async signal => {
+        const { stdout } = await run(file, ['models'], { timeout: 25000, signal });
+        const models = stdout.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-z0-9_.-]+\/[a-z0-9_.:@/-]+$/i.test(line))
+          .map(modelId => ({ id: modelId, label: modelId }));
+        if (!models.length) throw new Error('执行器未返回可用模型');
+        return models;
+      }, z.boolean().optional().parse(force));
+    },
+    codebuddyModels: force => {
+      const file = commands.codebuddy;
+      if (!file) throw new Error('请先配置 CodeBuddy 执行器');
+      return modelCatalog.refresh('codebuddy', file, async () => {
+        const info = await readCodeBuddyModelInfo({ home: nativeHistoryHome, env });
+        return info.models;
+      }, z.boolean().optional().parse(force));
+    },
+    replay: (sessionId, after = 0, limit = 100) => store.replay(id.parse(sessionId), z.number().int().nonnegative().parse(after), z.number().int().min(1).max(250).parse(limit)),
+    startHandoff: input => scheduler.startHandoff(input),
+    handoff: (source, target, text, requestId, selection, options) => scheduler.handoff(
+      id.parse(source),
+      agentId.parse(target),
+      text,
+      id.parse(requestId),
+      z.object({ throughSeq: z.number().int().nonnegative().optional(), blockIds: z.array(z.string().max(1024)).max(24) }).optional().parse(selection),
+      z.object({
+        title: z.string().trim().min(1).max(100).optional(),
+        write: z.boolean().optional(),
+        followUp: z.boolean().optional(),
+        attachContext: z.boolean().optional(),
+      }).optional().parse(options),
+    ),
+    pipelines: () => listDefinitions(store),
+    savePipeline: graph => saveDefinition(store, graph),
+    startPipeline: input => scheduler.startPipeline(input.definition || input.template ? input : { ...input, definition: reviewPipeline }),
+    submit: input => {
+      const resolved = resolveModelForAgent(input?.agent, input?.modelId, input?.effort);
+      return scheduler.submit({ ...input, ...resolved }, undefined, { requireAutomatic: true });
+    },
+    continueImported: async (chatId, payload) => {
+      const key = z.string().max(170).parse(chatId);
+      const chat = imported().find(entry => entry.id === key);
+      if (!chat) throw new Error('找不到导入的对话');
+      const data = z.object({
+        workspaceId: id,
+        prompt: z.string().trim().min(1).max(12000),
+        modelId: z.string().max(160).optional(),
+        effort: z.string().max(32).optional(),
+        write: z.boolean().optional(),
+        review: taskReview.optional(),
+        followUp: z.boolean().optional(),
+      }).parse(payload);
+      if (continuingImports.has(chat.id)) throw new Error('正在接续此对话，请稍候');
+      continuingImports.add(chat.id);
+      try {
+        const seed = await nativeTranscriptSeed(chat, { agy: env.TRIODOCK_NATIVE_HISTORY_HOME ? null : commands.antigravity, home: nativeHistoryHome });
+        const existing = store.jobs().find(job => job.importedFrom === chat.id);
+        if (existing) throw new Error('此记录已在 TrioDock 中接续，请从该对话发送');
+        const canResumeClaude = (chat.source === 'claude-code' || chat.source === 'codebuddy') && id.safeParse(chat.nativeId).success;
+        const canResumeOpenCode = chat.source === 'opencode' && /^[\w-]{1,120}$/.test(chat.nativeId);
+        const canResumeNative = canResumeClaude || canResumeOpenCode;
+        if (!seed.length && !canResumeNative) throw new Error('找不到足够的本地会话正文来接续');
+        const resolved = resolveModelForAgent(chat.agent, data.modelId, data.effort);
+        const cleanResolved = {};
+        if (Object.hasOwn(data, 'modelId') && data.modelId !== undefined) cleanResolved.modelId = resolved.modelId;
+        if (Object.hasOwn(data, 'effort') && data.effort !== undefined) cleanResolved.effort = resolved.effort;
+        return scheduler.submit({
+          ...data,
+          ...cleanResolved,
+          workspaceId: chat.workspaceId || data.workspaceId,
+          agent: chat.agent,
+          title: chat.title.slice(0, 100),
+        }, undefined, {
+          requireAutomatic: true,
+          importedThread: { id: chat.id, seed: canResumeNative ? [] : seed },
+          ...(canResumeNative ? { resumeSessionId: chat.nativeId, resumeTransport: chat.source === 'opencode' ? 'acp' : 'stream-json' } : {}),
+        });
+      } finally {
+        continuingImports.delete(chat.id);
+      }
+    },
+    continueAgent: (jobId, prompt, settings) => {
+      const existing = jobById(jobId);
+      if (!settings) return scheduler.continueAgent(jobId, prompt, undefined, settings);
+      const nextSettings = { ...settings };
+      if (Object.hasOwn(settings, 'modelId') || Object.hasOwn(settings, 'effort')) {
+        const resolved = resolveModelForAgent(existing.agent, settings.modelId, settings.effort);
+        if (Object.hasOwn(settings, 'modelId')) nextSettings.modelId = resolved.modelId;
+        if (Object.hasOwn(settings, 'effort')) nextSettings.effort = resolved.effort;
+      }
+      return scheduler.continueAgent(jobId, prompt, undefined, nextSettings);
+    },
+    continueCodex: (jobId, prompt) => scheduler.continueCodex(jobId, prompt),
+    cancel: value => scheduler.cancel(value),
+    retry: value => scheduler.retry(value),
+    approve: (value, accepted, requestId) => scheduler.approve(value, z.boolean().parse(accepted), z.string().max(250).optional().parse(requestId)),
+    manualComplete: (value, output) => scheduler.finishManual(value, output),
+    manualOpen: value => {
+      const job = jobById(value);
+      if (job.agent !== 'claude' || job.state !== 'manual') throw new Error('该任务无需预填');
+      const url = new URL('claude://code/new');
+      url.searchParams.set('q', job.prompt);
+      url.searchParams.set('folder', job.cwd);
+      if (!platform.openExternal) throw new Error('当前运行模式无法直接唤起 Claude Desktop');
+      return platform.openExternal(url.toString());
+    },
+    openFolder: async value => {
+      const job = jobById(value);
+      if (!platform.openPath) throw new Error(`网页端无法直接打开系统目录：${job.cwd}`);
+      const result = await platform.openPath(job.cwd);
+      if (result) throw new Error(result);
+    },
+    readFile: async (targetPath, workspaceId) => {
+      try {
+        const resolved = normalizeTargetPath(targetPath, workspaceId);
+        const fileStat = await stat(resolved).catch(() => null);
+        if (!fileStat || !fileStat.isFile()) return null;
+
+        const ext = parse(resolved).ext.toLowerCase();
+        const imageExts = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico', '.bmp'];
+        if (imageExts.includes(ext)) {
+          if (fileStat.size > 10 * 1024 * 1024) {
+            return { kind: 'text', content: '图片体积超过 10MB，暂不加载完整预览。', path: resolved, size: fileStat.size, name: basename(resolved), truncated: true };
+          }
+          const buffer = await readFile(resolved);
+          const mime = ext === '.svg' ? 'image/svg+xml' : ext === '.png' ? 'image/png' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.gif' ? 'image/gif' : ext === '.webp' ? 'image/webp' : 'application/octet-stream';
+          return { kind: 'image', dataUrl: `data:${mime};base64,${buffer.toString('base64')}`, path: resolved, size: fileStat.size, name: basename(resolved) };
+        }
+        if (fileStat.size > 8 * 1024 * 1024) {
+          return { kind: 'text', content: '文件体积超过 8MB，暂不加载完整预览。', path: resolved, size: fileStat.size, name: basename(resolved), truncated: true };
+        }
+        const text = await readFile(resolved, 'utf8');
+        return { kind: 'text', content: text, path: resolved, size: fileStat.size, name: basename(resolved) };
+      } catch {
+        return null;
+      }
+    },
+    openPath: async targetPath => {
+      try {
+        const cleanPath = normalizeTargetPath(targetPath);
+        const fileStat = await stat(cleanPath).catch(() => null);
+        if (!fileStat) return false;
+        if (fileStat.isDirectory()) {
+          if (!platform.openPath) return false;
+          await platform.openPath(cleanPath);
+        } else {
+          if (!platform.showItemInFolder) return false;
+          platform.showItemInFolder(cleanPath);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    copy: async text => {
+      const value = z.string().max(150000).parse(text);
+      if (platform.clipboardWrite) return platform.clipboardWrite(value);
+      return value;
+    },
+    chrome: command => platform.chrome?.(command),
+    // Multi-agent balance & quota RPCs
+    balances: options => balanceService.getAll({ force: Boolean(options?.force) }),
+    balance: (agent, force) => balanceService.getOne(agentId.parse(agent), { force: Boolean(force) }),
+    // Multi-agent Progress Hub RPCs
+    hubSnapshot: workspaceFilter => hub.snapshot(workspaceFilter),
+    hubCheckin: input => hub.checkin({ agent: 'user' }, input),
+    hubCreateTask: input => hub.createTask(input),
+    hubClaimTask: input => hub.claimTask({ agent: 'user' }, input),
+    hubReportProgress: input => hub.reportProgress({ agent: 'user' }, input),
+    hubFinishTask: input => hub.finishTask({ agent: 'user' }, input),
+    hubUpdateTask: input => hub.updateTask(input),
+    hubDeleteTask: taskId => hub.deleteTask(taskId),
+    hubClearOffline: () => hub.clearOfflineAgents(),
+  };
+
+  async function start() {
+    await mkdir(dataDir, { recursive: true });
+    store = new Store(join(dataDir, 'triodock.sqlite'));
+    hub = new ProgressHub(store, { changed });
+    modelCatalog = createModelCatalog(store, changed);
+    codexProfile = join(dataDir, 'codex-runner');
+    await mkdir(codexProfile, { recursive: true });
+    codexProfile = await realpath(codexProfile);
+    const name = `triodock-${createHash('sha256').update(dataDir).digest('hex').slice(0, 20)}`;
+    socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : join(tempDir, `${name}.sock`);
+    tokens = store.get('tokens', null) || store.set('tokens', Object.fromEntries(agents.map(agent => [agent, createIdentity()])));
+    saveDefinition(store, reviewPipeline);
+    const claudeProfile = join(dataDir, 'claude-runner');
+    await mkdir(claudeProfile, { recursive: true });
+    scheduler = new Scheduler(store, {
+      hub,
+      claudeProfile,
+      nodePath: () => nodePath,
+      packagedRuntime,
+      commands: () => ({ ...commands, codex: codexReady ? commands.codex : '' }),
+      codexProfile,
+      changed,
+      worktreeRoot: join(dataDir, 'worktrees'),
+      taskMcp,
+      claudeReady: () => Boolean(commands.claude),
+      claudeKey: () => commands.claude ? claudeKey() : '',
+      releaseMcp: jobId => taskTokens.delete(jobId),
+    });
+    claudeTerminal = createClaudeTerminal({
+      executable: () => commands.claude,
+      workspace: workspaceId => scheduler.workspace(workspaceId),
+      send: payload => {
+        if (!closed) events.emit('claude-terminal', payload);
+      },
+    });
+    stopBridge = await listenBridge(socketPath, authorize, (...params) => scheduler.dispatch(...params));
+    void refreshNativeHistory();
+    if (autoDiscover) {
+      void discover().then(() => {
+        if (closed) return;
+        if (commands.claude) void handlers.claudeModels(true).catch(() => {});
+        if (commands.codebuddy) void handlers.codebuddyModels(true).catch(() => {});
+        return configureNativeMcp();
+      }).catch(err => console.warn('Auto discovery / MCP registration:', err.message));
+    }
+    scheduler.pump();
+    return api;
+  }
+
+  async function invoke(action, ...args) {
+    if (!Object.hasOwn(handlers, action)) throw new Error(`未知操作: ${action}`);
+    return handlers[action](...args);
+  }
+
+  function dispatchMcp(principal, action, input) {
+    if (HUB_ACTIONS.has(action)) return hub.dispatch(principal, action, input);
+    return scheduler.dispatch(principal, action, input);
+  }
+
+  async function stop() {
+    if (closed) return;
+    closed = true;
+    clearTimeout(changeTimer);
+    stopBridge?.();
+    signIn?.abort();
+    claudeTerminal?.stop();
+    await Promise.allSettled([scheduler?.stopAll(), modelCatalog?.stop()]);
+    try { store?.db?.close(); } catch {}
+  }
+
+  const api = {
+    start,
+    stop,
+    invoke,
+    dispatchMcp,
+    snapshot,
+    discover,
+    configureNativeMcp,
+    refreshNativeHistory,
+    getOrCreateWebToken,
+    events,
+    get socketPath() { return socketPath; },
+    get store() { return store; },
+    get hub() { return hub; },
+    get scheduler() { return scheduler; },
+    allowedActions: Object.keys(handlers),
+  };
+
+  return api;
+}

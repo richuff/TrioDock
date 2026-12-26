@@ -1,0 +1,111 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Code2, Copy, Eye, FileText, Image as ImageIcon } from 'lucide-react';
+import { RenderedMarkdown } from './RenderedMarkdown';
+
+function attachmentIcon(name) {
+  const ext = String(name || '').split('.').at(-1)?.toLowerCase() || '';
+  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext)) return <ImageIcon size={13} aria-hidden="true" />;
+  if (['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'py', 'go', 'rs', 'json', 'css', 'scss', 'html', 'htm', 'vue', 'java', 'c', 'cpp', 'sh', 'ps1', 'sql', 'yaml', 'yml', 'toml'].includes(ext)) {
+    return <Code2 size={13} aria-hidden="true" />;
+  }
+  return <FileText size={13} aria-hidden="true" />;
+}
+
+function formatAttachmentSize(text) {
+  const len = String(text || '').length;
+  if (len >= 1024) return `${(len / 1024).toFixed(1)} KB`;
+  return `${len} 字`;
+}
+
+function parseUserAttachments(raw) {
+  const source = String(raw || '');
+  const re = /\n?\n?\[附件 ([^\]]+)\]\n([\s\S]*?)\n\[附件结束\]/g;
+  const attachments = [];
+  const body = source.replace(re, (_match, name, content) => {
+    attachments.push({ name: name.trim(), content });
+    return '';
+  }).trim();
+  return { body, attachments };
+}
+
+export function ChatMessage({ role, name, text, copy, children, streaming, agent }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef(null);
+  const parsedUser = useMemo(() => role === 'user' ? parseUserAttachments(text) : null, [role, text]);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+
+  if (role === 'user') {
+    const hasAttachments = Boolean(parsedUser?.attachments?.length);
+    return (
+      <article
+        className={'chat-message chat-request' + (hasAttachments ? ' has-attachments' : '')}
+        data-agent={agent || undefined}
+        aria-label="你的消息"
+      >
+        {parsedUser?.body && <div className="chat-request-text">{parsedUser.body}</div>}
+        {hasAttachments && (
+          <div className="message-attachments" role="list" aria-label="已附带文件">
+            {parsedUser.attachments.map((item, idx) => (
+              <button
+                key={`${item.name}:${idx}`}
+                type="button"
+                role="listitem"
+                className="message-attachment-chip"
+                title={`在侧边栏预览附件：${item.name}`}
+                onClick={() => window.dispatchEvent(new CustomEvent('triodock:open-preview', {
+                  detail: { path: item.name, content: item.content, virtual: true },
+                }))}
+              >
+                {attachmentIcon(item.name)}
+                <span className="attachment-name">{item.name}</span>
+                <small className="attachment-size">{formatAttachmentSize(item.content)}</small>
+                <Eye size={12} className="attachment-preview-icon" aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        )}
+      </article>
+    );
+  }
+
+  const handleCopy = () => {
+    if (!copy || !text) return;
+    copy(text);
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <article
+      className={'chat-message chat-answer' + (streaming ? ' is-streaming' : '')}
+      data-agent={agent || undefined}
+      data-streaming={streaming ? 'true' : undefined}
+      aria-label={(name || '助手') + ' 回复'}
+    >
+      {text && (
+        <div className="prose">
+          <RenderedMarkdown diagrams={!streaming}>{text}</RenderedMarkdown>
+        </div>
+      )}
+      {streaming && <span className="chat-streaming-cursor" aria-hidden="true" />}
+      {children}
+      {text && copy && (
+        <div className="chat-message-actions" role="toolbar" aria-label="回复操作">
+          <button
+            type="button"
+            className={'chat-copy icon-button tiny' + (copied ? ' is-copied' : '')}
+            aria-label={copied ? '已复制回复' : '复制回复'}
+            title={copied ? '已复制' : '复制回复'}
+            onClick={handleCopy}
+          >
+            {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+          </button>
+        </div>
+      )}
+    </article>
+  );
+}

@@ -1,0 +1,147 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createTrioDockService } from '../server/service.mjs';
+import { startHttpServer } from '../server/http.mjs';
+import { createPreviewStore } from '../server/preview-builder.mjs';
+import { installPreviews, createPreview, releasePreview } from './preview.mjs';
+
+const packagedRuntime = app.isPackaged || process.env.TRIODOCK_PORTABLE === '1';
+const distDir = join(import.meta.dirname, '../dist');
+
+let win;
+let service;
+let httpServer;
+let quitting = false;
+
+const desktopPlatform = {
+  secretBox: {
+    isAvailable: () => safeStorage.isEncryptionAvailable(),
+    encrypt: value => safeStorage.encryptString(value).toString('base64'),
+    decrypt: value => safeStorage.decryptString(Buffer.from(value, 'base64')),
+  },
+  pickDirectory: async ({ title } = {}) => {
+    const result = await dialog.showOpenDialog(win, { title, properties: ['openDirectory'] });
+    return result.canceled ? null : result.filePaths[0];
+  },
+  pickFiles: async ({ title, defaultPath, multi = false, filters } = {}) => {
+    const result = await dialog.showOpenDialog(win, {
+      title,
+      defaultPath,
+      filters,
+      properties: ['openFile', ...(multi ? ['multiSelections'] : [])],
+    });
+    return result.canceled ? null : result.filePaths;
+  },
+  openExternal: url => shell.openExternal(url),
+  openPath: path => shell.openPath(path),
+  showItemInFolder: path => shell.showItemInFolder(path),
+  clipboardRead: () => clipboard.readText(),
+  clipboardWrite: text => clipboard.writeText(text),
+  chrome: command => {
+    if (!win || win.isDestroyed()) return;
+    if (command === 'min') win.minimize();
+    if (command === 'max') win.isMaximized() ? win.unmaximize() : win.maximize();
+    if (command === 'close') win.close();
+  },
+};
+
+function registerIpc() {
+  for (const action of service.allowedActions) {
+    ipcMain.handle(`triodock:${action}`, (event, ...args) => {
+      if (!win || event.sender.id !== win.webContents.id || event.senderFrame !== win.webContents.mainFrame) {
+        throw new Error('Invalid caller');
+      }
+      return service.invoke(action, ...args);
+    });
+  }
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    title: 'TrioDock', width: 1312, height: 850, minWidth: 900, minHeight: 620,
+    frame: false, show: false, backgroundColor: '#f8f7f4',
+    icon: app.isPackaged ? join(process.resourcesPath, 'triodock.ico') : join(import.meta.dirname, '../build/icon.ico'),
+    webPreferences: {
+      preload: join(import.meta.dirname, 'preload.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.webContents.on('will-frame-navigate', event => {
+    if (!event.isMainFrame && !event.url.startsWith('triodock-artifact://')) event.preventDefault();
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', event => event.preventDefault());
+  win.once('ready-to-show', () => win.show());
+  return win.loadFile(join(distDir, 'index.html'));
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => {
+    if (win) { win.restore(); win.show(); win.focus(); }
+  });
+  app.whenReady().then(async () => {
+    service = createTrioDockService({
+      dataDir: app.getPath('userData'),
+      tempDir: app.getPath('temp'),
+      mode: 'desktop',
+      nodeExecutable: packagedRuntime ? process.execPath : undefined,
+      packagedRuntime,
+      mcpScriptPath: join(import.meta.dirname, 'mcp.mjs'),
+      platform: desktopPlatform,
+      preview: { build: createPreview, release: releasePreview },
+      getServerInfo: () => ({
+        mode: 'desktop',
+        httpEnabled: Boolean(httpServer),
+        httpUrl: httpServer?.url || null,
+        accessUrl: httpServer?.accessUrl || null,
+        port: httpServer?.port || null,
+      }),
+    });
+
+    service.events.on('changed', () => {
+      if (win && !win.isDestroyed()) win.webContents.send('triodock:changed');
+    });
+    service.events.on('claude-terminal', payload => {
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('triodock:claude-terminal', payload);
+      }
+    });
+
+    await service.start();
+
+    if (process.env.TRIODOCK_DISABLE_HTTP !== '1') {
+      const port = Number(process.env.TRIODOCK_PORT || 3777);
+      const webPreview = createPreviewStore({
+        scheme: 'http',
+        baseUrl: '',
+        distDir: new URL('./', pathToFileURL(distDir).href + '/'),
+      });
+      try {
+        httpServer = await startHttpServer({ service, preview: webPreview, distDir, host: '127.0.0.1', port });
+      } catch (error) {
+        console.warn('Embedded HTTP server unavailable:', error.code || error.message);
+      }
+    }
+
+    installPreviews();
+    registerIpc();
+    await createWindow();
+  }).catch(error => {
+    dialog.showErrorBox('TrioDock 启动失败', error.stack || error.message);
+    app.quit();
+  });
+
+  app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', event => {
+    if (quitting || !service) return;
+    event.preventDefault();
+    Promise.allSettled([httpServer?.close(), service.stop()]).finally(() => {
+      quitting = true;
+      app.quit();
+    });
+  });
+}

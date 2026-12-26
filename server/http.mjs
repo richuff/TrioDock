@@ -1,0 +1,363 @@
+import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { join, extname, normalize, sep } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
+import { HUB_ACTIONS } from './hub.mjs';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+};
+
+const COOKIE_NAME = 'triodock_token';
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const ALLOWED_WEB_ACTIONS = new Set([
+  'readFile', 'openPath', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
+  'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory',
+  'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState',
+  'workspaceSharing', 'removeWorkspace', 'pickExecutable', 'route', 'preferences', 'claudeKey',
+  'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin',
+  'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported',
+  'cancel', 'retry', 'approve', 'pickAttachments', 'pasteAttachment', 'claudeModels', 'antigravityModels',
+  'codexModels', 'opencodeModels', 'codebuddyModels', 'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff',
+  'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy',
+  'balances', 'balance',
+  'hubSnapshot', 'hubCheckin', 'hubCreateTask', 'hubClaimTask', 'hubReportProgress',
+  'hubFinishTask', 'hubUpdateTask', 'hubDeleteTask', 'hubClearOffline',
+]);
+
+function safeEqualHex(expected, received) {
+  if (typeof expected !== 'string' || typeof received !== 'string') return false;
+  if (!/^[0-9a-f]{64}$/.test(expected) || !/^[0-9a-f]{64}$/.test(received)) return false;
+  return timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(received, 'hex'));
+}
+
+function parseCookies(header) {
+  const result = {};
+  if (!header) return result;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try { result[key] = decodeURIComponent(val); } catch { /* ignore malformed cookie */ }
+  }
+  return result;
+}
+
+function parseHostname(hostHeader) {
+  if (!hostHeader) return null;
+  try {
+    return new URL(`http://${hostHeader}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function isLocalHostHeader(hostHeader) {
+  if (!hostHeader) return true;
+  const host = parseHostname(hostHeader);
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+}
+
+function isSameOriginOrLocal(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  if (!req.headers.host) return false;
+  try {
+    const parsed = new URL(origin);
+    const expected = new URL(`http://${req.headers.host}`);
+    return parsed.origin === expected.origin;
+  } catch {
+    return false;
+  }
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        req.destroy();
+        reject(new Error('请求体过大'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(text ? JSON.parse(text) : {});
+      } catch {
+        reject(new Error('JSON 格式无效'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+export async function startHttpServer({
+  service,
+  preview,
+  distDir = join(import.meta.dirname, '../dist'),
+  host = '127.0.0.1',
+  port = 3777,
+  token,
+  serveStatic = true,
+} = {}) {
+  if (!service) throw new Error('startHttpServer 需要提供 service');
+  const authToken = token || service.getOrCreateWebToken();
+  const sseClients = new Set();
+
+  const safeBroadcast = chunk => {
+    for (const res of sseClients) {
+      if (res.destroyed || res.writableEnded) {
+        sseClients.delete(res);
+        continue;
+      }
+      try {
+        res.write(chunk);
+      } catch {
+        sseClients.delete(res);
+      }
+    }
+  };
+  const onChanged = () => safeBroadcast('event: changed\ndata: {}\n\n');
+  const onClaudeTerminal = payload => safeBroadcast(`event: claude-terminal\ndata: ${JSON.stringify(payload)}\n\n`);
+  service.events.on('changed', onChanged);
+  service.events.on('claude-terminal', onClaudeTerminal);
+
+  const keepalive = setInterval(() => safeBroadcast(': ping\n\n'), 20_000);
+  keepalive.unref?.();
+
+  function extractToken(req, url) {
+    const auth = req.headers.authorization;
+    if (auth?.startsWith('Bearer ')) return auth.slice(7).trim();
+    if (typeof req.headers['x-triodock-token'] === 'string') return req.headers['x-triodock-token'].trim();
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[COOKIE_NAME]) return cookies[COOKIE_NAME];
+    const queryToken = url.searchParams.get('token');
+    if (queryToken) return queryToken;
+    return '';
+  }
+
+  function isAuthorized(req, url) {
+    return safeEqualHex(authToken, extractToken(req, url));
+  }
+
+  function setAuthCookie(res) {
+    res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(authToken)}; HttpOnly; SameSite=Strict; Path=/`);
+  }
+
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', `http://${req.headers.host || `${host}:${port}`}`);
+      const pathname = url.pathname;
+
+      if (!isLocalHostHeader(req.headers.host) || !isSameOriginOrLocal(req)) {
+        sendJson(res, 403, { error: '禁止跨源访问本地 TrioDock 服务' });
+        return;
+      }
+      // Public health check
+      if (req.method === 'GET' && pathname === '/api/health') {
+        sendJson(res, 200, { ok: true, service: 'triodock-server', version: '0.1.0' });
+        return;
+      }
+
+      // Sandboxed artifact/mermaid preview endpoint (token UUID is the capability secret)
+      if (req.method === 'GET' && pathname.startsWith('/preview/')) {
+        const previewToken = pathname.slice('/preview/'.length).replace(/\/$/, '');
+        const html = preview?.get(previewToken);
+        if (!html) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Preview not found');
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': preview.csp,
+        });
+        res.end(html);
+        return;
+      }
+
+      // Query token exchange on landing page: sets HttpOnly cookie and strips token from URL bar
+      if (req.method === 'GET' && pathname === '/' && url.searchParams.has('token')) {
+        const queryToken = url.searchParams.get('token') || '';
+        if (safeEqualHex(authToken, queryToken)) {
+          setAuthCookie(res);
+          res.writeHead(302, { Location: '/' });
+          res.end();
+          return;
+        }
+      }
+
+      if (req.method === 'GET' && pathname === '/api/meta') {
+        sendJson(res, 200, {
+          mode: 'web',
+          authRequired: true,
+          authenticated: isAuthorized(req, url),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth') {
+        const body = await readJsonBody(req);
+        if (!safeEqualHex(authToken, String(body?.token || '').trim())) {
+          sendJson(res, 401, { error: '访问令牌无效' });
+          return;
+        }
+        setAuthCookie(res);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // Protected API routes
+      if (pathname.startsWith('/api/')) {
+        if (!isAuthorized(req, url)) {
+          sendJson(res, 401, { error: '未授权：请提供有效的 TrioDock 访问令牌' });
+          return;
+        }
+
+        if (req.method === 'GET' && pathname === '/api/events') {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+          });
+          res.write('event: connected\ndata: {}\n\n');
+          sseClients.add(res);
+          req.on('close', () => sseClients.delete(res));
+          return;
+        }
+
+        if (req.method === 'GET' && pathname === '/api/hub') {
+          const ws = url.searchParams.get('workspace') || undefined;
+          sendJson(res, 200, { value: service.hub.snapshot(ws) });
+          return;
+        }
+
+        if (req.method === 'POST' && pathname.startsWith('/api/hub/')) {
+          const action = pathname.slice('/api/hub/'.length);
+          if (!HUB_ACTIONS.has(action)) {
+            sendJson(res, 404, { error: `未知 Hub 接口: ${action}` });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const allowedClients = new Set(['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'custom', 'user']);
+          const client = typeof body?.client === 'string' && allowedClients.has(body.client) ? body.client : 'custom';
+          if (body?.client !== undefined && (typeof body.client !== 'string' || !allowedClients.has(body.client))) {
+            sendJson(res, 400, { error: '无效的 client 类型' });
+            return;
+          }
+          const principal = { agent: client };
+          const value = await service.hub.dispatch(principal, action, body?.data ?? body);
+          sendJson(res, 200, { value });
+          return;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/invoke') {
+          const body = await readJsonBody(req);
+          const action = body?.action;
+          const args = Array.isArray(body?.args) ? body.args : [];
+          if (!ALLOWED_WEB_ACTIONS.has(action)) {
+            sendJson(res, 400, { error: `不支持的网页端操作: ${String(action)}` });
+            return;
+          }
+          let value;
+          if (action === 'preview' && preview) value = await preview.build(...args);
+          else if (action === 'releasePreview' && preview) value = preview.release(...args);
+          else value = await service.invoke(action, ...args);
+          sendJson(res, 200, { value });
+          return;
+        }
+
+        sendJson(res, 404, { error: 'API 路径不存在' });
+        return;
+      }
+
+      // Static web frontend hosting
+      if (!serveStatic || req.method !== 'GET') {
+        sendJson(res, 404, { error: 'Not found' });
+        return;
+      }
+
+      const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+      const normalized = normalize(join(distDir, rel));
+      if (!normalized.startsWith(normalize(distDir) + sep) && normalized !== normalize(distDir)) {
+        sendJson(res, 403, { error: 'Forbidden' });
+        return;
+      }
+      let target = normalized;
+      const targetStat = await stat(target).catch(() => null);
+      if (!targetStat || !targetStat.isFile()) {
+        if (extname(rel)) {
+          res.writeHead(404);
+          res.end('Not found');
+          return;
+        }
+        target = join(distDir, 'index.html');
+      }
+      const content = await readFile(target);
+      const mime = MIME_TYPES[extname(target).toLowerCase()] || 'application/octet-stream';
+      res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': target.endsWith('index.html') ? 'no-store' : 'public, max-age=3600' });
+      res.end(content);
+    } catch (error) {
+      sendJson(res, 400, { error: error?.message || String(error) });
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, resolve);
+  });
+
+  const address = server.address();
+  const actualPort = typeof address === 'object' && address ? address.port : port;
+  const url = `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}`;
+  const accessUrl = `${url}/?token=${authToken}`;
+
+  return {
+    server,
+    port: actualPort,
+    host,
+    url,
+    accessUrl,
+    token: authToken,
+    close: async () => {
+      clearInterval(keepalive);
+      service.events.off('changed', onChanged);
+      service.events.off('claude-terminal', onClaudeTerminal);
+      for (const res of sseClients) {
+        try { res.end(); } catch { /* ignore */ }
+      }
+      sseClients.clear();
+      server.closeAllConnections?.();
+      await new Promise(resolve => server.close(() => resolve()));
+    },
+  };
+}

@@ -1,0 +1,25 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const allowed = [
+  'readFile', 'openPath', 'serverInfo',
+  'preview', 'releasePreview', 'snapshot', 'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory', 'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'workspaceSharing', 'removeWorkspace', 'pickExecutable',
+  'route', 'preferences', 'claudeKey', 'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin', 'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported', 'cancel', 'retry', 'approve',
+  'pickAttachments', 'pasteAttachment', 'claudeModels', 'antigravityModels', 'codexModels', 'opencodeModels', 'codebuddyModels', 'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff', 'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy', 'chrome',
+  'balances', 'balance',
+  'hubSnapshot', 'hubCheckin', 'hubCreateTask', 'hubClaimTask', 'hubReportProgress', 'hubFinishTask', 'hubUpdateTask', 'hubDeleteTask', 'hubClearOffline',
+];
+
+contextBridge.exposeInMainWorld('triodock', {
+  mode: 'desktop',
+  ...Object.fromEntries(allowed.map(action => [action, (...args) => ipcRenderer.invoke(`triodock:${action}`, ...args)])),
+  subscribe(callback) {
+    const listener = () => callback();
+    ipcRenderer.on('triodock:changed', listener);
+    return () => ipcRenderer.removeListener('triodock:changed', listener);
+  },
+  onClaudeTerminal(callback) {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('triodock:claude-terminal', listener);
+    return () => ipcRenderer.removeListener('triodock:claude-terminal', listener);
+  },
+});

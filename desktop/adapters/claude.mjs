@@ -1,0 +1,121 @@
+import { worker } from '../process.mjs';
+
+const maxResult = 120000;
+const redact = (text, key) => (key ? String(text).replaceAll(key, '[REDACTED]') : String(text));
+
+export async function runClaude(file, job, context, key, mcp) {
+  let result;
+  let output = '';
+  const effectiveReview = job.review ?? job.policy?.review;
+  const fullAccess = Boolean(job.write && job.policy?.access === 'full-access');
+  const autoApprove = Boolean(job.write && effectiveReview === 'auto');
+  const needsControl = Boolean(job.write && !fullAccess);
+
+  const args = [
+    '--print', '--verbose',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--include-partial-messages',
+    '--max-turns', '30',
+    ...(job.write
+      ? [
+          '--permission-mode', fullAccess ? 'bypassPermissions' : autoApprove ? 'acceptEdits' : 'default',
+          ...(needsControl ? ['--permission-prompt-tool', 'stdio'] : []),
+        ]
+      : ['--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep']),
+    ...(job.resumeSessionId ? ['--resume', job.resumeSessionId] : []),
+    ...(job.modelId ? ['--model', job.modelId] : []),
+    ...(job.effort ? ['--effort', job.effort] : []),
+  ];
+  if (mcp) {
+    args.push('--mcp-config', JSON.stringify({ mcpServers: { triodock: mcp } }));
+  }
+
+  const env = { ...globalThis.process.env };
+  if (key) {
+    env.ANTHROPIC_API_KEY = key;
+    for (const name of ['ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']) delete env[name];
+  }
+  if (context.isolateClaudeProfile && context.claudeProfile) {
+    env.CLAUDE_CONFIG_DIR = context.claudeProfile;
+  }
+
+  const proc = (context.launch || worker)(file, args, {
+    cwd: job.cwd,
+    env,
+    onMessage(message) {
+      if (message.type === 'control_request' && message.request?.subtype === 'can_use_tool') {
+        const req = message.request;
+        const input = req.input && typeof req.input === 'object' ? req.input : {};
+        const toolName = req.tool_name || 'tool';
+        const reply = (allow, reason) => {
+          try {
+            proc.send({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: message.request_id,
+                response: allow
+                  ? { behavior: 'allow', updatedInput: input }
+                  : { behavior: 'deny', message: reason || '用户拒绝了该操作' },
+              },
+            });
+          } catch {}
+        };
+        if (!job.write) return reply(false, '只读任务拒绝修改或执行操作');
+        const command = input.command || input.file_path || input.path || req.description || toolName;
+        const reason = [toolName, req.description].filter(Boolean).join(' · ');
+        context.approval({
+          requestId: String(message.request_id),
+          method: 'claude/' + toolName,
+          command: typeof command === 'string' ? command : JSON.stringify(command),
+          itemId: req.tool_use_id,
+          grantRoot: input.file_path || input.path,
+          cwd: job.cwd,
+          reason,
+        }, decision => reply(decision));
+        return;
+      }
+      if (message.type === 'control_response') return;
+      context.stream.claude(message);
+      if (message.type === 'system' && message.subtype === 'init') context.session(message.session_id);
+      if (message.type === 'stream_event' && message.event?.delta?.type === 'text_delta') {
+        output = (output + message.event.delta.text).slice(-maxResult);
+        context.output(output);
+      }
+      if (message.type === 'assistant') {
+        for (const item of message.message?.content || []) {
+          if (item.type === 'tool_use') {
+            context.log('step', item.name);
+            const target = item.input?.file_path || item.input?.path;
+            if (['Write', 'Edit', 'MultiEdit'].includes(item.name) && typeof target === 'string') {
+              context.log('file', target);
+            }
+          }
+        }
+      }
+      if (message.type === 'result') {
+        result = message;
+        try { proc.end(); } catch {}
+      }
+    },
+    onDiagnostic: line => context.log('diagnostic', redact(line, key)),
+  });
+
+  context.cancel(() => proc.stop());
+  if (needsControl) {
+    proc.send({ type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize', hooks: null } });
+  }
+  proc.send({ type: 'user', message: { role: 'user', content: job.prompt }, parent_tool_use_id: null });
+  // Keep stdin open while waiting for control_response if interactive tool approvals can arrive.
+  if (!needsControl) proc.end();
+  const status = await proc.done.finally(() => {
+    try { proc.end(); } catch {}
+  });
+  if (status.code !== 0 || result?.is_error || result?.subtype !== 'success') {
+    const detail = result?.errors?.join('\n') || result?.result || status.diagnostic || 'Claude 执行未完成';
+    throw new Error(redact(detail, key));
+  }
+  context.resumeSupport?.(true, 'stream-json');
+  return result.result || output;
+}

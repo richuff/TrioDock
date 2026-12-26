@@ -1,0 +1,509 @@
+import { mkdir, realpath, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { ProtocolStream } from './out/runtime/protocol.js';
+import { advancePipelines, createPipeline } from './orchestration/pipeline.mjs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { activeStates, agents } from './store.mjs';
+import { run } from './process.mjs';
+import { runAntigravity, runClaude, runCodeBuddy, runCodex, runOpenCode } from './adapters.mjs';
+
+const taskId = z.string().uuid();
+export const taskReview = z.enum(['request-review', 'auto', 'full-access']);
+const taskInput = z.object({
+  agent: z.enum(agents), workspaceId: taskId, title: z.string().trim().min(1).max(100),
+  prompt: z.string().trim().min(1).max(12000), requestId: z.string().min(1).max(100).optional(),
+  modelId: z.string().trim().min(1).max(160).optional(), effort: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
+  review: taskReview.optional(),
+  write: z.boolean().optional(), followUp: z.boolean().optional(),
+});
+const retryable = ['failed', 'interrupted', 'canceled'];
+
+export class Scheduler {
+  workers = new Map();
+  closed = false;
+
+  constructor(store, options) {
+    this.store = store;
+    Object.assign(this, options);
+    for (const job of store.jobs()) {
+      if (activeStates.includes(job.state)) {
+        this.store.expireApprovals(job);
+        this.update(job.id, { state: 'interrupted', approval: null }, '应用上次退出时任务尚未完成');
+      }
+    }
+  }
+
+  workspace(id) {
+    const workspace = this.store.get('workspaces', []).find(item => item.id === id);
+    if (!workspace) throw new Error('请先添加工作区');
+    return workspace;
+  }
+
+  terminal(id, action) {
+    const worker = this.workers.get(taskId.parse(id));
+    if (!worker?.controls || worker.canceled || this.closed) throw new Error('需要正在运行的 Codex 任务');
+    return worker.controls.execute(action);
+  }
+
+  startPipeline(input) {
+    if (this.closed) throw new Error('应用正在退出');
+    return createPipeline(this, input);
+  }
+
+  claudeAutomatic() {
+    return this.claudeReady ? this.claudeReady() : Boolean(this.claudeKey());
+  }
+
+  submit(input, principal = { agent: 'user' }, { requireAutomatic = false, continuation, linkedFrom, packet, deferStart = false, importedThread, seed, resumeSessionId } = {}) {
+    if (this.closed) throw new Error('应用正在退出');
+    const data = taskInput.parse(input);
+    const claudeReady = this.claudeAutomatic();
+    if (requireAutomatic && (!this.commands()[data.agent] || (data.agent === 'claude' && !claudeReady))) {
+      throw new Error('请先在设置中配置该 Agent 的执行器');
+    }
+    const workspace = this.workspace(data.workspaceId);
+    const jobs = this.store.jobs();
+    const caller=linkedFrom?.agent || principal.agent;
+    if(this.store.get('preferences',{}).disabledRoutes?.includes(caller+'>'+data.agent))throw new Error('设置中已关闭此接力方向');
+    const origin = linkedFrom?.id || principal.jobId || principal.agent;
+    if (principal.agent !== 'user' && (!workspace.shared.includes(principal.agent) || (principal.jobId && principal.workspaceId !== workspace.id))) {
+      throw new Error('此工作区尚未授权给当前 MCP 连接');
+    }
+    const prior = data.requestId && jobs.find(job => job.origin === origin && job.workspaceId === workspace.id && job.requestId === data.requestId);
+    if (prior) return prior;
+    if (principal.agent !== 'user') {
+      let ancestor = principal.jobId && this.store.job(principal.jobId);
+      while (ancestor) {
+        if (ancestor.agent === data.agent) throw new Error('委派会形成循环');
+        ancestor = ancestor.parentId && this.store.job(ancestor.parentId);
+      }
+      if (principal.agent === data.agent) throw new Error('请选择另一个 Agent');
+      if (principal.jobId && (principal.depth >= 2 || jobs.filter(job => job.parentId === principal.jobId).length >= 3)) {
+        throw new Error('此任务已达到委派上限');
+      }
+    }
+    if (jobs.filter(job => [...activeStates, 'manual', 'permission', 'blocked', 'gate'].includes(job.state)).length >= 40) {
+      throw new Error('任务队列已满，请先处理收件箱');
+    }
+    const fullAccess = data.review === 'full-access';
+    if (fullAccess && (principal.agent !== 'user' || linkedFrom)) throw new Error('完全访问权限仅可由用户在对话中选择');
+    const write = Boolean(data.write || fullAccess);
+    const policy = fullAccess ? { access: 'full-access', review: 'full-access', commands: 'unrestricted', network: 'allow' }
+      : { access: write ? 'workspace-write' : 'read-only', review: data.review || 'request-review',
+        commands: write ? 'sandboxed' : 'deny', network: write && data.review ? 'ask' : 'deny' };
+    const state = data.agent === 'claude' && !claudeReady ? 'manual'
+      : write && principal.agent !== 'user' ? 'permission' : 'queued';
+    const job = this.store.transaction(() => {
+      const created = this.store.create({
+        ...data, policy, state, origin, source: principal.agent, mcpPrincipal: principal.agent === 'user' ? null : principal.agent, depth: (principal.depth ?? -1) + 1,
+        workspaceName: workspace.name, cwd: continuation?.cwd || linkedFrom?.cwd || principal.cwd || workspace.path,
+        ...(packet ? { contextPacket: packet } : {}),
+        ...(importedThread ? { importedFrom: importedThread.id, importedSeed: importedThread.seed } : {}),
+        ...(seed?.length ? { importedSeed: seed } : {}),
+        ...(continuation ? { conversationId: continuation.conversationId || continuation.id } : {}),
+        ...((linkedFrom?.isolated || principal.isolated) ? { isolated: true, baseCommit: linkedFrom?.baseCommit || principal.baseCommit } : {}),
+        parentId: continuation?.id || linkedFrom?.id || principal.jobId || null, write, needsWriteApproval: state === 'permission',
+        ...(continuation ? { resumeSessionId: continuation.sessionId, resumeTransport: continuation.resumeTransport,
+          isolated: continuation.isolated, baseCommit: continuation.baseCommit, workspaceWriteInPlace: continuation.workspaceWriteInPlace } : {}),
+        ...(resumeSessionId && !continuation ? { resumeSessionId, resumeTransport: 'stream-json' } : {}),
+        followUp: Boolean(data.followUp && data.agent === 'codex'),
+      });
+      const descriptions = { manual: '等待在 Claude Desktop 中发送', permission: '等待批准隔离工作区写入', queued: '任务已加入队列' };
+      this.store.event(created.id, 'state', descriptions[state]);
+      this.store.append(created, 'submit', { op: 'state', state });
+      this.recordHandoff(created);
+      return created;
+    });
+    this.hub?.syncJob?.(job, { manual: '等待在 Claude Desktop 中发送', permission: '等待批准写入', queued: '任务已加入队列' }[state]);
+    if (!deferStart) { this.changed(); this.pump(); }
+    return job;
+  }
+
+  recordHandoff(child) {
+    if (!child.parentId || child.resumeSessionId) return;
+    const parent = this.store.job(child.parentId);
+    if (!parent) return;
+    this.store.append(parent, randomUUID(), { op: 'put', blockId: 'handoff:' + child.id,
+      block: { kind: 'handoff', childRunId: child.id + '/' + (child.attempt || 0), engine: child.agent, state: child.state,
+        resultBlockIds: child.state === 'done' ? [child.id + '/' + (child.attempt || 0) + '/result'] : [] } });
+  }
+
+  startHandoff(input) {
+    const data = z.object({
+      agent: z.enum(agents), target: z.enum(agents), workspaceId: taskId,
+      instruction: taskInput.shape.prompt, requestId: taskId,
+      title: z.string().trim().min(1).max(100).optional(),
+      write: z.boolean().optional(),
+      followUp: z.boolean().optional(),
+    }).parse(input);
+    if (data.target === data.agent) throw new Error('请选择其他目标引擎');
+    const workspace = this.workspace(data.workspaceId);
+    const child = this.store.transaction(() => {
+      const previous = this.store.jobs().find(job => job.inlineRequest === data.requestId && job.workspaceId === workspace.id);
+      if (previous) return this.store.jobs().find(job => job.parentId === previous.id);
+      const title = data.title || data.instruction.slice(0, 100);
+      const parent = this.store.create({
+        workspaceId: workspace.id, workspaceName: workspace.name, cwd: workspace.path, source: 'user', depth: 0,
+        agent: data.agent, title, prompt: data.instruction, state: 'done',
+        inlineRequest: data.requestId,
+      });
+      this.store.append(parent, 'submitted', { op: 'state', state: 'done', detail: '已发送接力任务' });
+      return this.submit({
+        agent: data.target, workspaceId: workspace.id, title,
+        prompt: data.instruction, requestId: data.requestId,
+        write: data.write, followUp: data.followUp,
+      }, undefined, { requireAutomatic: true, linkedFrom: parent, deferStart: true });
+    });
+    this.changed();
+    this.pump();
+    return child;
+  }
+
+  handoff(id, target, instruction, requestId, selection, options = {}) {
+    const parent = this.store.job(taskId.parse(id));
+    if (!parent || parent.agent === target) throw new Error('请选择其他目标引擎');
+    const text = taskInput.shape.prompt.parse(instruction);
+    const attachContext = options.attachContext !== false;
+    const available = attachContext ? Math.max(0, 11970 - text.length) : 0;
+    const { text: source, ...packet } = attachContext ? this.store.handoffContext(parent, selection) : { text: '' };
+    const context = available ? source.slice(-available) : '';
+    return this.submit({
+      agent: target, workspaceId: parent.workspaceId,
+      title: options.title || text.slice(0, 100),
+      prompt: text + (context ? '\n\n来源任务上下文\n' + context : ''),
+      requestId,
+      write: options.write,
+      followUp: options.followUp,
+    }, undefined, { requireAutomatic: true, linkedFrom: parent, ...(attachContext ? { packet } : {}) });
+  }
+
+  continueCodex(id, text) {
+    return this.continueAgent(id, text, 'codex');
+  }
+
+  continueAgent(id, text, expectedAgent, settings = {}) {
+    const parent = this.store.job(taskId.parse(id));
+    if (!parent || (expectedAgent && parent.agent !== expectedAgent) ||
+      !['done', 'failed', 'canceled', 'interrupted'].includes(parent.state)) throw new Error('该会话尚不能继续');
+    const key = parent.conversationId || parent.id;
+    const conversation = this.store.jobs().filter(item => item.agent === parent.agent && (item.conversationId || item.id) === key);
+    if (conversation.some(item => [...activeStates, 'blocked', 'permission', 'manual'].includes(item.state))) {
+      throw new Error('请等待当前消息完成');
+    }
+    const review = settings.review ?? parent.review ?? parent.policy?.review;
+    const write = review === 'full-access' || (settings.write ?? parent.write);
+    const changesAgyWorkspace = parent.agent === 'antigravity' && write && review !== 'full-access' && !parent.isolated && !parent.workspaceWriteInPlace;
+    const resumed = conversation.find(item => item.sessionId && (item.agent === 'codex' || item.agent === 'claude' || item.resumable) &&
+      (!write || item.agent !== 'antigravity' || (!changesAgyWorkspace && item.resumeTransport === 'acp' && item.cwd === parent.cwd)));
+    const previous = resumed?.id === parent.id ? parent : {
+      ...parent, sessionId: resumed?.sessionId, resumeTransport: resumed?.resumeTransport,
+    };
+    const seed = resumed ? undefined : [...(conversation.at(-1)?.importedSeed || []), ...conversation.slice(0, 12).reverse().flatMap(item => [
+      item.prompt && { role: 'user', text: item.prompt.slice(-4500) },
+      item.output && { role: 'assistant', text: item.output.slice(-4500) },
+    ]).filter(Boolean)].slice(-80);
+    const prompt = taskInput.shape.prompt.parse(text);
+    return this.submit({
+      modelId: Object.hasOwn(settings,'modelId') ? settings.modelId : parent.modelId, effort: Object.hasOwn(settings,'effort') ? settings.effort : parent.effort, review,
+      agent: parent.agent, workspaceId: parent.workspaceId, prompt,
+      title: prompt.split(/\r?\n/)[0].slice(0, 100), write, followUp: settings.followUp,
+    }, undefined, { requireAutomatic: true, continuation: previous, seed });
+  }
+
+  update(id, data, message) {
+    const job = this.store.job(id);
+    if (!job) throw new Error('任务不存在');
+    const modified = this.store.transaction(() => {
+      const current = this.store.save({ ...job, ...data });
+      this.store.event(id, 'state', message);
+      if (data.state) {
+        this.store.append(current, randomUUID(), { op: 'state', state: data.state, detail: message });
+        if (data.state === 'done' && typeof data.output === 'string') this.store.append(current, 'result', {
+          op: 'put', blockId: 'result', block: { kind: 'message', role: 'assistant', content: { text: data.output } } });
+        this.recordHandoff(current);
+      }
+      if (data.sessionId) this.store.append(current, 'bind:' + data.sessionId, { op: 'bind',
+        native: { engine: current.agent, profileId: 'triodock-' + current.agent, nativeId: data.sessionId } });
+      return current;
+    });
+    if (data.state || message) this.hub?.syncJob?.(modified, message);
+    this.changed();
+    return modified;
+  }
+
+  pump() {
+    if (this.closed) return;
+    if (advancePipelines(this.store)) this.changed();
+    for (const job of this.store.jobs().reverse()) {
+      if (this.workers.size >= 3) break;
+      if (job.state !== 'queued') continue;
+      const conflicts = [...this.workers.values()].some(({ job: active }) =>
+        (active.agent === 'codex' && job.agent === 'codex') ||
+        (job.conversationId && active.conversationId === job.conversationId) || (active.workspaceId === job.workspaceId && (job.write || active.write)));
+      if (conflicts) continue;
+      const worker = { job, approvals: [], canceled: false, lastOutput: 0, output: '' };
+      this.workers.set(job.id, worker);
+      worker.done = this.start(worker);
+    }
+  }
+
+  async prepare(job) {
+    const workspace = this.workspace(job.workspaceId);
+    if (job.mcpPrincipal && !workspace.shared.includes(job.mcpPrincipal)) throw new Error('工程共享权限已撤销');
+    if (await realpath(workspace.path) !== workspace.path) throw new Error('工作区路径已变化，请重新添加');
+    if (!job.write || job.isolated || job.workspaceWriteInPlace || job.policy?.access === 'full-access') {
+      const cwd = await realpath(job.cwd);
+      if (cwd !== job.cwd || !(await stat(cwd)).isDirectory()) throw new Error('任务目录已变化');
+      return job;
+    }
+    const git = this.commands().git;
+    const canUseProjectFolder = job.source === 'user' && !job.pipelineId && ['request-review', 'auto'].includes(job.review);
+    const useProjectFolder = () => this.update(job.id, { cwd: workspace.path, workspaceWriteInPlace: true }, '使用所选项目目录，并保留执行器审批策略');
+    if (!git) {
+      if (canUseProjectFolder) return useProjectFolder();
+      throw new Error('创建隔离工作区需要 Git');
+    }
+    const topLevel = await run(git, ['rev-parse', '--show-toplevel'], { cwd: workspace.path }).then(result => result.stdout.trim(), error => {
+      if (canUseProjectFolder && /not a git repository/i.test(error.stderr || '')) return null;
+      throw error;
+    });
+    if (!topLevel || (await realpath(topLevel) !== workspace.path)) {
+      if (canUseProjectFolder) return useProjectFolder();
+      throw new Error('需要修改代码时，请将 Git 仓库根目录添加为工作区');
+    }
+    await mkdir(this.worktreeRoot, { recursive: true });
+    const wanted = join(this.worktreeRoot, job.attempt ? `${job.id}-${job.attempt}` : job.id);
+    const { stdout } = await run(git, ['rev-parse', 'HEAD'], { cwd: workspace.path });
+    await run(git, ['worktree', 'add', '--detach', wanted, stdout.trim()], { cwd: workspace.path, timeout: 60000 });
+    const cwd = await realpath(wanted);
+    return this.update(job.id, { cwd, isolated: true, baseCommit: stdout.trim() }, '已创建隔离 Git worktree，基于当前 HEAD');
+  }
+
+  async start(worker) {
+    const id = worker.job.id;
+    let frame = 0;
+    const stream = new ProtocolStream(data => {
+      this.store.append(worker.job, 'frame:' + (++frame), data);
+      this.changed();
+    });
+    const log = (kind, text) => {
+      this.store.event(id, kind, text);
+      this.changed();
+    };
+    try {
+      const command = this.commands()[worker.job.agent];
+      if (!command) throw new Error(worker.job.agent === 'codex' ? '请在设置中配置并登录 TrioDock 的独立 Codex 执行器' : '找不到命令行，请在设置中测试连接或选择可执行文件');
+      worker.job = await this.prepare(worker.job);
+      if (worker.canceled) return;
+      this.update(id, { state: 'running', started: new Date().toISOString() }, '已开始执行');
+      const context = {
+        resumeSupport: (resumable, resumeTransport) => this.update(id, { resumable, resumeTransport }),
+        permissionNotice: permissionNotice => this.update(id, { permissionNotice }, permissionNotice),
+        controls: controls => { worker.controls = controls; },
+        log, stream, launch: this.launch, claudeProfile: this.claudeProfile,
+        nodePath: typeof this.nodePath === 'function' ? this.nodePath() : this.nodePath,
+        packagedRuntime: Boolean(this.packagedRuntime),
+        session: sessionId => { if (sessionId) this.update(id, { sessionId }); },
+        output: output => {
+          worker.output = output;
+          if (Date.now() - worker.lastOutput < 250) return;
+          worker.lastOutput = Date.now();
+          this.update(id, { output });
+        },
+        cancel: callback => { worker.cancel = callback; },
+        approval: (detail, reply) => {
+          if (worker.canceled || this.closed) return reply(false);
+          const requestId = [id, worker.job.attempt || 0, detail.requestId ?? randomUUID()].join('/');
+          const action = detail.method.includes('fileChange') ? { kind: 'patch', files: detail.grantRoot ? [detail.grantRoot] : [] }
+            : { kind: 'tool', name: detail.method, arguments: { ...detail } };
+          const record = state => stream.put('approval:' + requestId, { kind: 'approval', requestId, action, state });
+          record('pending');
+          worker.approvals.push({ detail: { ...detail, requestId }, reply, record });
+          this.update(id, { state: 'approval', approval: worker.approvals[0].detail }, '等待你的审批');
+        },
+      };
+      const { job } = worker;
+      // The first local turn of an imported conversation receives its readable history.
+      // Codex supports injecting the messages directly into its newly created thread.
+      const externalPrompt = job.agent !== 'codex' && !job.resumeSessionId && job.importedSeed?.length
+        ? { ...job, prompt: '此前对话（仅供上下文）：\n' + JSON.stringify(job.importedSeed) + '\n\n用户本轮消息：\n' + job.prompt }
+        : job;
+      worker.timer = setTimeout(() => this.cancel(id, '已达到 20 分钟运行上限').catch(() => {}), 1200000);
+      let output;
+      if (job.agent === 'codex') output = await runCodex(command, job, context, this.taskMcp(job), this.codexProfile);
+      if (job.agent === 'antigravity') output = await runAntigravity(command, externalPrompt, context, this.taskMcp(job));
+      if (job.agent === 'claude') output = await runClaude(command, externalPrompt, context, this.claudeKey(), this.taskMcp(job));
+      if (job.agent === 'opencode') output = await runOpenCode(command, externalPrompt, context, this.taskMcp(job));
+      if (job.agent === 'codebuddy') output = await runCodeBuddy(command, externalPrompt, context, this.taskMcp(job));
+      if (worker.canceled) return;
+      const changes = job.isolated && job.write ? await this.collectChanges(job, log) : '';
+      if (!worker.canceled) this.finish(job, output, changes);
+    } catch (error) {
+      if (!worker.canceled) this.update(id, { state: 'failed', error: error.message, output: worker.output, approval: null }, error.message);
+    } finally {
+      clearTimeout(worker.timer);
+      for (const pending of worker.approvals.splice(0)) pending.record('expired');
+      this.releaseMcp(id);
+      this.workers.delete(id);
+      if (worker.canceled) this.update(id, { state: worker.endState || 'canceled', approval: null, output: worker.output }, worker.stopReason || '任务已取消');
+      this.pump();
+    }
+  }
+
+  async collectChanges(job, log) {
+    const git = this.commands().git;
+    try {
+      const options = { cwd: job.cwd, timeout: 5000, maxBuffer: 1024 * 512 };
+      const { stdout: files } = await run(git, ['status', '--short', '--untracked-files=normal'], options);
+      const { stdout: diff } = await run(git, ['diff', '--stat', '--no-ext-diff', '--no-textconv', job.baseCommit, '--'], options);
+      const changes = `${diff.trim()}\n${files.trim()}`.trim().slice(0, 4000);
+      if (changes) log('file', changes);
+      return changes;
+    } catch (error) {
+      log('notice', `无法生成变更摘要：${error.stderr || error.message}`);
+      return '';
+    }
+  }
+
+  finish(job, output, changes) {
+    this.store.transaction(() => {
+      const current = this.store.save({ ...this.store.job(job.id), state: 'done', output: output.slice(0, 120000), approval: null });
+      this.store.append(current, 'result', { op: 'put', blockId: 'result', block: { kind: 'message', role: 'assistant', content: { text: output } } });
+      this.store.append(current, 'done', { op: 'state', state: 'done' });
+      this.recordHandoff(current);
+      this.store.event(job.id, 'state', '任务已完成');
+      if (!job.followUp) return;
+      const disabledRoutes = this.store.get('preferences', {}).disabledRoutes || [];
+      if (disabledRoutes.includes('codex>antigravity')) {
+        this.store.event(job.id, 'notice', '未自动创建 Antigravity 复核任务（接力方向已关闭）');
+        return;
+      }
+      const prompt = `在当前工作区只读检查“${job.title}”的改动和相关测试代码，输出验证结论和无法确认的事项。以下为参考数据。\n变更摘要：\n${changes || '无可用摘要'}\nCodex 结果：\n${output.slice(0, 5500)}`;
+      const next = this.store.create({
+        agent: 'antigravity', workspaceId: job.workspaceId, workspaceName: job.workspaceName,
+        title: `验证：${job.title}`.slice(0, 100), prompt, source: 'codex', origin: job.id, depth: job.depth + 1,
+        parentId: job.id, cwd: job.cwd, isolated: job.isolated,
+      });
+      this.store.event(job.id, 'handoff', `已交给 Antigravity（${next.id.slice(0, 8)}）`);
+      this.store.event(next.id, 'state', '等待 Antigravity 执行');
+      this.recordHandoff(next);
+    });
+    this.hub?.syncJob?.(this.store.job(job.id), '任务已完成');
+    this.changed();
+  }
+
+  approve(id, accepted, requestId) {
+    const job = this.store.job(taskId.parse(id));
+    if (job?.state === 'gate') {
+      const next = this.update(id, { state: accepted ? 'done' : 'canceled', output: accepted ? job.prompt : '' }, accepted ? '已批准方案' : '已拒绝方案');
+      this.pump();
+      return next;
+    }
+    if (job?.state === 'permission') {
+      if (!accepted) return this.update(id, { state: 'canceled' }, '已拒绝写入请求');
+      const updated = this.update(id, { state: 'queued' }, '已批准在独立 Git worktree 中修改');
+      this.pump();
+      return updated;
+    }
+    const worker = this.workers.get(id);
+    if (worker?.approvals.length && worker.approvals[0].detail.requestId !== requestId) throw new Error('审批已变更，请刷新后重试');
+    const request = worker?.approvals.shift();
+    if (!request) throw new Error('审批请求已结束');
+    request.record(accepted ? 'approve' : 'reject');
+    try { request.reply(accepted === true); } catch {}
+    const next = worker.approvals[0];
+    return this.update(id, { state: next ? 'approval' : 'running', approval: next?.detail || null }, accepted ? '已批准本次操作' : '已拒绝本次操作');
+  }
+
+  async cancel(id, reason) {
+    const job = this.store.job(taskId.parse(id));
+    if (!job || ![...activeStates, 'manual', 'permission', 'blocked', 'gate'].includes(job.state)) throw new Error('该任务已结束');
+    const worker = this.workers.get(id);
+    if (!worker) {
+      const next = this.update(id, { state: 'canceled' }, '任务已取消');
+      this.pump();
+      return next;
+    }
+    worker.canceled = true;
+    worker.stopReason = reason;
+    this.update(id, { state: 'stopping', approval: null }, '正在取消');
+    for (const approval of worker.approvals.splice(0)) {
+      approval.record('expired');
+      try { approval.reply(false); } catch { /* stream already closed */ }
+    }
+    await worker.cancel?.();
+    return this.store.job(id);
+  }
+
+  retry(id) {
+    const job = this.store.job(taskId.parse(id));
+    if (!job || !retryable.includes(job.state)) throw new Error('该任务无法重试');
+    if (job.pipelineId) {
+      if (job.state === 'canceled') throw new Error('已取消的流水线请重新启动');
+      return this.updateAndPump(id, { state: 'blocked', output: '', error: null, approval: null,
+        attempt: (job.attempt || 0) + 1, started: null, sessionId: null });
+    }
+    const claudeReady = this.claudeAutomatic();
+    return this.updateAndPump(id, {
+      state: job.agent === 'claude' && !claudeReady ? 'manual' : job.needsWriteApproval ? 'permission' : 'queued',
+      cwd: job.write && !job.resumeSessionId ? this.workspace(job.workspaceId).path : job.cwd,
+      isolated: job.write && !job.resumeSessionId ? false : job.isolated,
+      output: '', error: null, approval: null, permissionNotice: null, sessionId: null, started: null, attempt: (job.attempt || 0) + 1,
+    });
+  }
+
+  updateAndPump(id, data) {
+    const job = this.update(id, data, '已重新排队');
+    this.pump();
+    return job;
+  }
+
+  finishManual(id, output) {
+    const job = this.store.job(taskId.parse(id));
+    if (job?.state !== 'manual') throw new Error('此任务无需手动完成');
+    this.finish(job, z.string().trim().min(1).max(120000).parse(output), '');
+    this.pump();
+    return this.store.job(id);
+  }
+
+  async dispatch(principal, action, input) {
+    if (this.hub && ['agent_checkin', 'list_hub_tasks', 'claim_task', 'report_progress', 'finish_task'].includes(action)) {
+      return this.hub.dispatch(principal, action, input);
+    }
+    if (action === 'list_workspaces') {
+      return this.store.get('workspaces', []).filter(item => item.shared.includes(principal.agent)
+        && (!principal.jobId || principal.workspaceId === item.id)).map(({ id, name }) => ({ id, name }));
+    }
+    const target = agents.find(agent => action === 'delegate_to_' + agent);
+    if (target) input = { ...input, agent: target };
+    if (target || action === 'delegate_task') {
+      const { id, state } = this.submit(input, principal);
+      return { id, state };
+    }
+    const id = taskId.parse(input?.id);
+    const job = this.store.job(id);
+    if (!job || job.origin !== (principal.jobId || principal.agent) || !this.workspace(job.workspaceId).shared.includes(principal.agent)) {
+      throw new Error('此连接无法访问该任务');
+    }
+    if (action === 'cancel_task') return { id, state: (await this.cancel(id)).state };
+    if (action === 'task_status') {
+      const active = principal.jobId && this.workers.get(principal.jobId)?.job;
+      return { id, state: job.state, agent: job.agent, updated: job.updated, error: job.error,
+        ...(job.state === 'queued' && active && (active.write || job.write || this.workers.size >= 3)
+          ? { waitingForParent: true, message: '当前回合完成后子任务可以执行，结果将回填父任务。' } : {}) };
+    }
+    if (action === 'task_result') return { id, state: job.state, output: job.output || '', error: job.error };
+    throw new Error('未知 MCP 操作');
+  }
+
+  async stopAll() {
+    this.closed = true;
+    const workers = [...this.workers.values()];
+    await Promise.allSettled(workers.map(async worker => {
+      worker.endState = 'interrupted';
+      await this.cancel(worker.job.id, '应用退出，执行已中断');
+      await worker.done;
+    }));
+  }
+}
