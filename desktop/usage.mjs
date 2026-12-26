@@ -337,7 +337,7 @@ export async function fetchCodeBuddyBalance(options = {}) {
     return {
       agent: 'codebuddy', ok: true, kind: 'credits', source: 'codebuddy-billing', isOfficial: true,
       badge: `${formatCompact(remain)} 积分`,
-      status: statusFromRemainPct(remainPct),
+      status: size > 0 ? statusFromRemainPct(remainPct) : 'muted',
       plan,
       summary: `剩余 ${remain} / ${size} credits`,
       bars: [{
@@ -560,7 +560,7 @@ function summarizeClaudeLocalJsonl(home) {
       let j;
       try { j = JSON.parse(line); } catch { continue; }
       const ts = j.timestamp ? Date.parse(j.timestamp) : NaN;
-      if (Number.isFinite(ts) && ts < startMs) continue;
+      if (!Number.isFinite(ts) || ts < startMs) continue;
       const model = j.message?.model;
       if (!model || model === '<synthetic>') continue;
       const usage = j.message?.usage;
@@ -635,9 +635,10 @@ export async function fetchClaudeBalance(options = {}) {
             const num = Number(item?.number) || (unit === 3 ? 5 : 1);
             const label = unit === 3 ? `${num}小时额度` : unit === 6 ? '每周额度' : unit === 5 ? '月度/附加额度' : '套餐额度';
             const short = unit === 3 ? `${num}h` : unit === 6 ? '周' : unit === 5 ? '月' : '限';
-            const total = Number.isFinite(Number(item?.usage)) ? Number(item.usage) : 100;
-            const used = Number.isFinite(Number(item?.currentValue)) ? Number(item.currentValue) : 0;
-            const remain = Number.isFinite(Number(item?.remaining)) ? Math.max(0, Number(item.remaining)) : Math.max(0, total - used);
+            const numOr = (v, fallback) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fallback);
+            const total = numOr(item?.usage, 100);
+            const used = numOr(item?.currentValue, 0);
+            const remain = numOr(item?.remaining, Math.max(0, total - used));
             const usedPct = clampPct(item?.percentage ?? (total > 0 ? (used / total) * 100 : 0));
             const remainPct = Math.max(0, 100 - usedPct);
             const bar = {
@@ -725,7 +726,7 @@ function summarizeAgyLocalTranscripts(home) {
       try { j = JSON.parse(line); } catch { continue; }
       const at = j.timestamp || j.created_at || j.at;
       const ms = at ? Date.parse(at) : NaN;
-      if (Number.isFinite(ms) && ms < startMs) continue;
+      if (!Number.isFinite(ms) || ms < startMs) continue;
       if (j.input_tokens == null && j.output_tokens == null) continue;
       const inT = Number(j.input_tokens) || 0;
       const cacheT = Number(j.cache_read_tokens) || 0;
@@ -994,8 +995,8 @@ export function createBalanceService(deps = {}) {
     const env = deps.env || process.env;
     const fetchImpl = deps.fetchImpl || fetch;
     if (agent === 'codebuddy') return fetchCodeBuddyBalance({ home, env, fetchImpl });
-    if (agent === 'opencode') return fetchOpenCodeBalance({ home });
-    if (agent === 'codex') return fetchCodexBalance({ home });
+    if (agent === 'opencode') return fetchOpenCodeBalance({ home, ...(env.XDG_DATA_HOME ? { dbPath: path.join(env.XDG_DATA_HOME, 'opencode', 'opencode.db') } : {}) });
+    if (agent === 'codex') return fetchCodexBalance({ home, ...(env.CODEX_HOME ? { sessionsDir: path.join(env.CODEX_HOME, 'sessions') } : {}) });
     if (agent === 'claude') return fetchClaudeBalance({ home, env, fetchImpl });
     if (agent === 'antigravity') return fetchAntigravityBalance({ home, env, fetchImpl, command: commands.antigravity, skipCli: deps.skipCli });
     throw new Error(`未知引擎: ${agent}`);
@@ -1004,7 +1005,8 @@ export function createBalanceService(deps = {}) {
   async function getOne(agent, { force = false } = {}) {
     if (!AGENTS.includes(agent)) throw new Error(`未知引擎: ${agent}`);
     const hit = cache.get(agent);
-    if (!force && hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
+    const ttl = hit?.value?.ok ? CACHE_TTL_MS : 5_000;
+    if (!force && hit && Date.now() - hit.at < ttl) return hit.value;
     if (!force && inFlight.has(agent)) return inFlight.get(agent);
     const seq = (seqMap.get(agent) || 0) + 1;
     seqMap.set(agent, seq);

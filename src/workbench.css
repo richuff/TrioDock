@@ -55,105 +55,9 @@
 .knowledge-file span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .knowledge-file button, .panel-heading button { background: none; border: 0; color: var(--muted); }
 
-/* ── Distinct Engine Palettes (Light & Dark) ────────────────────────── */
-.app-shell[data-engine=claude] {
-  --agent-tint: light-dark(#c15f3c, #d97757);
-  --accent: light-dark(#c15f3c, #d97757);
-  --accent-ink: light-dark(#fffbf8, #21130c);
-  --canvas: light-dark(#faf9f5, #1c1b18);
-  --side: light-dark(#f4f1ea, #22201c);
-  --surface: light-dark(#fffefc, #272520);
-  --rail: light-dark(#ece8df, #171613);
-  --line: light-dark(#e5ded2, #3a362f);
-  --hover: light-dark(#ede8dd, #302c26);
-  --selection: light-dark(#e7e0d2, #3a342c);
-  --ink: light-dark(#24211d, #f1ece3);
-  --muted: light-dark(#6c665c, #b5ada0);
-  --subtle: light-dark(#827b70, #91887b);
-  --feature: light-dark(#f6ede4, #2f251e);
-  --feature-border: light-dark(#e7d4c4, #4c392c);
-}
-.app-shell[data-engine=claude][data-theme=light] {
-  --canvas: #faf9f5; --side: #f4f1ea; --surface: #fffefc; --rail: #ece8df;
-  --line: #e5ded2; --accent: #c15f3c; --ink: #24211d;
-}
-@media (prefers-color-scheme: light) {
-  .app-shell[data-engine=claude][data-theme=system] {
-    --canvas: #faf9f5; --side: #f4f1ea; --surface: #fffefc; --rail: #ece8df;
-    --line: #e5ded2; --accent: #c15f3c; --ink: #24211d;
-  }
-}
-
-.app-shell[data-engine=antigravity] {
-  --agent-tint: light-dark(#2f74c0, #79b8ff);
-  --accent: light-dark(#2f74c0, #79b8ff);
-  --accent-ink: light-dark(#ffffff, #0c1b2c);
-  --canvas: light-dark(#f6f9fc, #0f1722);
-  --side: light-dark(#ecf2f8, #131d2a);
-  --surface: light-dark(#ffffff, #172331);
-  --rail: light-dark(#e4edf6, #0b1119);
-  --line: light-dark(#d5e1ed, #27394d);
-  --hover: light-dark(#e7eff8, #1e2e40);
-  --selection: light-dark(#dce9f6, #23384f);
-  --ink: light-dark(#172330, #e6eff8);
-  --muted: light-dark(#54687c, #99b1c8);
-  --subtle: light-dark(#6c8094, #7a93ac);
-  --feature: light-dark(#eaf2fb, #162538);
-  --feature-border: light-dark(#c6daf0, #2b4563);
-}
-
-.app-shell[data-engine=codex] {
-  --agent-tint: light-dark(#4f56a6, #a5b4fc);
-  --accent: light-dark(#4f56a6, #a5b4fc);
-  --accent-ink: light-dark(#ffffff, #14172e);
-  --canvas: light-dark(#f7f7fa, #13141a);
-  --side: light-dark(#efeff4, #171820);
-  --surface: light-dark(#ffffff, #1c1e27);
-  --rail: light-dark(#e8e8f0, #0f1015);
-  --line: light-dark(#d9dbe6, #2d3040);
-  --hover: light-dark(#e9eaf2, #252836);
-  --selection: light-dark(#e1e3f0, #2b2f44);
-  --ink: light-dark(#181924, #eceef5);
-  --muted: light-dark(#575a6f, #9da2b8);
-  --subtle: light-dark(#72758b, #7a8099);
-  --feature: light-dark(#eceef8, #1e2133);
-  --feature-border: light-dark(#cfd3eb, #363b5c);
-}
-
-.app-shell[data-engine=opencode] {
-  --agent-tint: light-dark(#4a704a, #9dc29b);
-  --accent: light-dark(#4a704a, #9dc29b);
-  --accent-ink: light-dark(#ffffff, #151c16);
-  --canvas: light-dark(#f7f8f6, #141715);
-  --side: light-dark(#eef1ed, #101311);
-  --surface: light-dark(#ffffff, #1c211d);
-  --rail: light-dark(#e5e9e4, #0d0f0d);
-  --line: light-dark(#dce2da, #283029);
-  --hover: light-dark(#e4e9e3, #232a24);
-  --selection: light-dark(#d8e1d6, #2b352c);
-  --ink: light-dark(#1b1f1c, #e6ebe6);
-  --muted: light-dark(#556057, #97a399);
-  --subtle: light-dark(#738075, #6e7b70);
-  --feature: light-dark(#edf2ec, #1d261e);
-  --feature-border: light-dark(#cdd8cb, #334234);
-}
-
-.app-shell[data-engine=codebuddy] {
-  --agent-tint: light-dark(#0f9d7a, #34d399);
-  --accent: light-dark(#0f9d7a, #34d399);
-  --accent-ink: light-dark(#ffffff, #06251d);
-  --canvas: light-dark(#f6fbf9, #0e1715);
-  --side: light-dark(#ecf5f2, #0b1311);
-  --surface: light-dark(#ffffff, #152320);
-  --rail: light-dark(#e2efea, #080f0d);
-  --line: light-dark(#d6e7e1, #223832);
-  --hover: light-dark(#e1efe9, #1c2e29);
-  --selection: light-dark(#d2e8df, #233a34);
-  --ink: light-dark(#0f231e, #e8f5f1);
-  --muted: light-dark(#49665e, #8eb0a6);
-  --subtle: light-dark(#6c8a81, #67877d);
-  --feature: light-dark(#e4f5ef, #132c26);
-  --feature-border: light-dark(#bfe2d5, #255046);
+/* Engine palettes live in native-shells.css (single source of truth). */
+.app-shell[data-engine] {
+  --agent-tint: var(--accent);
 }
 
 /* ── Workspace Shell & Distinct Headers ─────────────────────────────── */
@@ -713,6 +617,13 @@ body.resizing .claude-artifact-resizer::before {
   border-color: var(--line);
   border-left: 3px solid var(--gold);
   border-radius: 8px;
+}
+.inline-approval.approval-claude,
+.inline-approval.approval-opencode,
+.inline-approval.approval-codebuddy {
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  border-left: 3px solid var(--accent);
 }
 .approval-header { display: flex; align-items: center; gap: 10px; }
 .approval-icon {

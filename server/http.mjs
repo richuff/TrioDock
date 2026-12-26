@@ -97,25 +97,33 @@ function sendJson(res, status, payload, extraHeaders = {}) {
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let failed = false;
     const chunks = [];
     req.on('data', chunk => {
+      if (failed) return;
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        req.destroy();
-        reject(new Error('请求体过大'));
+        failed = true;
+        const err = new Error('请求体过大');
+        err.status = 413;
+        reject(err);
+        req.resume();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (failed) return;
       try {
         const text = Buffer.concat(chunks).toString('utf8');
         resolve(text ? JSON.parse(text) : {});
       } catch {
-        reject(new Error('JSON 格式无效'));
+        const err = new Error('JSON 格式无效');
+        err.status = 400;
+        reject(err);
       }
     });
-    req.on('error', reject);
+    req.on('error', err => { if (!failed) reject(err); });
   });
 }
 
@@ -153,19 +161,21 @@ export async function startHttpServer({
   const keepalive = setInterval(() => safeBroadcast(': ping\n\n'), 20_000);
   keepalive.unref?.();
 
-  function extractToken(req, url) {
+  function extractToken(req, url, allowQuery = false) {
     const auth = req.headers.authorization;
     if (auth?.startsWith('Bearer ')) return auth.slice(7).trim();
     if (typeof req.headers['x-triodock-token'] === 'string') return req.headers['x-triodock-token'].trim();
     const cookies = parseCookies(req.headers.cookie);
     if (cookies[COOKIE_NAME]) return cookies[COOKIE_NAME];
-    const queryToken = url.searchParams.get('token');
-    if (queryToken) return queryToken;
+    if (allowQuery) {
+      const queryToken = url.searchParams.get('token');
+      if (queryToken) return queryToken;
+    }
     return '';
   }
 
-  function isAuthorized(req, url) {
-    return safeEqualHex(authToken, extractToken(req, url));
+  function isAuthorized(req, url, allowQuery = false) {
+    return safeEqualHex(authToken, extractToken(req, url, allowQuery));
   }
 
   function setAuthCookie(res) {
@@ -238,7 +248,7 @@ export async function startHttpServer({
 
       // Protected API routes
       if (pathname.startsWith('/api/')) {
-        if (!isAuthorized(req, url)) {
+        if (!isAuthorized(req, url, pathname === '/api/events')) {
           sendJson(res, 401, { error: '未授权：请提供有效的 TrioDock 访问令牌' });
           return;
         }
@@ -289,6 +299,28 @@ export async function startHttpServer({
             return;
           }
           let value;
+          if (action === 'readFile') {
+            const targetArg = String(args[0] || '');
+            const cleanTarget = targetArg.replace(/^file:\/\//i, '').replace(/^\/([A-Za-z]:)/, '$1');
+            const normTarget = normalize(cleanTarget).toLowerCase();
+            const roots = (service.snapshot?.()?.workspaces || [])
+              .map(ws => ws?.path ? normalize(ws.path).replace(/[\\/]+$/, '').toLowerCase() : '')
+              .filter(Boolean);
+            const inWorkspace = roots.some(root => normTarget === root || normTarget.startsWith(root + sep.toLowerCase()));
+            if (!inWorkspace && !args[1]) {
+              sendJson(res, 403, { error: '网页端仅允许预览已添加工作区内的文件' });
+              return;
+            }
+            if (!inWorkspace && args[1]) {
+              const ws = (service.snapshot?.()?.workspaces || []).find(w => w.id === args[1]);
+              const wsRoot = ws?.path ? normalize(ws.path).replace(/[\\/]+$/, '').toLowerCase() : '';
+              const relNorm = wsRoot && !/^[A-Za-z]:|^\//.test(cleanTarget) ? normalize(join(ws.path, cleanTarget)).toLowerCase() : normTarget;
+              if (!wsRoot || !(relNorm === wsRoot || relNorm.startsWith(wsRoot + sep.toLowerCase()))) {
+                sendJson(res, 403, { error: '网页端仅允许预览已添加工作区内的文件' });
+                return;
+              }
+            }
+          }
           if (action === 'preview' && preview) value = await preview.build(...args);
           else if (action === 'releasePreview' && preview) value = preview.release(...args);
           else value = await service.invoke(action, ...args);
@@ -306,9 +338,10 @@ export async function startHttpServer({
         return;
       }
 
+      const rootDir = normalize(distDir).replace(/[\\/]+$/, '');
       const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
-      const normalized = normalize(join(distDir, rel));
-      if (!normalized.startsWith(normalize(distDir) + sep) && normalized !== normalize(distDir)) {
+      const normalized = normalize(join(rootDir, rel));
+      if (!normalized.startsWith(rootDir + sep) && normalized !== rootDir) {
         sendJson(res, 403, { error: 'Forbidden' });
         return;
       }
@@ -320,14 +353,18 @@ export async function startHttpServer({
           res.end('Not found');
           return;
         }
-        target = join(distDir, 'index.html');
+        target = join(rootDir, 'index.html');
       }
       const content = await readFile(target);
       const mime = MIME_TYPES[extname(target).toLowerCase()] || 'application/octet-stream';
       res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': target.endsWith('index.html') ? 'no-store' : 'public, max-age=3600' });
       res.end(content);
     } catch (error) {
-      sendJson(res, 400, { error: error?.message || String(error) });
+      if (res.headersSent || res.writableEnded || res.destroyed) {
+        try { res.end(); } catch {}
+        return;
+      }
+      sendJson(res, error?.status || 400, { error: error?.message || String(error) });
     }
   });
 

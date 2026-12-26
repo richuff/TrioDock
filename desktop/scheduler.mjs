@@ -55,7 +55,7 @@ export class Scheduler {
     return this.claudeReady ? this.claudeReady() : Boolean(this.claudeKey());
   }
 
-  submit(input, principal = { agent: 'user' }, { requireAutomatic = false, continuation, linkedFrom, packet, deferStart = false, importedThread, seed, resumeSessionId } = {}) {
+  submit(input, principal = { agent: 'user' }, { requireAutomatic = false, continuation, linkedFrom, packet, deferStart = false, importedThread, seed, resumeSessionId, resumeTransport, permissionUpgraded = false } = {}) {
     if (this.closed) throw new Error('应用正在退出');
     const data = taskInput.parse(input);
     const claudeReady = this.claudeAutomatic();
@@ -101,12 +101,13 @@ export class Scheduler {
         ...(packet ? { contextPacket: packet } : {}),
         ...(importedThread ? { importedFrom: importedThread.id, importedSeed: importedThread.seed } : {}),
         ...(seed?.length ? { importedSeed: seed } : {}),
+        ...(permissionUpgraded ? { permissionUpgraded: true } : {}),
         ...(continuation ? { conversationId: continuation.conversationId || continuation.id } : {}),
         ...((linkedFrom?.isolated || principal.isolated) ? { isolated: true, baseCommit: linkedFrom?.baseCommit || principal.baseCommit } : {}),
         parentId: continuation?.id || linkedFrom?.id || principal.jobId || null, write, needsWriteApproval: state === 'permission',
         ...(continuation ? { resumeSessionId: continuation.sessionId, resumeTransport: continuation.resumeTransport,
           isolated: continuation.isolated, baseCommit: continuation.baseCommit, workspaceWriteInPlace: continuation.workspaceWriteInPlace } : {}),
-        ...(resumeSessionId && !continuation ? { resumeSessionId, resumeTransport: 'stream-json' } : {}),
+        ...(resumeSessionId && !continuation ? { resumeSessionId, resumeTransport: resumeTransport || 'stream-json' } : {}),
         followUp: Boolean(data.followUp && data.agent === 'codex'),
       });
       const descriptions = { manual: '等待在 Claude Desktop 中发送', permission: '等待批准隔离工作区写入', queued: '任务已加入队列' };
@@ -124,6 +125,7 @@ export class Scheduler {
     if (!child.parentId || child.resumeSessionId) return;
     const parent = this.store.job(child.parentId);
     if (!parent) return;
+    if (child.conversationId && child.conversationId === (parent.conversationId || parent.id)) return;
     this.store.append(parent, randomUUID(), { op: 'put', blockId: 'handoff:' + child.id,
       block: { kind: 'handoff', childRunId: child.id + '/' + (child.attempt || 0), engine: child.agent, state: child.state,
         resultBlockIds: child.state === 'done' ? [child.id + '/' + (child.attempt || 0) + '/result'] : [] } });
@@ -191,24 +193,54 @@ export class Scheduler {
     if (conversation.some(item => [...activeStates, 'blocked', 'permission', 'manual'].includes(item.state))) {
       throw new Error('请等待当前消息完成');
     }
-    const review = settings.review ?? parent.review ?? parent.policy?.review;
+    const review = settings.write === false && settings.review === undefined
+      ? 'request-review'
+      : (settings.review ?? parent.review ?? parent.policy?.review);
     const write = review === 'full-access' || (settings.write ?? parent.write);
     const changesAgyWorkspace = parent.agent === 'antigravity' && write && review !== 'full-access' && !parent.isolated && !parent.workspaceWriteInPlace;
+    // CodeBuddy CLI permanently binds `--tools Read,Glob,Grep` to the session ID (even --tools default / --fork-session cannot restore Write on --resume).
+    const poisonedCodeBuddySessions = new Set(
+      parent.agent === 'codebuddy' && write
+        ? conversation.filter(item => !item.write).flatMap(item => [item.sessionId, item.resumeSessionId]).filter(Boolean)
+        : [],
+    );
     const resumed = conversation.find(item => item.sessionId && (item.agent === 'codex' || item.agent === 'claude' || item.resumable) &&
+      !poisonedCodeBuddySessions.has(item.sessionId) &&
       (!write || item.agent !== 'antigravity' || (!changesAgyWorkspace && item.resumeTransport === 'acp' && item.cwd === parent.cwd)));
-    const previous = resumed?.id === parent.id ? parent : {
-      ...parent, sessionId: resumed?.sessionId, resumeTransport: resumed?.resumeTransport,
+    const permissionUpgraded = Boolean(parent.agent === 'codebuddy' && write && !resumed && poisonedCodeBuddySessions.size > 0);
+    const previous = !resumed ? {
+      ...parent, sessionId: undefined, resumeTransport: undefined,
+    } : resumed.id === parent.id ? parent : {
+      ...parent,
+      sessionId: resumed.sessionId,
+      resumeTransport: resumed.resumeTransport,
+      cwd: resumed.cwd ?? parent.cwd,
+      isolated: resumed.isolated ?? parent.isolated,
+      baseCommit: resumed.baseCommit ?? parent.baseCommit,
+      workspaceWriteInPlace: resumed.workspaceWriteInPlace ?? parent.workspaceWriteInPlace,
     };
-    const seed = resumed ? undefined : [...(conversation.at(-1)?.importedSeed || []), ...conversation.slice(0, 12).reverse().flatMap(item => [
+    const priorSeed = conversation.find(item => item.importedSeed?.length)?.importedSeed || [];
+    const rawSeed = resumed ? undefined : [...priorSeed, ...conversation.slice(0, 12).reverse().flatMap(item => [
       item.prompt && { role: 'user', text: item.prompt.slice(-4500) },
       item.output && { role: 'assistant', text: item.output.slice(-4500) },
     ]).filter(Boolean)].slice(-80);
+    let seed;
+    if (rawSeed?.length) {
+      seed = [];
+      let totalChars = 0;
+      for (let i = rawSeed.length - 1; i >= 0; i--) {
+        const len = String(rawSeed[i].text || '').length;
+        if (seed.length > 0 && totalChars + len > 60000) break;
+        seed.unshift(rawSeed[i]);
+        totalChars += len;
+      }
+    }
     const prompt = taskInput.shape.prompt.parse(text);
     return this.submit({
       modelId: Object.hasOwn(settings,'modelId') ? settings.modelId : parent.modelId, effort: Object.hasOwn(settings,'effort') ? settings.effort : parent.effort, review,
       agent: parent.agent, workspaceId: parent.workspaceId, prompt,
       title: prompt.split(/\r?\n/)[0].slice(0, 100), write, followUp: settings.followUp,
-    }, undefined, { requireAutomatic: true, continuation: previous, seed });
+    }, undefined, { requireAutomatic: true, continuation: previous, seed, permissionUpgraded });
   }
 
   update(id, data, message) {
@@ -300,6 +332,7 @@ export class Scheduler {
       const context = {
         resumeSupport: (resumable, resumeTransport) => this.update(id, { resumable, resumeTransport }),
         permissionNotice: permissionNotice => this.update(id, { permissionNotice }, permissionNotice),
+        cost: cost => { if (cost && typeof cost === 'object') this.update(id, { cost }); },
         controls: controls => { worker.controls = controls; },
         log, stream, launch: this.launch, claudeProfile: this.claudeProfile,
         nodePath: typeof this.nodePath === 'function' ? this.nodePath() : this.nodePath,
@@ -323,12 +356,18 @@ export class Scheduler {
           this.update(id, { state: 'approval', approval: worker.approvals[0].detail }, '等待你的审批');
         },
       };
+      if (worker.job.permissionUpgraded) {
+        this.store.event(id, 'state', '已自动切换至可写会话（保留历史上下文）');
+      }
       const { job } = worker;
       // The first local turn of an imported conversation receives its readable history.
       // Codex supports injecting the messages directly into its newly created thread.
+      const upgradeNote = job.agent === 'codebuddy' && job.write && !job.resumeSessionId && job.permissionUpgraded
+        ? '系统说明：本轮已切换为可写权限并开启了新的 CodeBuddy 会话，Write / Edit / Bash / PowerShell 等工具现已可用，请直接执行，不要沿用此前只读轮次的权限限制判断。\n\n'
+        : '';
       const externalPrompt = job.agent !== 'codex' && !job.resumeSessionId && job.importedSeed?.length
-        ? { ...job, prompt: '此前对话（仅供上下文）：\n' + JSON.stringify(job.importedSeed) + '\n\n用户本轮消息：\n' + job.prompt }
-        : job;
+        ? { ...job, prompt: upgradeNote + '此前对话（仅供上下文）：\n' + JSON.stringify(job.importedSeed) + '\n\n用户本轮消息：\n' + job.prompt }
+        : (upgradeNote ? { ...job, prompt: upgradeNote + job.prompt } : job);
       worker.timer = setTimeout(() => this.cancel(id, '已达到 20 分钟运行上限').catch(() => {}), 1200000);
       let output;
       if (job.agent === 'codex') output = await runCodex(command, job, context, this.taskMcp(job), this.codexProfile);
@@ -343,7 +382,10 @@ export class Scheduler {
       if (!worker.canceled) this.update(id, { state: 'failed', error: error.message, output: worker.output, approval: null }, error.message);
     } finally {
       clearTimeout(worker.timer);
-      for (const pending of worker.approvals.splice(0)) pending.record('expired');
+      for (const pending of worker.approvals.splice(0)) {
+        pending.record('expired');
+        try { pending.reply(false); } catch {}
+      }
       this.releaseMcp(id);
       this.workers.delete(id);
       if (worker.canceled) this.update(id, { state: worker.endState || 'canceled', approval: null, output: worker.output }, worker.stopReason || '任务已取消');
@@ -383,11 +425,13 @@ export class Scheduler {
       const next = this.store.create({
         agent: 'antigravity', workspaceId: job.workspaceId, workspaceName: job.workspaceName,
         title: `验证：${job.title}`.slice(0, 100), prompt, source: 'codex', origin: job.id, depth: job.depth + 1,
-        parentId: job.id, cwd: job.cwd, isolated: job.isolated,
+        parentId: job.id, cwd: job.cwd, isolated: job.isolated, write: false,
+        policy: { access: 'read-only', review: 'request-review', commands: 'deny', network: 'deny' },
       });
       this.store.event(job.id, 'handoff', `已交给 Antigravity（${next.id.slice(0, 8)}）`);
       this.store.event(next.id, 'state', '等待 Antigravity 执行');
       this.recordHandoff(next);
+      this.hub?.syncJob?.(next, '等待 Antigravity 复核');
     });
     this.hub?.syncJob?.(this.store.job(job.id), '任务已完成');
     this.changed();
@@ -421,7 +465,7 @@ export class Scheduler {
     if (!job || ![...activeStates, 'manual', 'permission', 'blocked', 'gate'].includes(job.state)) throw new Error('该任务已结束');
     const worker = this.workers.get(id);
     if (!worker) {
-      const next = this.update(id, { state: 'canceled' }, '任务已取消');
+      const next = this.update(id, { state: 'canceled', approval: null }, '任务已取消');
       this.pump();
       return next;
     }
@@ -445,16 +489,21 @@ export class Scheduler {
         attempt: (job.attempt || 0) + 1, started: null, sessionId: null });
     }
     const claudeReady = this.claudeAutomatic();
+    const nextState = job.agent === 'claude' && !claudeReady ? 'manual' : job.needsWriteApproval ? 'permission' : 'queued';
+    const resetIsolation = Boolean(job.write && !job.resumeSessionId);
+    const label = { manual: '等待在 Claude Desktop 中发送', permission: '等待批准隔离工作区写入', queued: '已重新排队' }[nextState];
     return this.updateAndPump(id, {
-      state: job.agent === 'claude' && !claudeReady ? 'manual' : job.needsWriteApproval ? 'permission' : 'queued',
-      cwd: job.write && !job.resumeSessionId ? this.workspace(job.workspaceId).path : job.cwd,
-      isolated: job.write && !job.resumeSessionId ? false : job.isolated,
-      output: '', error: null, approval: null, permissionNotice: null, sessionId: null, started: null, attempt: (job.attempt || 0) + 1,
-    });
+      state: nextState,
+      cwd: resetIsolation ? this.workspace(job.workspaceId).path : job.cwd,
+      isolated: resetIsolation ? false : job.isolated,
+      ...(resetIsolation ? { baseCommit: null, workspaceWriteInPlace: false } : {}),
+      output: '', error: null, approval: null, permissionNotice: null, cost: null,
+      sessionId: null, resumable: false, started: null, attempt: (job.attempt || 0) + 1,
+    }, label);
   }
 
-  updateAndPump(id, data) {
-    const job = this.update(id, data, '已重新排队');
+  updateAndPump(id, data, label = '已重新排队') {
+    const job = this.update(id, data, label);
     this.pump();
     return job;
   }

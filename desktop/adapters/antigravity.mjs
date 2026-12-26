@@ -26,9 +26,13 @@ export async function runAntigravity(file, job, context, mcp) {
     cwd: job.cwd,
     onMessage(message) {
       context.stream.antigravity(message);
-      if (message.event === 'init') context.session(message.init?.conversation_id || message.conversation_id);
+      if (message.event === 'init') {
+        context.session(message.init?.conversation_id || message.conversation_id);
+        context.resumeSupport?.(true, 'stream-json');
+      }
       if (message.event === 'step_update') {
         const step = message.step_update;
+        if (!step || typeof step !== 'object') return;
         if (step.step_type === 'agent_response' && step.text_delta) {
           output = (output + step.text_delta).slice(-maxResult);
           context.output(output);
@@ -50,12 +54,17 @@ export async function runAntigravity(file, job, context, mcp) {
     },
   });
   context.cancel(() => process.stop());
-  process.send({ event: 'user', message: { content: `TrioDock 只读任务\n\n${job.prompt}` } });
-  const info = await process.done;
-  if (info.code !== 0 || result?.status !== 'SUCCESS' || blocked) {
-    throw new Error(result?.error || info.diagnostic || `Antigravity 提前退出（${result?.status || info.code || info.signal}）`);
+  try {
+    try { process.send({ event: 'user', message: { content: `TrioDock 只读任务\n\n${job.prompt}` } }); } catch {}
+    const info = await process.done;
+    if (info.code !== 0 || result?.status !== 'SUCCESS' || blocked) {
+      throw new Error(result?.error || info.diagnostic || `Antigravity 提前退出（${result?.status || info.code || info.signal}）`);
+    }
+    context.session(result.conversation_id);
+    context.resumeSupport?.(true, 'stream-json');
+    return result.response || output;
+  } finally {
+    try { process.end(); } catch {}
+    await process.stop().catch(() => {});
   }
-  context.session(result.conversation_id);
-  context.resumeSupport?.(true, 'stream-json');
-  return result.response || output;
 }

@@ -107,7 +107,23 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
     () => hub.tasks.filter((t: any) => matchesWorkspace(t.workspace)),
     [hub.tasks, wsFilter],
   );
-  const stats = hub.stats || {};
+  const visibleTaskIds = useMemo(() => new Set(visibleTasks.map((t: any) => t.id)), [visibleTasks]);
+  const visibleAgentIds = useMemo(() => new Set(visibleAgents.map((a: any) => a.id)), [visibleAgents]);
+  const visibleReports = useMemo(() => {
+    const all = hub.reports || [];
+    if (!wsFilter) return all;
+    return all.filter((r: any) => (r.taskId && visibleTaskIds.has(r.taskId)) || (r.agentId && visibleAgentIds.has(r.agentId)));
+  }, [hub.reports, wsFilter, visibleTaskIds, visibleAgentIds]);
+  const stats = useMemo(() => {
+    if (!wsFilter) return hub.stats || {};
+    return {
+      onlineAgents: visibleAgents.filter((a: any) => a.status !== 'offline').length,
+      activeTasks: visibleTasks.filter((t: any) => t.status === 'in_progress').length,
+      handoffTasks: visibleTasks.filter((t: any) => t.status === 'handoff').length,
+      blockedTasks: visibleTasks.filter((t: any) => t.status === 'blocked' || t.status === 'failed').length,
+      doneTasks: visibleTasks.filter((t: any) => t.status === 'done').length,
+    };
+  }, [hub.stats, wsFilter, visibleAgents, visibleTasks]);
 
   async function handleCreate(event: React.FormEvent) {
     event.preventDefault();
@@ -246,8 +262,6 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
               </div>}
               {task.status !== 'in_progress' && (task.summary || task.currentAction) && <p className="board-task-summary">{task.summary || task.currentAction}</p>}
               <div className="board-task-actions">
-                {task.status !== 'in_progress' && task.status !== 'done' && <button type="button" onClick={() => perform(() => api.hubUpdateTask({ taskId: task.id, status: 'in_progress' }))}>标记进行中</button>}
-                {task.status !== 'done' && <button type="button" onClick={() => perform(() => api.hubUpdateTask({ taskId: task.id, status: 'done', progress: 100 }))}>完成</button>}
                 <time>{relativeTime(task.updatedAt)}</time>
               </div>
             </RuiCard>)}
@@ -258,8 +272,8 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
     </div>
 
     <div className="section-heading"><h2>实时汇报流</h2></div>
-    {hub.reports?.length > 0 ? <ol className="board-reports">
-      {hub.reports.slice(0, 25).map((report: any) => <li key={report.id}>
+    {visibleReports.length > 0 ? <ol className="board-reports">
+      {visibleReports.slice(0, 25).map((report: any) => <li key={report.id}>
         <time>{relativeTime(report.createdAt)}</time>
         <span className={`board-client-pill tiny ${report.client}`}>{report.agentName || clientLabels[report.client] || report.client}</span>
         <RuiBadge variant={kindBadgeVariant[report.kind] || 'neutral'}>{reportKindLabels[report.kind] || report.kind}</RuiBadge>

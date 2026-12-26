@@ -211,7 +211,7 @@ function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
 export function ComposerToolbar({
   agent, name, view, change, saveModel, savePermission, handoff, workspace,
   antigravityReady, ready, executor, catalog, saving, canSend, perform,
-  desktopTransfer, desktopAutoSend, running = false, onStop,
+  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop,
 }) {
   const [open, setOpen] = useState('');
   const [attaching, setAttaching] = useState(false);
@@ -277,9 +277,9 @@ export function ComposerToolbar({
     try {
       await perform(async () => {
         const picked = await getItems();
-        const combined = [...attachments, ...(picked || [])];
+        const combined = [...attachments, ...(Array.isArray(picked) ? picked.filter(Boolean) : [])];
         if (combined.length > 8) throw new Error('一条消息最多添加 8 个附件');
-        if (combined.reduce((count, item) => count + item.text.length, 0) > 11000) throw new Error('附件文本过长，请缩短内容或分条发送');
+        if (combined.reduce((count, item) => count + String(item.text || '').length, 0) > 11000) throw new Error('附件文本过长，请缩短内容或分条发送');
         change({ attachments: combined });
       });
     } finally { setAttaching(false); }
@@ -397,7 +397,7 @@ export function ComposerToolbar({
                   <span className="permission-description"><strong>{title}</strong><small>{description}</small></span>
                   {mode === id && <Check className="permission-selected" size={16} aria-hidden="true" />}
                 </button>)}
-              {agent === 'codex' && <label><input type="checkbox" disabled={!antigravityReady && !view.followUp} checked={Boolean(view.followUp)} onChange={event => {
+              {agent === 'codex' && <label><input type="checkbox" disabled={!view.write || (!antigravityReady && !view.followUp)} checked={Boolean(view.write && view.followUp)} onChange={event => {
                 const next = { followUp: event.target.checked };
                 change(next);
                 savePermission?.(next);
@@ -454,13 +454,13 @@ export function ComposerToolbar({
           />
         )}
       </div></>}
-      {running && !desktopTransfer ? (
+      {(running || stopping) && !desktopTransfer ? (
         <button
-          className="composer-send stopping"
+          className={'composer-send stopping' + (stopping ? ' is-busy' : '')}
           type="button"
-          aria-label="停止生成"
-          title="停止生成"
-          disabled={!onStop}
+          aria-label={stopping ? '正在停止' : '停止生成'}
+          title={stopping ? '正在停止…' : '停止生成 · Esc'}
+          disabled={stopping || !onStop}
           onClick={onStop}
         >
           <Square size={14} fill="currentColor" aria-hidden="true" />

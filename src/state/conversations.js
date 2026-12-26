@@ -12,6 +12,7 @@ export function conversationsFor(agent, jobs, nativeChats, archives) {
     if (root) {
       root.updated = job.updated || job.created;
       root.latestId = job.id;
+      root.state = job.state;
     } else {
       threads.set(key, { ...job, key, latestId: job.id, archived: archives[key] === true, managed: true });
     }

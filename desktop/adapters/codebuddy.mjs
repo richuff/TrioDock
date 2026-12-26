@@ -2,6 +2,41 @@ import { nodeScriptExecutable, worker } from '../process.mjs';
 
 const maxResult = 120000;
 
+export function extractCodeBuddyTurnCost(result, isFreshSession = false) {
+  if (!result || typeof result !== 'object') return null;
+  const meta = result._meta && typeof result._meta === 'object' ? result._meta : {};
+  const turnUsage = meta['codebuddy.ai/turnUsage'];
+  const sessionCost = meta['codebuddy.ai/sessionCost'];
+  const turnTotal = turnUsage?.total && typeof turnUsage.total === 'object' ? turnUsage.total : null;
+  const sessionTotal = sessionCost?.total && typeof sessionCost.total === 'object' ? sessionCost.total : null;
+  const round4 = value => Math.round(value * 10000) / 10000;
+  let credits = null;
+  if (turnTotal && typeof turnTotal.credits === 'number' && Number.isFinite(turnTotal.credits) && turnTotal.creditStatus !== 'unknown') {
+    credits = round4(turnTotal.credits);
+  } else if (isFreshSession && sessionTotal?.hasCredits && typeof sessionTotal.credits === 'number' && Number.isFinite(sessionTotal.credits)) {
+    credits = round4(sessionTotal.credits);
+  }
+  const rawUsage = turnTotal?.usage || result.usage || null;
+  const inputTokens = Number.isFinite(rawUsage?.input_tokens) ? rawUsage.input_tokens : null;
+  const outputTokens = Number.isFinite(rawUsage?.output_tokens) ? rawUsage.output_tokens : null;
+  const cacheReadTokens = Number.isFinite(rawUsage?.cache_read_input_tokens) ? rawUsage.cache_read_input_tokens : null;
+  const sessionCredits = sessionTotal?.hasCredits && typeof sessionTotal.credits === 'number' && Number.isFinite(sessionTotal.credits)
+    ? round4(sessionTotal.credits)
+    : null;
+  const durationMs = Number.isFinite(result.duration_ms) ? result.duration_ms : null;
+  if (credits === null && inputTokens === null && outputTokens === null) return null;
+  return {
+    credits,
+    creditStatus: turnTotal?.creditStatus || (credits !== null ? 'known' : 'unknown'),
+    sessionCredits,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    durationMs,
+    model: result.modelUsage && typeof result.modelUsage === 'object' ? Object.keys(result.modelUsage)[0] || null : null,
+  };
+}
+
 export async function runCodeBuddy(file, job, context, mcp) {
   if (process.platform === 'win32' && /\.(cmd|bat|ps1)$/i.test(file)) {
     throw new Error('请选择 CodeBuddy 原生可执行文件或 Node 脚本入口（不支持 .cmd 包装器）');
@@ -9,6 +44,7 @@ export async function runCodeBuddy(file, job, context, mcp) {
 
   let result;
   let output = '';
+  let sawDelta = false;
   const effectiveReview = job.review ?? job.policy?.review;
   const fullAccess = Boolean(job.write && job.policy?.access === 'full-access');
   const autoApprove = Boolean(job.write && effectiveReview === 'auto');
@@ -21,7 +57,7 @@ export async function runCodeBuddy(file, job, context, mcp) {
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
     '--include-partial-messages',
-    '--max-turns', '30',
+    '--max-turns', '120',
     ...(job.write
       ? ['--permission-mode', fullAccess ? 'bypassPermissions' : autoApprove ? 'acceptEdits' : 'default']
       : ['--permission-mode', 'dontAsk', '--tools', 'Read,Glob,Grep']),
@@ -46,14 +82,16 @@ export async function runCodeBuddy(file, job, context, mcp) {
       context.stream?.claude?.(message);
       if (message.type === 'system' && message.subtype === 'init') {
         context.session(message.session_id);
+        context.resumeSupport?.(true, 'stream-json');
       }
       if (message.type === 'stream_event' && message.event?.delta?.type === 'text_delta') {
+        sawDelta = true;
         output = (output + message.event.delta.text).slice(-maxResult);
         context.output(output);
       }
       if (message.type === 'assistant') {
         for (const item of message.message?.content || []) {
-          if (item.type === 'text' && !output && item.text) {
+          if (item.type === 'text' && !sawDelta && item.text) {
             output = String(item.text).slice(-maxResult);
             context.output(output);
           }
@@ -68,6 +106,8 @@ export async function runCodeBuddy(file, job, context, mcp) {
       }
       if (message.type === 'result') {
         result = message;
+        const cost = extractCodeBuddyTurnCost(message, !job.resumeSessionId);
+        if (cost) context.cost?.(cost);
         try { proc.end(); } catch {}
       }
     },
@@ -79,7 +119,8 @@ export async function runCodeBuddy(file, job, context, mcp) {
   try { proc.end(); } catch {}
   const status = await proc.done;
   if (status.code !== 0 || result?.is_error || result?.subtype !== 'success') {
-    const detail = result?.errors?.join('\n') || result?.result || status.diagnostic || 'CodeBuddy 执行未完成（未收到完成帧）';
+    const errList = Array.isArray(result?.errors) ? result.errors.join('\n') : (result?.errors ? String(result.errors) : '');
+    const detail = errList || result?.result || status.diagnostic || 'CodeBuddy 执行未完成（未收到完成帧）';
     throw new Error(detail);
   }
   context.resumeSupport?.(true, 'stream-json');

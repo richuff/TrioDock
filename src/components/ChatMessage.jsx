@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Code2, Copy, Eye, FileText, Image as ImageIcon } from 'lucide-react';
+import { Check, Code2, Copy, Eye, FileText, Image as ImageIcon, Pencil, RotateCcw } from 'lucide-react';
 import { RenderedMarkdown } from './RenderedMarkdown';
 
 function attachmentIcon(name) {
@@ -28,7 +28,7 @@ function parseUserAttachments(raw) {
   return { body, attachments };
 }
 
-export function ChatMessage({ role, name, text, copy, children, streaming, agent }) {
+export function ChatMessage({ role, name, text, copy, onEdit, onResend, children, streaming, agent }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef(null);
   const parsedUser = useMemo(() => role === 'user' ? parseUserAttachments(text) : null, [role, text]);
@@ -37,8 +37,17 @@ export function ChatMessage({ role, name, text, copy, children, streaming, agent
     if (timerRef.current) clearTimeout(timerRef.current);
   }, []);
 
+  const handleCopy = () => {
+    if (!copy || !text) return;
+    copy(role === 'user' ? (parsedUser?.body || text) : text);
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1600);
+  };
+
   if (role === 'user') {
     const hasAttachments = Boolean(parsedUser?.attachments?.length);
+    const hasActions = Boolean((copy && (parsedUser?.body || text)) || onEdit || onResend);
     return (
       <article
         className={'chat-message chat-request' + (hasAttachments ? ' has-attachments' : '')}
@@ -67,17 +76,31 @@ export function ChatMessage({ role, name, text, copy, children, streaming, agent
             ))}
           </div>
         )}
+        {hasActions && (
+          <div className="chat-message-actions user-actions" role="toolbar" aria-label="消息操作">
+            {copy && (parsedUser?.body || text) && (
+              <button type="button" className={'chat-copy icon-button tiny' + (copied ? ' is-copied' : '')}
+                aria-label={copied ? '已复制消息' : '复制消息'} title={copied ? '已复制' : '复制'} onClick={handleCopy}>
+                {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+              </button>
+            )}
+            {onEdit && (
+              <button type="button" className="chat-copy icon-button tiny"
+                aria-label="编辑并放入输入框" title="编辑并放入输入框" onClick={() => onEdit(parsedUser?.body || text)}>
+                <Pencil size={13} aria-hidden="true" />
+              </button>
+            )}
+            {onResend && (
+              <button type="button" className="chat-copy icon-button tiny"
+                aria-label="重新发送" title="重新发送" onClick={() => onResend(text)}>
+                <RotateCcw size={13} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
       </article>
     );
   }
-
-  const handleCopy = () => {
-    if (!copy || !text) return;
-    copy(text);
-    setCopied(true);
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopied(false), 1600);
-  };
 
   return (
     <article

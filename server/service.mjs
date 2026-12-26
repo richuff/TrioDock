@@ -157,7 +157,13 @@ export function createTrioDockService({
           else if (!ignored.has(key) && workspace.nativeAgents?.length) paths.set(key, workspace);
           ids.set(workspace.id, paths.get(key)?.id || null);
         }
-        const chats = data.chats.map(chat => ({ ...chat, workspaceId: ids.get(chat.workspaceId) || null }));
+        const previousChats = store.get('nativeChats', []);
+        const errorSources = new Set(Object.keys(data.errors || {}).filter(k => data.errors[k]));
+        const errorMap = { claude: new Set(['claude-code', 'claude-desktop']), codex: new Set(['codex']), antigravity: new Set(['antigravity']), opencode: new Set(['opencode']), codebuddy: new Set(['codebuddy']) };
+        const failedSources = new Set();
+        for (const key of errorSources) for (const src of errorMap[key] || []) failedSources.add(src);
+        const keptChats = failedSources.size ? previousChats.filter(c => failedSources.has(c.source)) : [];
+        const chats = [...keptChats, ...data.chats.filter(c => !failedSources.has(c.source)).map(chat => ({ ...chat, workspaceId: ids.get(chat.workspaceId) || null }))];
         store.set('workspaces', [...paths.values()]);
         store.set('nativeChats', chats);
         if (!data.errors.claude) store.set('claudeImportedProjects', data.collections);
@@ -810,12 +816,16 @@ export function createTrioDockService({
         const canResumeOpenCode = chat.source === 'opencode' && /^[\w-]{1,120}$/.test(chat.nativeId);
         const canResumeNative = canResumeClaude || canResumeOpenCode;
         if (!seed.length && !canResumeNative) throw new Error('找不到足够的本地会话正文来接续');
-        const resolved = resolveModelForAgent(chat.agent, data.modelId, data.effort);
+        const normModelId = data.modelId || undefined;
+        const normEffort = data.effort || undefined;
+        const resolved = resolveModelForAgent(chat.agent, normModelId, normEffort);
         const cleanResolved = {};
-        if (Object.hasOwn(data, 'modelId') && data.modelId !== undefined) cleanResolved.modelId = resolved.modelId;
-        if (Object.hasOwn(data, 'effort') && data.effort !== undefined) cleanResolved.effort = resolved.effort;
+        if (Object.hasOwn(data, 'modelId')) cleanResolved.modelId = resolved.modelId || undefined;
+        if (Object.hasOwn(data, 'effort')) cleanResolved.effort = resolved.effort || undefined;
         return scheduler.submit({
           ...data,
+          modelId: normModelId,
+          effort: normEffort,
           ...cleanResolved,
           workspaceId: chat.workspaceId || data.workspaceId,
           agent: chat.agent,
@@ -833,10 +843,12 @@ export function createTrioDockService({
       const existing = jobById(jobId);
       if (!settings) return scheduler.continueAgent(jobId, prompt, undefined, settings);
       const nextSettings = { ...settings };
+      if (Object.hasOwn(nextSettings, 'modelId') && !nextSettings.modelId) nextSettings.modelId = undefined;
+      if (Object.hasOwn(nextSettings, 'effort') && !nextSettings.effort) nextSettings.effort = undefined;
       if (Object.hasOwn(settings, 'modelId') || Object.hasOwn(settings, 'effort')) {
-        const resolved = resolveModelForAgent(existing.agent, settings.modelId, settings.effort);
-        if (Object.hasOwn(settings, 'modelId')) nextSettings.modelId = resolved.modelId;
-        if (Object.hasOwn(settings, 'effort')) nextSettings.effort = resolved.effort;
+        const resolved = resolveModelForAgent(existing.agent, nextSettings.modelId, nextSettings.effort);
+        if (Object.hasOwn(settings, 'modelId')) nextSettings.modelId = resolved.modelId || undefined;
+        if (Object.hasOwn(settings, 'effort')) nextSettings.effort = resolved.effort || undefined;
       }
       return scheduler.continueAgent(jobId, prompt, undefined, nextSettings);
     },

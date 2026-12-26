@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { runCodeBuddy } from '../desktop/adapters/codebuddy.mjs';
+import { extractCodeBuddyTurnCost, runCodeBuddy } from '../desktop/adapters/codebuddy.mjs';
 import { runOpenCode } from '../desktop/adapters/opencode.mjs';
 import { codebuddySupportedModels, findExecutors, readCodeBuddyModelInfo } from '../desktop/discovery.mjs';
 import { mergeNativeHistory, readNativeHistory, scanNativeHistory } from '../desktop/native-history.mjs';
 import { opencodeMcpConfig, registerNativeMcp } from '../desktop/native-mcp.mjs';
 import { ProtocolStream } from '../desktop/out/runtime/protocol.js';
+import { Scheduler } from '../desktop/scheduler.mjs';
+import { Store } from '../desktop/store.mjs';
 
 test('readCodeBuddyModelInfo returns local default model without leaking secrets', async t => {
   const home = await mkdtemp(join(tmpdir(), 'triodock-cb-models-'));
@@ -276,6 +278,233 @@ test('runCodeBuddy handles JS entry launch cleanly and requires success result',
   assert.equal(cbCommand, 'D:\\node.exe');
   assert.equal(cbArgs[0], 'D:\\npm-global\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy');
   assert.ok(cbArgs.includes('--permission-mode') && cbArgs.includes('acceptEdits'));
+  assert.equal(cbArgs[cbArgs.indexOf('--max-turns') + 1], '120');
   assert.equal(cbSession, 'cb-1');
   assert.equal(cbOut, 'world');
+});
+
+test('runCodeBuddy marks session resumable on init even when hitting error_max_turns', async () => {
+  let resumeCalled = null;
+  let costRecorded = null;
+  await assert.rejects(
+    runCodeBuddy('D:\\npm-global\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy', {
+      cwd: tmpdir(), prompt: 'refactor', write: true, review: 'full-access', policy: { access: 'full-access' },
+    }, {
+      nodePath: 'D:\\node.exe',
+      launch: (_cmd, _args, opts) => {
+        queueMicrotask(() => {
+          opts.onMessage({ type: 'system', subtype: 'init', session_id: 'cb-max-1' });
+          opts.onMessage({
+            type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['Max turns (120) exceeded'],
+            _meta: { 'codebuddy.ai/turnUsage': { total: { credits: 0.5, creditStatus: 'known', usage: { input_tokens: 1000, output_tokens: 200 } } } },
+          });
+        });
+        return { done: Promise.resolve({ code: 0, diagnostic: '' }), send() {}, end() {}, stop() {} };
+      },
+      stream: { claude() {} },
+      session() {},
+      resumeSupport: (ok, transport) => { resumeCalled = { ok, transport }; },
+      cost: value => { costRecorded = value; },
+      output() {},
+      log() {},
+      cancel() {},
+    }),
+    /Max turns \(120\) exceeded/,
+  );
+  assert.deepEqual(resumeCalled, { ok: true, transport: 'stream-json' });
+  assert.equal(costRecorded?.credits, 0.5);
+});
+
+test('CodeBuddy continueAgent starts a fresh seeded session when upgrading from read-only to write', async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'triodock-cb-upgrade-')));
+  const store = new Store(':memory:');
+  const workspaceId = randomUUID();
+  store.set('workspaces', [{ id: workspaceId, path: dir, name: 'cb-upgrade', shared: [] }]);
+  const launches = [];
+  let seq = 0;
+  const scheduler = new Scheduler(store, {
+    changed() {},
+    commands: () => ({ codebuddy: 'D:\\npm-global\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy' }),
+    taskMcp() {},
+    releaseMcp() {},
+    claudeKey: () => '',
+    launch: (_cmd, args, opts) => {
+      const sent = [];
+      const sid = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : `cb-fresh-${++seq}`;
+      launches.push({ args, sent });
+      queueMicrotask(() => {
+        opts.onMessage({ type: 'system', subtype: 'init', session_id: sid });
+        opts.onMessage({ type: 'result', subtype: 'success', is_error: false, result: `ok:${sid}` });
+      });
+      return { done: Promise.resolve({ code: 0, diagnostic: '' }), send: m => sent.push(m), end() {}, stop() {} };
+    },
+  });
+  t.after(async () => { await scheduler.stopAll(); store.db.close(); await rm(dir, { recursive: true, force: true }); });
+
+  const waitDone = async id => {
+    for (let i = 0; i < 60; i++) {
+      const cur = store.job(id);
+      if (cur && ['done', 'failed'].includes(cur.state)) return cur;
+      await new Promise(r => setTimeout(r, 15));
+    }
+    throw new Error('timeout waiting for job ' + id);
+  };
+
+  // Turn 1: read-only session S1 (poisoned with --tools Read,Glob,Grep)
+  const j1 = scheduler.submit({ agent: 'codebuddy', workspaceId, title: 't1', prompt: 'inspect', write: false });
+  const d1 = await waitDone(j1.id);
+  assert.equal(d1.state, 'done');
+  assert.ok(launches[0].args.includes('--tools') && launches[0].args.includes('Read,Glob,Grep'));
+
+  // Turn 2: upgrade to full-access -> must NOT resume S1, must seed context and pass upgrade note
+  const j2 = scheduler.continueAgent(d1.id, 'write file now', 'codebuddy', { write: true, review: 'full-access' });
+  const d2 = await waitDone(j2.id);
+  assert.equal(d2.state, 'done');
+  assert.equal(d2.permissionUpgraded, true);
+  assert.equal(d2.resumeSessionId, undefined);
+  assert.ok(launches[1].args.includes('bypassPermissions'));
+  assert.ok(!launches[1].args.includes('--resume'));
+  assert.ok(!launches[1].args.includes('--tools'));
+  assert.match(launches[1].sent[0]?.message?.content || '', /Write \/ Edit \/ Bash \/ PowerShell/);
+  assert.match(launches[1].sent[0]?.message?.content || '', /inspect/);
+
+  // Turn 3: subsequent full-access turn MUST reuse the new healthy session S2
+  const j3 = scheduler.continueAgent(d2.id, 'keep editing', 'codebuddy', { write: true, review: 'full-access' });
+  const d3 = await waitDone(j3.id);
+  assert.equal(d3.state, 'done');
+  assert.equal(d3.permissionUpgraded, undefined);
+  assert.equal(d3.resumeSessionId, d2.sessionId);
+  assert.ok(launches[2].args.includes('--resume') && launches[2].args.includes(d2.sessionId));
+  assert.ok(launches[2].args.includes('bypassPermissions'));
+
+  // Turn 4: toggle back to read-only (poisons S2), then Turn 5 upgrades again -> must open fresh S3
+  const j4 = scheduler.continueAgent(d3.id, 'just read', 'codebuddy', { write: false, review: 'request-review' });
+  const d4 = await waitDone(j4.id);
+  assert.equal(d4.state, 'done');
+  const j5 = scheduler.continueAgent(d4.id, 'write again', 'codebuddy', { write: true, review: 'full-access' });
+  const d5 = await waitDone(j5.id);
+  assert.equal(d5.state, 'done');
+  assert.equal(d5.permissionUpgraded, true);
+  assert.ok(!launches[4].args.includes('--resume'));
+  assert.notEqual(d5.sessionId, d2.sessionId);
+});
+
+test('extractCodeBuddyTurnCost reads exact per-turn credits and persists via context.cost', async () => {
+  const paid = extractCodeBuddyTurnCost({
+    duration_ms: 4250,
+    usage: { input_tokens: 12000, output_tokens: 450, cache_read_input_tokens: 800 },
+    modelUsage: { 'glm-5.4': {} },
+    _meta: {
+      'codebuddy.ai/turnUsage': { total: { credits: 1.23456, creditStatus: 'known', usage: { input_tokens: 12000, output_tokens: 450, cache_read_input_tokens: 800 } } },
+      'codebuddy.ai/sessionCost': { total: { credits: 5.5, hasCredits: true } },
+    },
+  }, false);
+  assert.deepEqual(paid, {
+    credits: 1.2346,
+    creditStatus: 'known',
+    sessionCredits: 5.5,
+    inputTokens: 12000,
+    outputTokens: 450,
+    cacheReadTokens: 800,
+    durationMs: 4250,
+    model: 'glm-5.4',
+  });
+
+  const unknownResumed = extractCodeBuddyTurnCost({
+    _meta: {
+      'codebuddy.ai/turnUsage': { total: { credits: null, creditStatus: 'unknown', usage: { input_tokens: 10, output_tokens: 5 } } },
+      'codebuddy.ai/sessionCost': { total: { credits: 9.9, hasCredits: true } },
+    },
+  }, false);
+  assert.equal(unknownResumed.credits, null);
+  assert.equal(unknownResumed.sessionCredits, 9.9);
+
+  let recorded = null;
+  await runCodeBuddy('D:\\npm-global\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy', {
+    cwd: tmpdir(), prompt: 'hi', write: false,
+  }, {
+    nodePath: 'D:\\node.exe',
+    launch: (_cmd, _args, opts) => {
+      queueMicrotask(() => {
+        opts.onMessage({ type: 'system', subtype: 'init', session_id: 'cb-cost-1' });
+        opts.onMessage({
+          type: 'result', subtype: 'success', is_error: false, result: 'ok', duration_ms: 1200,
+          _meta: { 'codebuddy.ai/turnUsage': { total: { credits: 0, creditStatus: 'known', usage: { input_tokens: 700, output_tokens: 12 } } } },
+        });
+      });
+      return { done: Promise.resolve({ code: 0, diagnostic: '' }), send() {}, end() {}, stop() {} };
+    },
+    stream: { claude() {} },
+    session() {},
+    output() {},
+    log() {},
+    cancel() {},
+    cost: value => { recorded = value; },
+  });
+  assert.equal(recorded.credits, 0);
+  assert.equal(recorded.inputTokens, 700);
+  assert.equal(recorded.outputTokens, 12);
+});
+
+test('scheduler preserves resumeTransport and allows downgrading full-access to read-only', async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'triodock-sched-fix-')));
+  const store = new Store(':memory:');
+  const workspaceId = randomUUID();
+  store.set('workspaces', [{ id: workspaceId, path: dir, name: 'sched-fix', shared: [] }]);
+  const scheduler = new Scheduler(store, {
+    changed() {},
+    commands: () => ({ opencode: 'opencode.exe', codebuddy: 'codebuddy' }),
+    taskMcp() {},
+    releaseMcp() {},
+    claudeKey: () => '',
+    launch: () => ({
+      done: new Promise(() => {}),
+      send() {},
+      end() {},
+      stop() {},
+    }),
+  });
+  t.after(async () => { await scheduler.stopAll(); store.db.close(); await rm(dir, { recursive: true, force: true }); });
+
+  const imported = scheduler.submit(
+    { agent: 'opencode', workspaceId, title: 'oc', prompt: 'hi', write: true, review: 'full-access' },
+    undefined,
+    { deferStart: true, resumeSessionId: 'ses_123', resumeTransport: 'acp' },
+  );
+  assert.equal(imported.resumeTransport, 'acp');
+
+  store.save({ ...imported, state: 'done', sessionId: 'ses_123', resumable: true, output: 'done' });
+  const downgraded = scheduler.continueAgent(imported.id, 'read only now', 'opencode', { write: false });
+  assert.equal(downgraded.write, false);
+  assert.equal(downgraded.policy.access, 'read-only');
+  assert.equal(downgraded.policy.review, 'request-review');
+});
+
+test('runOpenCode rejects resumeSessionId when loadSession is unsupported', async () => {
+  await assert.rejects(
+    runOpenCode('C:\\tools\\opencode.exe', {
+      cwd: tmpdir(), prompt: 'hi', write: false, resumeSessionId: 'ses_old',
+    }, {
+      launch: (_cmd, _args, opts) => {
+        return {
+          done: new Promise(() => {}),
+          send(msg) {
+            if (msg.method === 'initialize') {
+              queueMicrotask(() => opts.onMessage({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false } } }));
+            }
+          },
+          end() {},
+          stop() {},
+        };
+      },
+      stream: { text() {}, put() {}, opencode() {} },
+      session() {},
+      resumeSupport() {},
+      approval() {},
+      output() {},
+      log() {},
+      cancel() {},
+    }),
+    /无法恢复指定会话/,
+  );
 });

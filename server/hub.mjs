@@ -247,11 +247,14 @@ export class ProgressHub {
       SELECT * FROM hub_tasks WHERE status IN ('in_progress', 'blocked') AND id != ?
     `).all(taskId || '');
     const wsKey = workspace ? normalizeFilePath(workspace).replace(/\/+$/, '') : '';
+    const normRel = file => normalizeFilePath(file).replace(/^\.\//, '');
+    const wantedNorm = new Set([...wanted].map(normRel));
     const conflicts = [];
     for (const row of rows) {
-      if (wsKey && row.workspace && normalizeFilePath(row.workspace).replace(/\/+$/, '') !== wsKey) continue;
+      const rowWs = row.workspace ? normalizeFilePath(row.workspace).replace(/\/+$/, '') : '';
+      if (wsKey !== rowWs && (wsKey || rowWs)) continue;
       const otherFiles = parseJsonArray(row.target_files);
-      const overlap = otherFiles.filter(file => wanted.has(normalizeFilePath(file)));
+      const overlap = otherFiles.filter(file => wantedNorm.has(normRel(file)));
       if (overlap.length) {
         conflicts.push({
           taskId: row.id,
@@ -634,18 +637,27 @@ export class ProgressHub {
       this.store.transaction(() => {
         const existingTask = this.store.db.prepare('SELECT id, status, progress FROM hub_tasks WHERE id = ?').get(job.id);
         const existingAgent = this.store.db.prepare('SELECT id FROM hub_agents WHERE id = ?').get(agentId);
-        const currentTaskId = (meta.agentStatus === 'working' || meta.agentStatus === 'blocked') ? job.id : null;
+        // Derive agent status from all non-terminal jobs for this client so queuing/finishing one job never masks another active job.
+        const siblingActive = this.store.jobs().find(item => item.agent === job.agent && item.id !== job.id && ['running', 'stopping', 'approval', 'permission', 'gate'].includes(item.state));
+        let effectiveAgentStatus = meta.agentStatus;
+        let currentTaskId = (meta.agentStatus === 'working' || meta.agentStatus === 'blocked') ? job.id : null;
+        let effectiveAction = currentAction;
+        if (meta.agentStatus === 'idle' && siblingActive) {
+          effectiveAgentStatus = ['approval', 'permission', 'gate'].includes(siblingActive.state) ? 'blocked' : 'working';
+          currentTaskId = siblingActive.id;
+          effectiveAction = String(siblingActive.title || effectiveAction).slice(0, 300);
+        }
         if (existingAgent) {
           this.store.db.prepare(`
             UPDATE hub_agents
             SET client = ?, name = ?, workspace = ?, status = ?, current_task_id = ?, current_action = ?, last_seen_at = ?
             WHERE id = ?
-          `).run(client, agentName, job.cwd || '', meta.agentStatus, currentTaskId, currentAction, now, agentId);
+          `).run(client, agentName, job.cwd || '', effectiveAgentStatus, currentTaskId, effectiveAction, now, agentId);
         } else {
           this.store.db.prepare(`
             INSERT INTO hub_agents (id, client, name, role, workspace, status, current_task_id, current_action, meta, last_seen_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
-          `).run(agentId, client, agentName, '工作台内置会话', job.cwd || '', meta.agentStatus, currentTaskId, currentAction, now);
+          `).run(agentId, client, agentName, '工作台内置会话', job.cwd || '', effectiveAgentStatus, currentTaskId, effectiveAction, now);
         }
 
         const safeTitle = String(job.title || '会话任务').slice(0, 140);

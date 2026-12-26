@@ -1,9 +1,10 @@
-import React, { createContext, lazy, Suspense, useContext } from 'react';
+import React, { createContext, lazy, Suspense, useContext, useState } from 'react';
 import {
   ArrowUpRight,
   Brain,
   Check,
   ChevronRight,
+  Copy,
   FileDiff,
   ShieldAlert,
   Terminal,
@@ -12,6 +13,8 @@ import {
 } from 'lucide-react';
 import { api } from '../client/api';
 import { recalled, remember } from '../state/workbench';
+import { diffCounts } from './ConversationChanges';
+import { useElapsed } from './useElapsed';
 
 const DiffViewer = lazy(() => import('./DiffViewer').then(m => ({ default: m.DiffViewer })));
 
@@ -82,6 +85,9 @@ export function ExecutionTrace({
   const ctx = useContext(TraceViewContext);
   const resolvedEngine = engine ?? ctx.engine;
   const steps = blocks.filter(isStep);
+  const elapsed = useElapsed(started, finished, Boolean(running));
+  const [bulkVersion, setBulkVersion] = useState(0);
+  const [allExpanded, setAllExpanded] = useState<boolean | null>(null);
   if (!steps.length) return null;
 
   const counts: Record<StepMeta['countKey'], number> = {
@@ -92,12 +98,12 @@ export function ExecutionTrace({
     ran: 0,
     tool: 0,
   };
+  let failedCount = 0;
   for (const step of steps) {
     counts[classifyStep(step).countKey] += 1;
+    if (step.failed) failedCount += 1;
   }
 
-  const seconds = !running && started && finished ? Math.floor((Date.parse(finished) - Date.parse(started)) / 1000) : 0;
-  const duration = seconds > 0 ? `${Math.floor(seconds / 60) ? Math.floor(seconds / 60) + ' 分钟 ' : ''}${seconds % 60} 秒` : '';
   const traceKey = 'trace/' + (steps[0]?.turnId || steps[0]?.id || 'default');
   const saved = recalled(traceKey).open;
   const shouldAutoOpen = Boolean(defaultExpanded ?? (resolvedEngine === 'antigravity' && (running || ctx.defaultExpanded)));
@@ -109,12 +115,23 @@ export function ExecutionTrace({
       ? 'Agent 步骤'
       : '执行记录';
 
+  const toggleAllSteps = (event: React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const next = allExpanded === true ? false : true;
+    for (const step of steps) remember('fold/' + step.id, { open: next });
+    setAllExpanded(next);
+    setBulkVersion(v => v + 1);
+    if (!isOpen) remember(traceKey, { open: true });
+  };
+
   return (
     <details
-      className={'chat-execution' + (resolvedEngine ? ` trace-${resolvedEngine}` : '') + (running ? ' is-running' : '')}
+      className={'chat-execution' + (resolvedEngine ? ` trace-${resolvedEngine}` : '') + (running ? ' is-running' : '') + (failedCount > 0 ? ' has-failed' : '')}
       open={isOpen}
       onToggle={event => {
         const nextOpen = event.currentTarget.open;
+        if (nextOpen === shouldAutoOpen && recalled(traceKey).open === undefined) return;
         if (recalled(traceKey).open !== nextOpen) {
           remember(traceKey, { open: nextOpen });
         }
@@ -134,10 +151,16 @@ export function ExecutionTrace({
             ))}
           </span>
         )}
-        <span className="trace-summary-meta">{duration ? '用时 ' + duration : steps.length + ' 项'}</span>
+        {failedCount > 0 && <span className="trace-pill tone-failed">失败 <b>{failedCount}</b></span>}
+        <span className="trace-summary-meta">{elapsed ? (running ? elapsed : '用时 ' + elapsed) : steps.length + ' 项'}</span>
+        {steps.length > 1 && (
+          <button type="button" className="trace-toggle-all" onClick={toggleAllSteps}>
+            {allExpanded === true ? '收起全部' : '展开全部'}
+          </button>
+        )}
         <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />
       </summary>
-      <RunBlocks blocks={steps} onArtifact={null} engine={resolvedEngine} />
+      <RunBlocks key={bulkVersion} blocks={steps} onArtifact={null} engine={resolvedEngine} />
     </details>
   );
 }
@@ -174,11 +197,12 @@ export function RunBlocks({
         const bodyText = block.kind === 'tool'
           ? [block.input ? JSON.stringify(block.input, null, 2) : '', block.output?.text].filter(Boolean).join('\n')
           : block.content?.text;
+        const dCounts = block.kind === 'diff' && block.patch?.text ? diffCounts(block.patch) : null;
 
         return (
           <details
             key={block.id}
-            className={`run-block ${block.kind} tone-${meta.tone}`}
+            className={`run-block ${block.kind} tone-${meta.tone}${block.failed ? ' is-failed' : ''}`}
             open={Boolean(recalled('fold/' + block.id).open)}
             onToggle={event => remember('fold/' + block.id, { open: event.currentTarget.open })}
           >
@@ -187,7 +211,14 @@ export function RunBlocks({
                 <Icon size={13} />
               </span>
               <strong className={`run-block-pill tone-${meta.tone}`}>{meta.pill}</strong>
+              {block.failed && <span className="run-block-status is-failed">失败</span>}
               {target && <span className="run-block-target" title={target}>{target}</span>}
+              {dCounts && (
+                <span className="run-block-diff-counts" aria-hidden="true">
+                  <span className="changes-add">+{dCounts.added}</span>{' '}
+                  <span className="changes-remove">−{dCounts.removed}</span>
+                </span>
+              )}
               <ChevronRight size={13} className="run-block-chevron" aria-hidden="true" />
             </summary>
             <div className="run-block-body">
@@ -196,7 +227,20 @@ export function RunBlocks({
                   <DiffViewer block={block} />
                 </Suspense>
               ) : (
-                <pre>{bodyText}</pre>
+                <>
+                  {bodyText && (
+                    <button
+                      type="button"
+                      className="run-block-copy icon-button tiny"
+                      title="复制内容"
+                      aria-label="复制步骤内容"
+                      onClick={e => { e.stopPropagation(); void api.copy(bodyText); }}
+                    >
+                      <Copy size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                  <pre>{bodyText}</pre>
+                </>
               )}
             </div>
           </details>

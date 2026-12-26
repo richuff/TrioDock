@@ -24,7 +24,7 @@ export default function TerminalPanel({job,blocks,perform}){
     let lastSize='';
     const observer=new ResizeObserver(()=>{
       if(!host.current?.clientWidth||!host.current?.clientHeight)return;
-      fit.fit();
+      try { fit.fit(); } catch { return; }
       const rows=Math.max(1,terminal.rows),cols=Math.max(1,terminal.cols);
       if(writableRef.current&&lastSize!==rows+'x'+cols){lastSize=rows+'x'+cols;void perform(()=>api.terminal(job.id,{kind:'resize',processId:id,size:{rows,cols}}))}
     });

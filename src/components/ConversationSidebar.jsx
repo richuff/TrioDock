@@ -30,6 +30,14 @@ function loadFoldState() {
   }
 }
 
+function highlightMatch(text, term) {
+  const raw = String(text || '');
+  if (!term) return raw;
+  const idx = raw.toLocaleLowerCase().indexOf(term);
+  if (idx < 0) return raw;
+  return <>{raw.slice(0, idx)}<mark className="sidebar-match">{raw.slice(idx, idx + term.length)}</mark>{raw.slice(idx + term.length)}</>;
+}
+
 export function ConversationSidebar({ agent, snapshot, projectId, selectedId, query, cloudProject, choose, pick, perform }) {
   const [folds, setFolds] = useState(loadFoldState);
   const [expandedProjects, setExpandedProjects] = useState(() => new Set());
@@ -73,7 +81,9 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
     const active = [];
     const other = [];
     for (const entry of withCounts) {
-      if ((entry.items.length > 0 && !entry.utility) || entry.item.id === projectId || entry.item.manualAgents?.includes(agent)) {
+      if (term) {
+        if (entry.items.length > 0) active.push(entry);
+      } else if ((entry.items.length > 0 && !entry.utility) || entry.item.id === projectId || entry.item.manualAgents?.includes(agent)) {
         active.push(entry);
       } else {
         other.push(entry);
@@ -81,7 +91,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
     }
     active.sort((a, b) => (b.latest || '').localeCompare(a.latest || '') || b.items.length - a.items.length);
     return { activeProjects: active, otherProjects: other };
-  }, [rawProjects, unarchived, projectId, agent]);
+  }, [rawProjects, unarchived, projectId, agent, term]);
 
   function toggleFold(id, currentlyExpanded) {
     setFolds(previous => {
@@ -105,7 +115,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
         aria-current={selectedKey === thread.key ? 'true' : undefined}
         onClick={() => choose({ workspaceId: projectIds.has(thread.workspaceId) ? thread.workspaceId : projectId, taskId: thread.id })}>
         {(isLive || isWarn) && <span className={`chat-status-dot ${isLive ? 'live' : 'warn'}`} aria-hidden="true" />}
-        <span>{thread.title}</span>
+        <span>{highlightMatch(thread.title, term)}</span>
         {meta && <small className="chat-row-meta">{meta}</small>}
       </button>
       {!thread.archived && <button type="button" className="icon-button tiny chat-row-action" title="归档对话" aria-label={'归档对话 ' + thread.title}
@@ -173,7 +183,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
 
     <div className="chat-projects">
       {activeProjects.map(renderProjectGroup)}
-      {!activeProjects.length && <span className="muted small-text sidebar-empty-hint">暂无活跃项目</span>}
+      {!activeProjects.length && <span className="muted small-text sidebar-empty-hint">{term ? '未找到匹配对话' : '暂无活跃项目'}</span>}
     </div>
 
     {unassigned.length > 0 && <>

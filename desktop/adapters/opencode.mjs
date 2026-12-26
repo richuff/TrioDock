@@ -41,8 +41,10 @@ export async function runOpenCode(file, job, context, mcp) {
       const reply = res => safeSend({ jsonrpc: '2.0', id, result: res });
       if (method === 'session/request_permission' && id !== undefined && params?.sessionId === sessionId) {
         const call = params.toolCall || {};
-        const allow = params.options?.find(option => option.kind === 'allow_once' || option.kind === 'allow_always');
-        const reject = params.options?.find(option => option.kind === 'reject_once' || option.kind === 'reject_always');
+        const allow = params.options?.find(option => option.kind === 'allow_once')
+          || params.options?.find(option => option.kind === 'allow_always');
+        const reject = params.options?.find(option => option.kind === 'reject_once')
+          || params.options?.find(option => option.kind === 'reject_always');
         const respond = (accepted, fromUser = false) => {
           if (!accepted && fromUser) userRejected = true;
           const choice = accepted ? allow : reject;
@@ -91,7 +93,7 @@ export async function runOpenCode(file, job, context, mcp) {
           failed: call.status === 'failed',
         });
         context.log('step', call.title || call.name || 'tool');
-        for (const part of update.content || []) {
+        for (const part of (Array.isArray(update.content) ? update.content : [])) {
           if (part?.type === 'diff' && part.path) {
             context.stream?.put?.(key + ':' + part.path, {
               kind: 'diff',
@@ -151,6 +153,9 @@ export async function runOpenCode(file, job, context, mcp) {
       env: Object.entries(mcp.env || {}).map(([name, value]) => ({ name, value })),
     }] : [];
 
+    if (job.resumeSessionId && !init.agentCapabilities?.loadSession) {
+      throw new Error('此 OpenCode ACP 版本无法恢复指定会话，请新建对话或检查版本');
+    }
     const canResume = Boolean(job.resumeSessionId && init.agentCapabilities?.loadSession);
     const session = canResume
       ? await request('session/load', { sessionId: job.resumeSessionId, cwd: job.cwd, mcpServers })

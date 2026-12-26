@@ -72,7 +72,7 @@
   --muted: light-dark(#6b665d, #a59f94);
   --subtle: light-dark(#8a8478, #847e73);
   --accent: light-dark(#c15f3c, #d97757);
-  --accent-ink: #fffaf5;
+  --accent-ink: light-dark(#fffaf5, #24140d);
   --canvas: light-dark(#faf9f5, #1b1a17);
   --surface: light-dark(#ffffff, #252420);
   --side: light-dark(#f2efe9, #181714);
@@ -87,7 +87,7 @@
   --muted: light-dark(#526071, #9aa8bc);
   --subtle: light-dark(#768598, #728197);
   --accent: light-dark(#2563eb, #60a5fa);
-  --accent-ink: #ffffff;
+  --accent-ink: light-dark(#ffffff, #0f172a);
   --canvas: light-dark(#f8fafc, #0f131a);
   --surface: light-dark(#ffffff, #171d27);
   --side: light-dark(#f1f4f9, #0c1016);
@@ -1858,13 +1858,15 @@ main,
   bottom: auto;
   top: calc(100% + 8px);
   max-height: min(380px, calc(100dvh - 460px));
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
 }
 .conversation-content.is-welcome .composer-popover .model-menu-list {
   flex: 1 1 auto;
   min-height: 0;
-  max-height: max(120px, calc(100dvh - 460px));
+  max-height: min(280px, max(120px, calc(100dvh - 540px)));
 }
 .composer-model .model-menu.engine-claude {
   border-radius: 16px;

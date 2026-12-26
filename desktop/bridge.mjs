@@ -1,3 +1,4 @@
+import { unlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 
@@ -6,6 +7,9 @@ export function createIdentity() {
 }
 
 export async function listenBridge(path, authorize, dispatch) {
+  if (process.platform !== 'win32') {
+    try { unlinkSync(path); } catch {}
+  }
   const sockets = new Set();
   const server = createServer(socket => {
     sockets.add(socket);
@@ -14,11 +18,14 @@ export async function listenBridge(path, authorize, dispatch) {
     socket.setTimeout(15000, () => socket.destroy());
     socket.setEncoding('utf8');
     let buffer = '';
+    let handled = false;
     socket.on('data', async chunk => {
+      if (handled) return;
       buffer += chunk;
       if (buffer.length > 100000) return socket.destroy();
       const end = buffer.indexOf('\n');
       if (end < 0) return;
+      handled = true;
       socket.pause();
       try {
         const { token, action, data } = JSON.parse(buffer.slice(0, end));
@@ -38,6 +45,9 @@ export async function listenBridge(path, authorize, dispatch) {
   return () => {
     for (const socket of sockets) socket.destroy();
     server.close();
+    if (process.platform !== 'win32') {
+      try { unlinkSync(path); } catch {}
+    }
   };
 }
 

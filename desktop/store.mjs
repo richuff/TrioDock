@@ -15,6 +15,7 @@ export class Store {
   constructor(filename) {
     this.db = new DatabaseSync(filename);
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -64,7 +65,18 @@ export class Store {
   }
 
   transaction(action) {
-    if (this.db.isTransaction) return action();
+    if (this.db.isTransaction) {
+      const sp = `sp_${randomUUID().replaceAll('-', '')}`;
+      this.db.exec(`SAVEPOINT ${sp}`);
+      try {
+        const result = action();
+        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        return result;
+      } catch (error) {
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}`);
+        throw error;
+      }
+    }
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const result = action();

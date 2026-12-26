@@ -16,7 +16,7 @@ export async function runClaude(file, job, context, key, mcp) {
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
     '--include-partial-messages',
-    '--max-turns', '30',
+    '--max-turns', '120',
     ...(job.write
       ? [
           '--permission-mode', fullAccess ? 'bypassPermissions' : autoApprove ? 'acceptEdits' : 'default',
@@ -76,6 +76,17 @@ export async function runClaude(file, job, context, key, mcp) {
         }, decision => reply(decision));
         return;
       }
+      if (message.type === 'control_request' && message.request?.subtype !== 'can_use_tool') {
+        if (message.request_id !== undefined) {
+          try {
+            proc.send({
+              type: 'control_response',
+              response: { subtype: 'error', request_id: message.request_id, error: `Unsupported control_request subtype: ${message.request?.subtype || 'unknown'}` },
+            });
+          } catch {}
+        }
+        return;
+      }
       if (message.type === 'control_response') return;
       context.stream.claude(message);
       if (message.type === 'system' && message.subtype === 'init') context.session(message.session_id);
@@ -113,7 +124,8 @@ export async function runClaude(file, job, context, key, mcp) {
     try { proc.end(); } catch {}
   });
   if (status.code !== 0 || result?.is_error || result?.subtype !== 'success') {
-    const detail = result?.errors?.join('\n') || result?.result || status.diagnostic || 'Claude 执行未完成';
+    const errList = Array.isArray(result?.errors) ? result.errors.join('\n') : (result?.errors ? String(result.errors) : '');
+    const detail = errList || result?.result || status.diagnostic || 'Claude 执行未完成';
     throw new Error(redact(detail, key));
   }
   context.resumeSupport?.(true, 'stream-json');

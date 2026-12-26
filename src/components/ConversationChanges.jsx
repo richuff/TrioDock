@@ -21,14 +21,14 @@ export function turnFiles(blocks) {
   const aggregate = blocks.find(block => block.kind === 'diff' && block.aggregate);
   for (const file of patchFiles(aggregate?.patch?.text)) files.set(file.path, file);
   for (const block of blocks) {
-    if (block.kind !== 'diff' || block.aggregate) continue;
-    const path = block.path.replaceAll('\\', '/').replace(/^\.\//, '');
+    if (block.kind !== 'diff' || block.aggregate || !block.path) continue;
+    const path = String(block.path).replaceAll('\\', '/').replace(/^\.\//, '');
     if (!files.has(path) || !files.get(path)?.patch?.text) files.set(path, block);
   }
   return files.size > 0 ? [...files.values()] : aggregate?.patch?.text ? [aggregate] : [];
 }
 
-function diffCounts(patch) {
+export function diffCounts(patch) {
   const lines = patch?.text?.split('\n') || [];
   return {
     added: lines.filter(line => line.startsWith('+') && !line.startsWith('+++ ')).length,
@@ -133,7 +133,7 @@ export function ConversationChanges({
     const lower = initialFile.toLowerCase();
     if (initialTab) setTab(initialTab);
     else if (lower.endsWith('.md') || lower.endsWith('.markdown')) setTab('preview');
-  }, [initialFile, initialTab]);
+  }, [initialFile, initialTab, activeTurn?.id]);
 
   const matchedTurnFile = (selection?.turn === activeTurn?.id && activeTurn?.files.find(file => file.path === selection?.file))
     || (initialFile && activeTurn?.files.find(file => file.path === initialFile))
@@ -169,10 +169,11 @@ export function ConversationChanges({
         <button
           type="button"
           role="tab"
-          aria-selected={tab === 'diff'}
-          className={`changes-tab ${tab === 'diff' ? 'active' : ''}`}
+          aria-selected={tab === 'diff' && Boolean(selected?.patch)}
+          disabled={Boolean(selected && !selected.patch)}
+          className={`changes-tab ${tab === 'diff' && selected?.patch ? 'active' : ''}`}
           onClick={() => setTab('diff')}
-          title="代码改动对比"
+          title={selected && !selected.patch ? '当前外部文件或附件无代码对比' : '代码改动对比'}
         >
           <FileDiff size={13} /> 对比
         </button>

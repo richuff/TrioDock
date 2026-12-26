@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, Archive, ArchiveRestore, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Asterisk, Bell, Check, ChevronRight,
+  Activity, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Asterisk, Bell, Check, ChevronRight,
   CircleHelp, Clock3, Code2, Command, Copy, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
   Layers3, Link2, ListTree, Minus, Plus, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
   Terminal, Workflow, X,
@@ -21,6 +21,8 @@ import { PipelineEditor } from './components/PipelineEditor';
 import { ComposerToolbar } from './components/ComposerToolbar';
 import { ComposerProjectPicker } from './components/ComposerProjectPicker';
 import { AgentBalanceBadge, AgentBalanceSummary } from './components/AgentBalanceBadge';
+import { QuickSwitcher } from './components/QuickSwitcher';
+import { useElapsed, formatElapsed } from './components/useElapsed';
 import { QuestionChoiceCard } from './components/QuestionChoiceCard';
 import { extractChoices } from './state/question-parser';
 import { HandoffBar } from './components/HandoffPopover';
@@ -228,13 +230,25 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
           changeAgentView({ taskId: null });
           requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
         }}>
-          {page === 'claude' && <><span className="new-icon-dot"><Plus size={14} strokeWidth={2.6} /></span><span>新建对话</span></>}
-          {page === 'antigravity' && <><SquarePen size={14} /><span>新建对话</span></>}
+          {(page === 'claude' || page === 'codebuddy') && <><span className="new-icon-dot"><Plus size={14} strokeWidth={2.6} /></span><span>新建对话</span><kbd>Ctrl+N</kbd></>}
+          {page === 'antigravity' && <><SquarePen size={14} /><span>新建对话</span><kbd>Ctrl+N</kbd></>}
           {page === 'codex' && <><SquarePen size={14} /><span>新线程</span><kbd>Ctrl+N</kbd></>}
           {page === 'opencode' && <><SquarePen size={14} /><span>新建会话</span><kbd>Ctrl+N</kbd></>}
-          {page === 'codebuddy' && <><span className="new-icon-dot"><Plus size={14} strokeWidth={2.6} /></span><span>新建对话</span></>}
         </button>
-        {searchOpen && <label className="sidebar-search-always"><Search size={13} /><input autoFocus placeholder="搜索对话…" aria-label="搜索对话" value={query} onChange={event => setQuery(event.target.value)} /></label>}
+        {searchOpen && <label className="sidebar-search-always">
+          <Search size={13} />
+          <input autoFocus placeholder="搜索对话…" aria-label="搜索对话" value={query}
+            onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                if (query) setQuery('');
+                else setSearchOpen(false);
+              }
+            }} />
+          {query && <button type="button" className="sidebar-search-clear" aria-label="清除搜索" onClick={() => setQuery('')}><X size={12} /></button>}
+        </label>}
         {page === 'claude' && <>
           {snapshot.claudeImportedProjects.length > 0 && <select className="side-project" aria-label="Claude 导出的项目" value={nativeProject} onChange={event => setNativeProject(event.target.value)}>
             <option value="">所有对话</option>
@@ -536,6 +550,47 @@ function Detail({ job, jobs, events, perform, onClose, onSelect, allowManualOpen
   </Modal>;
 }
 
+function TurnMetaLine({ turn, agent, running }) {
+  const elapsed = useElapsed(turn.started, turn.updated, running);
+  const c = agent === 'codebuddy' ? turn.cost : null;
+  if (!c && !elapsed) return null;
+  const fmt = value => (Math.round(value * 10000) / 10000).toLocaleString('zh-CN', { maximumFractionDigits: 4 });
+  const fmtTokens = value => value >= 1_000_000
+    ? `${(value / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`
+    : value >= 10_000 ? `${(value / 1000).toFixed(1)}k` : value.toLocaleString('zh-CN');
+  const parts = [];
+  const tips = [];
+  if (c) {
+    if (typeof c.credits === 'number' && Number.isFinite(c.credits)) {
+      parts.push(`消耗 ${fmt(c.credits)} 积分`);
+      tips.push(`本轮积分：${fmt(c.credits)}`);
+    } else {
+      parts.push('积分暂不可用');
+    }
+    if (typeof c.sessionCredits === 'number' && Number.isFinite(c.sessionCredits)) tips.push(`会话累计：${fmt(c.sessionCredits)} 积分`);
+    if (Number.isFinite(c.inputTokens) || Number.isFinite(c.outputTokens)) {
+      const inT = c.inputTokens ?? 0;
+      const outT = c.outputTokens ?? 0;
+      parts.push(`${fmtTokens(inT + outT)} tok`);
+      tips.push(`输入 / 输出：${inT.toLocaleString('zh-CN')} / ${outT.toLocaleString('zh-CN')} tokens`);
+    }
+    if (Number.isFinite(c.cacheReadTokens) && c.cacheReadTokens > 0) tips.push(`缓存读取：${c.cacheReadTokens.toLocaleString('zh-CN')} tokens`);
+    if (Number.isFinite(c.durationMs)) {
+      parts.push(formatElapsed(c.durationMs));
+      tips.push(`耗时：${(c.durationMs / 1000).toFixed(1)}s`);
+    } else if (elapsed) {
+      parts.push(running ? `已用时 ${elapsed}` : elapsed);
+    }
+    if (c.model) tips.push(`模型：${c.model}`);
+  } else if (elapsed) {
+    parts.push(running ? `已用时 ${elapsed}` : `用时 ${elapsed}`);
+  }
+  return <p className={'turn-cost-note' + (running ? ' is-running' : '')} title={tips.join('\n') || undefined}>
+    {running && <i className="trace-live-dot" aria-hidden="true" />}
+    {parts.join(' · ')}
+  </p>;
+}
+
 function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, onSelect, collapsed, toggleSidebar, balance, balanceLoading, refreshBalance, onOptimisticJob }) {
   const [saving, setSaving] = useState(false);
   const [handoffTarget, setHandoffTarget] = useState(null);
@@ -604,19 +659,42 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const workspaceId = boundWorkspaceId || (needsImportedWorkspace ? view.importWorkspaceId : view.workspaceId);
   const scrollKey = 'scroll/' + agent + '/' + (native?.id || threadId || workspaceId);
   const pinningBottom = useRef(false);
+  const lastPinnedTop = useRef(0);
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const dragDepthRef = useRef(0);
   const pinToBottom = useCallback(() => {
     const node = scrollBody.current;
     if (!node) return;
     pinningBottom.current = true;
     node.scrollTop = node.scrollHeight;
+    lastPinnedTop.current = node.scrollTop;
+    setShowJumpBottom(false);
     requestAnimationFrame(() => {
       pinningBottom.current = false;
     });
   }, []);
   const handleNativeScrollMode = useCallback(mode => {
-    if (mode === 'prepend') followBottom.current = false;
-    else followBottom.current = true;
+    if (mode === 'prepend') {
+      followBottom.current = false;
+      setShowJumpBottom(true);
+    } else {
+      followBottom.current = true;
+      setShowJumpBottom(false);
+    }
   }, []);
+  useEffect(() => {
+    const onEscStop = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector('dialog[open], .quick-switcher-backdrop, .composer-popover')) return;
+      if (job && inProgress.includes(job.state) && job.state !== 'stopping') {
+        event.preventDefault();
+        void perform(() => api.cancel(job.id));
+      }
+    };
+    window.addEventListener('keydown', onEscStop);
+    return () => window.removeEventListener('keydown', onEscStop);
+  }, [job, perform]);
   useLayoutEffect(() => {
     const node = scrollBody.current;
     if (!node) return;
@@ -683,9 +761,9 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     ? (catalogModel.variantIds[effectiveEffort] || catalogModel.variantIds[catalogModel.defaultEffort] || modelId)
     : null;
   const settings = resolvedVariantId
-    ? { modelId: resolvedVariantId, effort: undefined, write, review: write ? review : undefined, followUp: write ? followUp : false }
+    ? { modelId: resolvedVariantId, effort: undefined, write, review: write ? review : 'request-review', followUp: write ? followUp : false }
     : { modelId: modelId || undefined, effort: supportedEffort && effort ? effort : undefined,
-        write, review: write ? review : undefined, followUp: write ? followUp : false };
+        write, review: write ? review : 'request-review', followUp: write ? followUp : false };
   const retryWithNewPermission = job?.prompt && (Boolean(job.write) !== write || (write && (previousReview ?? 'request-review') !== review));
   const canSend = Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && (view.prompt.trim() || attachments.length)
     && (handoff ? snapshot.connections[target]?.automatic : connection.automatic || desktopTransfer)
@@ -707,10 +785,14 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   async function submit(event, overridePrompt) {
     event?.preventDefault?.();
     const isOverride = typeof overridePrompt === 'string' && overridePrompt.trim().length > 0;
+    const codexFollowUpReady = agent !== 'codex' || !followUp || !write || snapshot.connections.antigravity?.automatic;
+    const handoffFollowUpReady = target !== 'codex' || !handoffFollowUp || snapshot.connections.antigravity?.automatic;
     const canSubmitNow = isOverride
-      ? Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && (handoff ? snapshot.connections[target]?.automatic : connection.automatic || desktopTransfer))
+      ? Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked
+          && (handoff ? snapshot.connections[target]?.automatic && handoffFollowUpReady : (connection.automatic || desktopTransfer) && codexFollowUpReady))
       : canSend;
-    if (!canSubmitNow || saving) return;
+    if (!canSubmitNow || saving) return false;
+    const viewScope = { workspaceId: view.workspaceId, taskId: view.taskId };
     const files = activeWorkspace?.knowledge || [];
     const message = isOverride
       ? overridePrompt.trim()
@@ -761,9 +843,10 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           setHandoffTitle('');
           setHandoffWrite(false);
           setHandoffFollowUp(false);
-          change({ prompt: '', attachments: [], taskId: job ? view.taskId : child.parentId });
+          change({ prompt: '', attachments: [], taskId: job ? viewScope.taskId : child.parentId }, viewScope);
+          return true;
         }
-        return;
+        return false;
       }
       const submitted = await perform(() => job
         ? api.continueAgent(job.id, prompt, settings)
@@ -773,18 +856,23 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       if (submitted) {
         sentTurn.current = submitted.id;
         onOptimisticJob?.(submitted);
-        change({ prompt: '', attachments: [], terminalTab: false, ...(job ? {} : { taskId: submitted.id, workspaceId: submitted.workspaceId }) });
+        change({ prompt: '', attachments: [], terminalTab: false, ...(job ? {} : { taskId: submitted.id, workspaceId: submitted.workspaceId }) }, viewScope);
         requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+        return true;
       }
+      return false;
     } finally { setSaving(false); }
   }
 
   async function retryTurn() {
-    if (saving) return;
-    if (!retryWithNewPermission) return perform(() => api.retry(job.id));
+    if (saving || !job) return;
+    if (retryWithNewPermission && !connection.automatic) return;
+    if (retryWithNewPermission && agent === 'codex' && followUp && write && !snapshot.connections.antigravity?.automatic) return;
     setSaving(true);
     try {
-      const next = await perform(() => api.continueAgent(job.id, job.prompt, settings));
+      const next = retryWithNewPermission
+        ? await perform(() => api.continueAgent(job.id, job.prompt, settings))
+        : await perform(() => api.retry(job.id));
       if (next) {
         sentTurn.current = next.id;
         onOptimisticJob?.(next);
@@ -844,7 +932,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     };
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerCancelOrUp => onPointerUp(onPointerCancelOrUp));
+    window.addEventListener('pointercancel', onPointerUp);
   }, [sidebarWidth]);
 
   useEffect(() => {
@@ -888,10 +976,12 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     const composed = draft
       ? `选择 ${option.id}（${option.label}）\n\n${draft}`
       : `选择 ${option.id}（${option.label}）`;
-    const readyToSend = Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && connection.automatic);
+    const readyToSend = Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && connection.automatic
+      && (agent !== 'codex' || !followUp || !write || snapshot.connections.antigravity?.automatic));
     if (readyToSend) {
-      setDismissedChoiceKey(choiceKey);
-      void submit(null, composed);
+      void submit(null, composed).then(ok => {
+        if (ok) setDismissedChoiceKey(choiceKey);
+      });
     } else {
       change({ prompt: composed });
       requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
@@ -909,10 +999,59 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     const created = await perform(() => api.pickWorkspace(agent));
     if (created?.id) selectNewChatProject(created.id);
   };
+  const handleDropFiles = async event => {
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDraggingFiles(false);
+    const files = [...(event.dataTransfer?.files || [])];
+    if (!files.length) return;
+    await perform(async () => {
+      const read = [];
+      for (const file of files) {
+        if (file.size > 200_000) throw new Error(`文件过大（超过 200KB）：${file.name}`);
+        const text = await file.text();
+        read.push({ name: file.name, text });
+      }
+      const combined = [...attachments, ...read];
+      if (combined.length > 8) throw new Error('一条消息最多添加 8 个附件');
+      if (combined.reduce((sum, item) => sum + item.text.length, 0) > 11000) throw new Error('附件文本过长，请缩短内容或分条发送');
+      change({ attachments: combined });
+    });
+  };
+  const statusPillLabel = job?.state === 'stopping' ? '正在停止…'
+    : job?.state === 'queued' ? '排队等待执行…'
+    : job?.state === 'approval' ? '等待你的审批…'
+    : job?.state === 'permission' ? '等待写入授权…'
+    : '';
+  const sessionCredits = useMemo(() => {
+    if (agent !== 'codebuddy') return null;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const sc = turns[i]?.cost?.sessionCredits;
+      if (typeof sc === 'number' && Number.isFinite(sc)) return Math.round(sc * 10000) / 10000;
+    }
+    return null;
+  }, [agent, turns]);
   const composerElement = (
     <>
       {!connection.automatic && !desktopTransfer && !handoff && <div className="agent-setup" role="status"><span>{setup}</span><Button icon={Settings2} onClick={openSettings}>打开设置</Button></div>}
-      <form className="agent-composer" onSubmit={submit}>
+      <form className={'agent-composer' + (draggingFiles ? ' is-dragging-files' : '')} onSubmit={submit}
+        onDragEnter={event => {
+          if (!event.dataTransfer?.types?.includes('Files')) return;
+          event.preventDefault();
+          dragDepthRef.current += 1;
+          setDraggingFiles(true);
+        }}
+        onDragOver={event => {
+          if (!event.dataTransfer?.types?.includes('Files')) return;
+          event.preventDefault();
+        }}
+        onDragLeave={() => {
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDraggingFiles(false);
+        }}
+        onDrop={handleDropFiles}>
+        {draggingFiles && <div className="composer-drop-overlay" aria-hidden="true">松开以添加文本附件</div>}
+        {statusPillLabel && <div className="composer-status-pill" role="status"><i className="trace-live-dot" aria-hidden="true" />{statusPillLabel}</div>}
         {!hasTranscript && !desktopTransfer && (
           <ComposerProjectPicker
             agent={agent}
@@ -956,7 +1095,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               : '描述任务，由 Antigravity 规划、实现与验证…')}
           value={view.prompt} maxLength={12000} onChange={event => change({ prompt: event.target.value })} onKeyDown={event => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.altKey) {
+            if (event.altKey && !event.ctrlKey && !event.metaKey) {
               event.preventDefault();
               const el = event.currentTarget;
               const start = el.selectionStart ?? el.value.length;
@@ -965,7 +1104,9 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               if (next.length <= 12000) {
                 change({ prompt: next });
                 requestAnimationFrame(() => {
-                  try { el.setSelectionRange(start + 1, start + 1); } catch {}
+                  try {
+                    if (el.isConnected && document.activeElement === el) el.setSelectionRange(start + 1, start + 1);
+                  } catch {}
                 });
               }
               return;
@@ -979,6 +1120,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           ready={connection.automatic} antigravityReady={snapshot.connections.antigravity.automatic}
           executor={connection.cli}
           running={Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping')}
+          stopping={job?.state === 'stopping'}
           onStop={() => job && perform(() => api.cancel(job.id))}
           {...{ change, saveModel, savePermission, handoff, saving, canSend, perform, catalog, desktopTransfer, desktopAutoSend }} />
       </form>
@@ -997,6 +1139,11 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         {agent === 'codex' && hasTranscript && activeWorkspace && <GitStatus workspaceId={activeWorkspace?.id} job={job} />}
       </div>
       <div className="native-titlebar-actions">
+        {sessionCredits !== null && (
+          <span className="session-credit-pill" title={`当前 CodeBuddy 会话累计消耗 ${sessionCredits.toLocaleString('zh-CN', { maximumFractionDigits: 4 })} 积分`}>
+            会话 {sessionCredits.toLocaleString('zh-CN', { maximumFractionDigits: 4 })} 积分
+          </span>
+        )}
         <AgentBalanceBadge
           agent={agent}
           name={providers[agent]}
@@ -1041,10 +1188,22 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     >
       {hasTranscript ? <>
         <div className="agent-workspace-body" key={scrollKey} ref={scrollBody} tabIndex={0} role="region" aria-label="对话内容"
+          onWheel={event => {
+            if (event.deltaY < 0) {
+              followBottom.current = false;
+              setShowJumpBottom(true);
+            }
+          }}
+          onTouchMove={() => {
+            followBottom.current = false;
+            setShowJumpBottom(true);
+          }}
           onScroll={event => {
-            if (pinningBottom.current) return;
             const node = event.currentTarget;
-            followBottom.current = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
+            if (pinningBottom.current && Math.abs(node.scrollTop - lastPinnedTop.current) <= 4) return;
+            const atBottom = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
+            followBottom.current = atBottom;
+            setShowJumpBottom(prev => prev === !atBottom ? prev : !atBottom);
           }}>
           {timelineError && <p role="alert">{timelineError}</p>}
           <EngineView job={job} blocks={blocksByTurn.get(job?.id) || []} artifactBlocks={blocks} view={view} change={change} perform={perform}
@@ -1057,13 +1216,19 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               const turnBlocks = blocksByTurn.get(turn.id) || [];
               const artifacts = agent === 'claude' ? turnBlocks.filter(block => block.kind === 'artifact') : [];
               return <section className="chat-turn" key={turn.id}>
-              <ChatMessage agent={agent} role="user" text={turn.prompt} />
+              <ChatMessage agent={agent} role="user" text={turn.prompt} copy={copyResponse}
+                onEdit={text => {
+                  change({ prompt: text });
+                  requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+                }}
+                onResend={!sendingBlocked && canSend === false ? undefined : (!sendingBlocked ? (text => void submit(null, text)) : undefined)} />
               <ExecutionTrace engine={agent} blocks={turnBlocks} started={turn.started} finished={turn.updated} running={inProgress.includes(turn.state)} />
               <ChatMessage agent={agent} name={providers[agent]} text={turn.output} copy={copyResponse} streaming={inProgress.includes(turn.state)}>
                 {turn.permissionNotice && <p className="inline-notice" role="status">{turn.permissionNotice}</p>}
                 {turn.error && <p className="inline-notice">{turn.error}</p>}
                 {!turn.output && !turn.error && <p className="muted">{turn.state === 'running' ? '正在生成结果…' : states[turn.state]?.[0]}</p>}
               </ChatMessage>
+              <TurnMetaLine turn={turn} agent={agent} running={inProgress.includes(turn.state)} />
               <RunBlocks engine={agent} blocks={artifacts} onArtifact={artifact => change({ artifact })} />
               <ChangeSummary
                 files={localChanges[index].files}
@@ -1081,6 +1246,22 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             </div>}
           </EngineView>
         </div>
+        {showJumpBottom && (
+          <button
+            type="button"
+            className={'jump-bottom-btn' + (sendingBlocked ? ' is-streaming' : '')}
+            onClick={() => {
+              followBottom.current = true;
+              setShowJumpBottom(false);
+              scrollBody.current?.scrollTo({ top: scrollBody.current.scrollHeight, behavior: 'smooth' });
+            }}
+            aria-label="滚动到最新消息"
+          >
+            {sendingBlocked && <i className="trace-live-dot" aria-hidden="true" />}
+            <span>{sendingBlocked ? '正在输出 · 回到底部' : '回到底部'}</span>
+            <ArrowDown size={13} aria-hidden="true" />
+          </button>
+        )}
         <div className="agent-composer-area">{composerElement}</div>
       </> : <div className="agent-workspace-body welcome-stage">
         <div className="welcome-hero">
@@ -1172,6 +1353,7 @@ function App() {
   const [balances, setBalances] = useState({});
   const [balanceLoading, setBalanceLoading] = useState({});
   const [form, setForm] = useState(null);
+  const [quickOpen, setQuickOpen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [events, setEvents] = useState([]);
   const [collapsed,setCollapsed]=useState(false);
@@ -1189,25 +1371,27 @@ function App() {
   const contextKey=workspaceKey+'/'+(currentTask||'new');
   const context=useWorkbench(s=>s.byContext[contextKey]);
   const agentView=agent?{...agentDefaults,...context,taskId:currentTask,workspaceId:projectKey}:null;
-  const changeAgentView=useCallback((target,patch)=>{
+  const changeAgentView=useCallback((target,patch,scope)=>{
     const options = projectsFor(snapshot, target);
     const remembered = recalled('project/' + target).id;
     const prevProject = options.find(item => item.id === remembered)?.id
       || snapshot?.workspaces?.find(item => item.id === remembered)?.id
       || options[0]?.id
       || '';
-    const nextProject=patch.workspaceId??prevProject;
+    const originProject = scope?.workspaceId ?? prevProject;
+    const nextProject=patch.workspaceId??originProject;
     const key=target+'/'+nextProject;
     const current=recalled(key).taskId||null;
-    const fromKey = target + '/' + prevProject;
-    const fromTask = recalled(fromKey).taskId || 'new';
+    const fromKey = target + '/' + originProject;
+    const fromTask = scope ? (scope.taskId || 'new') : (recalled(fromKey).taskId || 'new');
+    const stillOnOrigin = !scope || (prevProject === originProject && (recalled(fromKey).taskId || null) === (scope.taskId || null));
     const {taskId,workspaceId,...rest}=patch;
-    if(workspaceId!==undefined){
+    if(workspaceId!==undefined && stillOnOrigin){
       remember('project/'+target,{id:workspaceId});
       void api.preferences({ agentProject: { agent: target, workspaceId } }).catch(() => {});
     }
-    if(taskId!==undefined)remember(key,{taskId});
-    remember(key+'/'+(taskId===undefined?current||'new':taskId||'new'),rest);
+    if(taskId!==undefined && stillOnOrigin)remember(key,{taskId});
+    remember(key+'/'+(taskId===undefined?(stillOnOrigin?current||'new':fromTask):taskId||'new'),rest);
     if(taskId && rest.prompt==='')remember(fromKey+'/'+fromTask,{prompt:'',attachments:[]});
   },[snapshot]);
   const onNav = useCallback((next, project) => {
@@ -1325,22 +1509,32 @@ function App() {
 
   useEffect(() => {
     const shortcut = event => {
-      if (!event.ctrlKey || event.altKey || event.shiftKey || event.repeat || form || selected) return;
-      if (event.key.toLowerCase() === 'n') {
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || event.altKey || event.shiftKey || event.repeat) return;
+      const lower = event.key.toLowerCase();
+      if (lower === 'k') {
+        event.preventDefault();
+        setQuickOpen(prev => !prev);
+        return;
+      }
+      if (form || selected || quickOpen) return;
+      if (lower === 'n') {
         const tag = event.target?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
+        const inComposer = Boolean(event.target?.closest?.('.agent-composer'));
+        if (!inComposer && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable)) return;
         event.preventDefault();
         if (agent) {
           changeAgentView(agent, { taskId: null });
           requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
         } else setForm({});
+        return;
       }
       const target = Object.keys(providers)[Number(event.key) - 1];
       if (target) { event.preventDefault(); onNav(target); }
     };
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [agent, form, selected, onNav, changeAgentView]);
+  }, [agent, form, selected, quickOpen, onNav, changeAgentView]);
 
   const loadBalances = useCallback(async (force = false) => {
     setBalanceLoading(prev => ({ ...prev, all: true }));
@@ -1372,7 +1566,7 @@ function App() {
     return () => clearInterval(timer);
   }, [hasSnapshot, loadBalances]);
 
-  if (authNeeded && !isDesktop) return <div className="web-auth-screen">
+  if (authNeeded && !isDesktop) return <div className="app-shell" data-engine="claude"><div className="web-auth-screen">
     <Layers3 size={32} />
     <strong>TrioDock 网页控制台</strong>
     <p className="muted">请输入本地后端启动时打印（或桌面端设置页中复制）的 64 位访问令牌。</p>
@@ -1406,7 +1600,7 @@ function App() {
       <Button variant="primary">进入看板</Button>
     </form>
     {authError && <p className="inline-notice" role="alert">{authError}</p>}
-  </div>;
+  </div></div>;
   if (!snapshot) return <div className="loading"><Layers3 size={30} /><strong>TrioDock</strong><p>{isDesktop ? '正在加载工作台…' : '正在连接本地后端服务…'}</p></div>;
   const pick = scope => perform(() => api.pickWorkspace(typeof scope === 'string' ? scope : undefined));
   const select = id => { setEvents([]); setSelected(id); };
@@ -1437,7 +1631,7 @@ function App() {
         {isDesktop && <div className="window-actions"><button aria-label="最小化" onClick={() => api.chrome('min')}><Minus size={14} /></button><button aria-label="最大化或还原" onClick={() => api.chrome('max')}><Square size={12} /></button><button aria-label="关闭窗口" className="close" onClick={() => api.chrome('close')}><X size={16} /></button></div>}
       </header>}
       <main key={page}>
-        {agent && <AgentWorkspace agent={agent} snapshot={snapshot} view={agentView} change={patch => changeAgentView(agent, patch)} perform={perform} openSettings={() => onNav('settings')} onSelect={select} collapsed={collapsed} toggleSidebar={toggleSidebar} balance={balances[agent]} balanceLoading={Boolean(balanceLoading[agent] || balanceLoading.all)} refreshBalance={refreshBalance} onOptimisticJob={upsertJob} />}
+        {agent && <AgentWorkspace agent={agent} snapshot={snapshot} view={agentView} change={(patch, scope) => changeAgentView(agent, patch, scope)} perform={perform} openSettings={() => onNav('settings')} onSelect={select} collapsed={collapsed} toggleSidebar={toggleSidebar} balance={balances[agent]} balanceLoading={Boolean(balanceLoading[agent] || balanceLoading.all)} refreshBalance={refreshBalance} onOptimisticJob={upsertJob} />}
         {page === 'board' && <ProgressBoard snapshot={snapshot} workspace={workspace} perform={perform} />}
         {page === 'flow' && <WorkflowPage {...{ snapshot, workspace, perform, balances }} onCreate={initial => setForm({ initial })} onSelect={select} open={onNav} settings={() => onNav('settings')} />}
         {page === 'agents' && <section className="page"><div className="page-heading"><div><h1>Agent</h1><p>查看各 Agent 的连接、余额额度与当前执行情况。</p></div><Button icon={RotateCcw} disabled={Boolean(balanceLoading.all)} onClick={() => loadBalances(true)}>{balanceLoading.all ? '刷新中…' : '刷新全部余额'}</Button></div><AgentCards snapshot={snapshot} open={onNav} connect={connect} openSettings={() => onNav('settings')} balances={balances} />
@@ -1449,6 +1643,21 @@ function App() {
     {form && <CreateTask snapshot={snapshot} initial={form.initial} workspace={workspace} onClose={() => setForm(null)} perform={perform}
       onSubmit={job => { setForm(null); setPage('flow'); if (job) select(job.id); }} />}
     {agentTask && <Detail key={selected} job={agentTask} jobs={snapshot.jobs} events={events} perform={perform} onSelect={select} onClose={() => setSelected(null)} allowManualOpen={!agent} />}
+    <QuickSwitcher
+      open={quickOpen}
+      onClose={() => setQuickOpen(false)}
+      snapshot={snapshot}
+      agent={agent}
+      onOpenConversation={openConversation}
+      onNewChat={() => {
+        if (agent) {
+          changeAgentView(agent, { taskId: null });
+          requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+        } else setForm({});
+      }}
+      onNav={onNav}
+      onRefreshBalances={() => void loadBalances(true)}
+    />
   </div></NoticeContext.Provider>;
 }
 

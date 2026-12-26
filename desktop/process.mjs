@@ -44,7 +44,10 @@ export function worker(file, args, { cwd, env, onMessage, onDiagnostic }) {
   done.catch(() => {});
   const handle = {
     done,
-    send(value) { child.stdin.write(`${JSON.stringify(value)}\n`); },
+    send(value) {
+      if (child.stdin.destroyed || child.stdin.writableEnded) return;
+      child.stdin.write(`${JSON.stringify(value)}\n`);
+    },
     end() { child.stdin.end(); },
     stop() { return stopping ??= terminate(); },
   };

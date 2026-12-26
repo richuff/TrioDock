@@ -32,16 +32,19 @@ export async function runAntigravityAcp(file, job, context, mcp) {
       const reply = result => { try { proc.send({ jsonrpc: '2.0', id, result }); } catch {} };
       if (method === 'session/request_permission' && id !== undefined && params?.sessionId === sessionId) {
         const call = params.toolCall || {};
-        const allow = params.options?.find(option => option.kind === 'allow_once');
-        const reject = params.options?.find(option => option.kind === 'reject_once');
+        const allow = params.options?.find(option => option.kind === 'allow_once')
+          || params.options?.find(option => option.kind === 'allow_always');
+        const reject = params.options?.find(option => option.kind === 'reject_once')
+          || params.options?.find(option => option.kind === 'reject_always');
         const respond = (accepted, fromUser = false) => {
           if (!accepted && fromUser) userRejected = true;
           const choice = accepted ? allow : reject;
           reply({ outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
         };
-        const prohibited = (!job.write && ['edit', 'delete', 'move', 'execute'].includes(call.kind))
-          || (job.policy?.commands === 'deny' && call.kind === 'execute') || call.kind === 'switch_mode'
-          || (call.kind === 'fetch' && (!job.write || job.policy?.network === 'deny'));
+        const kind = String(call.kind || '').toLowerCase();
+        const prohibited = (!job.write && ['edit', 'delete', 'move', 'execute'].includes(kind))
+          || (job.policy?.commands === 'deny' && kind === 'execute') || kind === 'switch_mode'
+          || (kind === 'fetch' && (!job.write || job.policy?.network === 'deny'));
         if (closing || !allow || prohibited) return respond(false, false);
         context.approval({ requestId: String(id), method, command: call.title || call.name,
           reason: JSON.stringify(call.rawInput ?? call.locations ?? {}), cwd: job.cwd }, decision => respond(decision, true));
@@ -68,7 +71,7 @@ export async function runAntigravityAcp(file, job, context, mcp) {
         context.stream.put('tool:' + key, { kind: 'tool', callId: key, name: call.title || call.name || 'tool',
           input: call.rawInput ?? null, output: { text: detail }, failed: call.status === 'failed' });
         context.log('step', call.title || call.name || 'tool');
-        for (const part of update.content || []) if (part.type === 'diff') {
+        for (const part of (Array.isArray(update.content) ? update.content : [])) if (part.type === 'diff') {
           context.stream.put(key + ':' + part.path, { kind: 'diff', path: part.path, binary: false,
             change: part.oldText == null ? 'created' : 'edited', before: part.oldText ?? '', after: part.newText ?? '' });
         }

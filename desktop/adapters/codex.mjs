@@ -92,7 +92,9 @@ export async function runCodex(file, job, context, mcp, profile) {
   const process = (context.launch || worker)(file, args, {
     cwd: job.cwd, env: codexEnvironment(profile),
     onMessage(message) {
-      const { id, method, params = {} } = message;
+      const id = message.id;
+      const method = message.method;
+      const params = message.params && typeof message.params === 'object' ? message.params : {};
       if (method && id === undefined) context.onNotification?.(method, params);
       if (method) context.stream?.codex(method, params);
       if (method === 'command/exec/outputDelta') terminals.onOutput(params);
@@ -211,7 +213,7 @@ export async function runCodex(file, job, context, mcp, profile) {
     }), exited]);
     turnId = started.turn.id;
     const turn = await Promise.race([finished, exited]);
-    if (turn.status !== 'completed') throw new Error(turn.error?.message || `Codex：${turn.status}`);
+    if (!turn || turn.status !== 'completed') throw new Error(turn?.error?.message || `Codex：${turn?.status || '未收到完成状态'}`);
     for (const item of turn.items || []) context.stream.codex('item/completed', { item });
     return turn.items?.filter(item => item.type === 'agentMessage').map(item => item.text).join('\n') || [...completedMessages.values()].join('\n') || output;
   } finally {

@@ -6,7 +6,7 @@ export function QuestionChoiceCard({ choice, disabled, hasDraft, onPick, onDismi
   if (!choice?.options?.length) return null;
 
   function handleKeyDown(event) {
-    if (disabled || event.target?.closest?.('input, textarea, select')) return;
+    if (disabled || event.ctrlKey || event.metaKey || event.altKey || event.target?.closest?.('input, textarea, select')) return;
     const key = event.key.toUpperCase();
     const matched = choice.options.find(opt => opt.id.toUpperCase() === key);
     if (matched) {

@@ -40,10 +40,15 @@ export function FilePreview({ file, activeWorkspace }) {
   const fileType = useMemo(() => getFileType(filePath), [filePath]);
   const [data, setData] = useState({ loading: true, content: '', dataUrl: '', resolvedPath: '', fromDisk: false, fromAttachment: false });
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef(null);
+  useEffect(() => () => { if (copyTimerRef.current) clearTimeout(copyTimerRef.current); }, []);
 
   useEffect(() => {
     let active = true;
-    if (!filePath) return;
+    if (!filePath) {
+      setData({ loading: false, content: '', dataUrl: '', resolvedPath: '', fromDisk: false, fromAttachment: false });
+      return;
+    }
 
     if (isVirtual) {
       setData({
@@ -104,7 +109,8 @@ export function FilePreview({ file, activeWorkspace }) {
         await navigator.clipboard.writeText(data.content);
       }
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
     } catch (e) {
       console.error(e);
     }
@@ -210,7 +216,13 @@ export function FilePreview({ file, activeWorkspace }) {
           </div>
         )}
 
-        {!data.loading && !data.content && !data.dataUrl && (
+        {!data.loading && fileType === 'image' && !data.dataUrl && (
+          <div className="file-preview-empty muted small-text">
+            <AlertCircle size={15} /> 暂未读取到图片预览数据。
+          </div>
+        )}
+
+        {!data.loading && !data.content && !data.dataUrl && fileType !== 'image' && (
           <div className="file-preview-empty muted small-text">
             <AlertCircle size={15} /> 暂未读取到文件正文内容。
           </div>

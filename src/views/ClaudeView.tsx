@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { ArtifactPanel } from '../components/ArtifactPanel';
 import { Approval, TraceViewContext } from '../components/RunBlocks';
 
@@ -8,12 +8,15 @@ const MAX_PANEL_RATIO = 0.58;
 
 export function ClaudeView({ job, blocks = [], perform, artifactBlocks = [], view = {}, change, defaultPanelWidth, onCommitPanelWidth, children }) {
   const splitRef = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { dragCleanupRef.current?.(); }, []);
   const artifacts = artifactBlocks.filter(b => b.kind === 'artifact');
   const selected = artifacts.find(b => b.id === view.artifact);
   const rawWidth = view.panelWidth || defaultPanelWidth || DEFAULT_PANEL_WIDTH;
 
   const handleDividerPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
+    dragCleanupRef.current?.();
     const container = splitRef.current;
     const startX = event.clientX;
     const containerWidth = container?.getBoundingClientRect().width || window.innerWidth;
@@ -28,18 +31,24 @@ export function ClaudeView({ job, blocks = [], perform, artifactBlocks = [], vie
       change({ panelWidth: next });
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       document.body.classList.remove('resizing');
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      dragCleanupRef.current = null;
+    };
+
+    const onUp = () => {
+      cleanup();
       onCommitPanelWidth?.(latestWidth);
     };
 
+    dragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
-  }, [change, rawWidth]);
+  }, [change, onCommitPanelWidth, rawWidth]);
 
   return (
     <TraceViewContext.Provider value={{ engine: 'claude', defaultExpanded: false }}>
