@@ -1,4 +1,5 @@
 import { worker } from '../process.mjs';
+import { createTurnTextAccumulator } from './stream-text.mjs';
 
 const maxResult = 120000;
 const redact = (text, key) => (key ? String(text).replaceAll(key, '[REDACTED]') : String(text));
@@ -30,7 +31,7 @@ export async function runClaude(file, job, context, key, mcp) {
     throw new Error('Windows 下 Claude Code 请选择 claude.exe（不支持 .cmd/.bat/.ps1 包装脚本）');
   }
   let result;
-  let output = '';
+  const textAcc = createTurnTextAccumulator(maxResult);
   const effectiveReview = job.review ?? job.policy?.review;
   const fullAccess = Boolean(job.write && job.policy?.access === 'full-access');
   const autoApprove = Boolean(job.write && effectiveReview === 'auto');
@@ -118,13 +119,23 @@ export async function runClaude(file, job, context, key, mcp) {
         context.session(message.session_id);
         context.resumeSupport?.(true, 'stream-json');
       }
-      if (message.type === 'stream_event' && message.event?.delta?.type === 'text_delta') {
-        output = (output + message.event.delta.text).slice(-maxResult);
-        context.output(output);
+      if (message.type === 'stream_event') {
+        if (message.event?.type === 'message_start') {
+          textAcc.startMessage(message.event?.message?.id);
+        }
+        if (message.event?.delta?.type === 'text_delta') {
+          const next = textAcc.appendDelta(message.event.delta.text);
+          if (next !== null) context.output(next);
+        }
       }
       if (message.type === 'assistant') {
-        for (const item of message.message?.content || []) {
+        const content = message.message?.content || [];
+        const completed = textAcc.completeAssistant(message.message?.id, content);
+        if (completed !== null) context.output(completed);
+        let sawToolUse = false;
+        for (const item of content) {
           if (item.type === 'tool_use') {
+            sawToolUse = true;
             context.log('step', item.name);
             const target = item.input?.file_path || item.input?.path;
             if (['Write', 'Edit', 'MultiEdit'].includes(item.name) && typeof target === 'string') {
@@ -132,6 +143,7 @@ export async function runClaude(file, job, context, key, mcp) {
             }
           }
         }
+        if (sawToolUse && completed === null) textAcc.markTurnBoundary();
       }
       if (message.type === 'result') {
         result = message;
@@ -164,7 +176,7 @@ export async function runClaude(file, job, context, key, mcp) {
       throw new Error(redact(detail, key));
     }
     context.resumeSupport?.(true, 'stream-json');
-    return result.result || output;
+    return result.result || textAcc.value();
   } finally {
     if (resultTimer) clearTimeout(resultTimer);
     try { proc.end(); } catch {}

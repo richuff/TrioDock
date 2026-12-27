@@ -1,4 +1,5 @@
 import { nodeScriptExecutable, worker } from '../process.mjs';
+import { createTurnTextAccumulator } from './stream-text.mjs';
 
 const maxResult = 120000;
 
@@ -43,8 +44,7 @@ export async function runCodeBuddy(file, job, context, mcp) {
   }
 
   let result;
-  let output = '';
-  let sawDelta = false;
+  const textAcc = createTurnTextAccumulator(maxResult);
   const effectiveReview = job.review ?? job.policy?.review;
   const fullAccess = Boolean(job.write && job.policy?.access === 'full-access');
   const autoApprove = Boolean(job.write && effectiveReview === 'auto');
@@ -84,18 +84,23 @@ export async function runCodeBuddy(file, job, context, mcp) {
         context.session(message.session_id);
         context.resumeSupport?.(true, 'stream-json');
       }
-      if (message.type === 'stream_event' && message.event?.delta?.type === 'text_delta') {
-        sawDelta = true;
-        output = (output + message.event.delta.text).slice(-maxResult);
-        context.output(output);
+      if (message.type === 'stream_event') {
+        if (message.event?.type === 'message_start') {
+          textAcc.startMessage(message.event?.message?.id);
+        }
+        if (message.event?.delta?.type === 'text_delta') {
+          const next = textAcc.appendDelta(message.event.delta.text);
+          if (next !== null) context.output(next);
+        }
       }
       if (message.type === 'assistant') {
-        for (const item of message.message?.content || []) {
-          if (item.type === 'text' && !sawDelta && item.text) {
-            output = String(item.text).slice(-maxResult);
-            context.output(output);
-          }
+        const content = message.message?.content || [];
+        const completed = textAcc.completeAssistant(message.message?.id, content);
+        if (completed !== null) context.output(completed);
+        let sawToolUse = false;
+        for (const item of content) {
           if (item.type === 'tool_use') {
+            sawToolUse = true;
             context.log('step', item.name);
             const target = item.input?.file_path || item.input?.path;
             if (['Write', 'Edit', 'MultiEdit'].includes(item.name) && typeof target === 'string') {
@@ -103,6 +108,7 @@ export async function runCodeBuddy(file, job, context, mcp) {
             }
           }
         }
+        if (sawToolUse && completed === null) textAcc.markTurnBoundary();
       }
       if (message.type === 'result') {
         result = message;
@@ -131,7 +137,7 @@ export async function runCodeBuddy(file, job, context, mcp) {
       throw new Error(detail);
     }
     context.resumeSupport?.(true, 'stream-json');
-    return result?.result || output;
+    return result?.result || textAcc.value();
   } finally {
     if (resultTimer) clearTimeout(resultTimer);
     try { proc.end(); } catch {}

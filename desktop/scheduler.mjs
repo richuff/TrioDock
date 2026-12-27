@@ -276,7 +276,7 @@ export class Scheduler {
         (active.agent === 'codex' && job.agent === 'codex') ||
         (job.conversationId && active.conversationId === job.conversationId) || (active.workspaceId === job.workspaceId && (job.write || active.write)));
       if (conflicts) continue;
-      const worker = { job, approvals: [], canceled: false, lastOutput: 0, output: '' };
+      const worker = { job, approvals: [], canceled: false, lastOutput: 0, output: '', outputTimer: null, pendingOutput: false };
       this.workers.set(job.id, worker);
       worker.done = this.start(worker);
     }
@@ -329,6 +329,27 @@ export class Scheduler {
       this.store.event(id, kind, text);
       this.changed();
     };
+    const flushMs = Math.max(0, Number(this.outputFlushMs ?? 120));
+    const clearOutputTimer = () => {
+      if (worker.outputTimer) {
+        clearTimeout(worker.outputTimer);
+        worker.outputTimer = null;
+      }
+      worker.pendingOutput = false;
+    };
+    const flushOutput = () => {
+      if (worker.outputTimer) {
+        clearTimeout(worker.outputTimer);
+        worker.outputTimer = null;
+      }
+      if (!worker.pendingOutput || worker.canceled || this.closed || this.workers.get(id) !== worker) {
+        worker.pendingOutput = false;
+        return;
+      }
+      worker.pendingOutput = false;
+      worker.lastOutput = Date.now();
+      this.update(id, { output: worker.output });
+    };
     try {
       const command = this.commands()[worker.job.agent];
       if (!command) throw new Error(worker.job.agent === 'codex' ? '请在设置中配置并登录 TrioDock 的独立 Codex 执行器' : '找不到命令行，请在设置中测试连接或选择可执行文件');
@@ -345,10 +366,18 @@ export class Scheduler {
         packagedRuntime: Boolean(this.packagedRuntime),
         session: sessionId => { if (sessionId) this.update(id, { sessionId }); },
         output: output => {
-          worker.output = output;
-          if (Date.now() - worker.lastOutput < 250) return;
-          worker.lastOutput = Date.now();
-          this.update(id, { output });
+          if (worker.canceled || this.closed) return;
+          const next = typeof output === 'string' ? output : String(output ?? '');
+          if (next === worker.output && !worker.pendingOutput) return;
+          worker.output = next;
+          worker.pendingOutput = true;
+          const elapsed = Date.now() - worker.lastOutput;
+          if (elapsed >= flushMs) {
+            flushOutput();
+          } else if (!worker.outputTimer) {
+            worker.outputTimer = setTimeout(flushOutput, Math.max(1, flushMs - elapsed));
+            worker.outputTimer.unref?.();
+          }
         },
         cancel: callback => {
           worker.cancel = callback;
@@ -356,13 +385,22 @@ export class Scheduler {
         },
         approval: (detail, reply) => {
           if (worker.canceled || this.closed) return reply(false);
+          const hadPendingOutput = worker.pendingOutput;
+          if (hadPendingOutput) {
+            clearOutputTimer();
+            worker.lastOutput = Date.now();
+          }
           const requestId = [id, worker.job.attempt || 0, detail.requestId ?? randomUUID()].join('/');
           const action = detail.method.includes('fileChange') ? { kind: 'patch', files: detail.grantRoot ? [detail.grantRoot] : [] }
             : { kind: 'tool', name: detail.method, arguments: { ...detail } };
           const record = state => stream.put('approval:' + requestId, { kind: 'approval', requestId, action, state });
           record('pending');
           worker.approvals.push({ detail: { ...detail, requestId }, reply, record });
-          this.update(id, { state: 'approval', approval: worker.approvals[0].detail }, '等待你的审批');
+          this.update(id, {
+            state: 'approval',
+            approval: worker.approvals[0].detail,
+            ...(hadPendingOutput ? { output: worker.output } : {}),
+          }, '等待你的审批');
           this.notify?.({ kind: 'approval', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: detail.command || detail.method });
         },
       };
@@ -391,15 +429,18 @@ export class Scheduler {
       if (job.agent === 'opencode') output = await runOpenCode(command, externalPrompt, context, this.taskMcp(job));
       if (job.agent === 'codebuddy') output = await runCodeBuddy(command, externalPrompt, context, this.taskMcp(job));
       if (worker.canceled) return;
+      clearOutputTimer();
       const changes = job.isolated && job.write ? await this.collectChanges(job, log) : '';
       if (!worker.canceled) this.finish(job, output, changes);
     } catch (error) {
+      clearOutputTimer();
       if (!worker.canceled) {
         this.update(id, { state: 'failed', error: error.message, output: worker.output, approval: null }, error.message);
         this.notify?.({ kind: 'failed', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: error.message });
       }
     } finally {
       clearTimeout(worker.timer);
+      clearOutputTimer();
       for (const pending of worker.approvals.splice(0)) {
         pending.record('expired');
         try { pending.reply(false); } catch {}
@@ -492,6 +533,11 @@ export class Scheduler {
     if (worker.cancelPromise) return worker.cancelPromise;
     worker.canceled = true;
     worker.stopReason = reason;
+    if (worker.outputTimer) {
+      clearTimeout(worker.outputTimer);
+      worker.outputTimer = null;
+    }
+    worker.pendingOutput = false;
     this.update(id, { state: 'stopping', approval: null }, '正在取消');
     for (const approval of worker.approvals.splice(0)) {
       approval.record('expired');

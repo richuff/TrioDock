@@ -1,4 +1,5 @@
 import { worker } from '../process.mjs';
+import { appendStreamSegment } from './stream-text.mjs';
 
 export const agyDenyRule = /(?:matches |blocked by |explicit )[^\r\n]{0,60}deny rule/i;
 const agyDenyNotice = '该操作命中了 Antigravity 的拒绝规则。请检查执行器对应的命令或文件规则。';
@@ -9,6 +10,7 @@ export async function runAntigravityAcp(file, job, context, mcp) {
   let sessionId;
   let nextId = 0;
   let output = '';
+  let needsBreak = false;
   let userRejected = false;
   let closing = false;
   const maxResult = 120000;
@@ -59,10 +61,12 @@ export async function runAntigravityAcp(file, job, context, mcp) {
       if (!update) return;
       if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
         context.stream.text('response', update.content.text);
-        output = (output + update.content.text).slice(-maxResult);
+        output = appendStreamSegment(output, update.content.text, needsBreak, maxResult);
+        if (update.content.text) needsBreak = false;
         context.output(output);
       }
       if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+        if (update.sessionUpdate === 'tool_call' && output) needsBreak = true;
         const key = update.toolCallId;
         const call = { ...tools.get(key), ...update };
         tools.set(key, call);

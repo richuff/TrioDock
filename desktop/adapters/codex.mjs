@@ -75,6 +75,7 @@ export async function runCodex(file, job, context, mcp, profile) {
   let nextId = 0;
   let output = '';
   const completedMessages = new Map();
+  const streamedMessages = new Map();
   let completed;
   const finished = new Promise(resolve => { completed = resolve; });
   const pending = new Map();
@@ -135,11 +136,17 @@ export async function runCodex(file, job, context, mcp, profile) {
       }
       if (method === 'item/completed' && params.item?.type === 'agentMessage' && typeof params.item.text === 'string') {
         completedMessages.set(params.item.id, params.item.text);
-        context.output([...completedMessages.values()].join('\n').slice(-maxResult));
+        streamedMessages.set(params.item.id, params.item.text);
+        context.output([...streamedMessages.values()].join('\n\n').slice(-maxResult));
       }
       if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
         output = (output + params.delta).slice(-maxResult);
-        context.output(output);
+        if (params.itemId) {
+          streamedMessages.set(params.itemId, (streamedMessages.get(params.itemId) || '') + params.delta);
+          context.output([...streamedMessages.values()].join('\n\n').slice(-maxResult));
+        } else {
+          context.output(output);
+        }
       } else if (method === 'item/started' && params.item?.type !== 'agentMessage') {
         context.log('step', params.item?.command || params.item?.type);
       } else if (method === 'item/commandExecution/outputDelta') {

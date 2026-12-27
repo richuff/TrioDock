@@ -8,8 +8,14 @@ import { detectSelfDelegation as detectBackendSelf, extractEngineAlias } from '.
 import { detectSelfDelegation as detectFrontendSelf } from '../src/state/delegation.js';
 import { getReadMarker } from '../src/state/conversations.js';
 import { Store } from '../desktop/store.mjs';
+import { Scheduler } from '../desktop/scheduler.mjs';
+import { runCodeBuddy } from '../desktop/adapters/codebuddy.mjs';
+import { runClaude } from '../desktop/adapters/claude.mjs';
+import { createTurnTextAccumulator, appendStreamSegment } from '../desktop/adapters/stream-text.mjs';
 import { ProgressHub } from '../server/hub.mjs';
 import { createTrioDockService } from '../server/service.mjs';
+import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 
 test('matchToken safely returns false when expected token is missing or malformed', () => {
   const validHex = 'a'.repeat(64);
@@ -101,5 +107,142 @@ test('service.readFile blocks percent-encoded path traversal outside authorized 
   } finally {
     await service.stop();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Scheduler trailing-flushes throttled streaming output before tool silence, approval, and finish', async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'triodock-stream-flush-')));
+  const store = new Store(':memory:');
+  const workspaceId = randomUUID();
+  store.set('workspaces', [{ id: workspaceId, path: dir, name: 'stream-flush', shared: [] }]);
+
+  let emitMsg;
+  let finishProc;
+  const scheduler = new Scheduler(store, {
+    outputFlushMs: 60,
+    changed() {},
+    commands: () => ({ codebuddy: 'D:\\codebuddy.mjs', claude: 'D:\\claude.exe' }),
+    taskMcp() {},
+    releaseMcp() {},
+    claudeKey: () => 'sk-test',
+    launch: (_cmd, _args, opts) => {
+      emitMsg = opts.onMessage;
+      let resolveDone;
+      const done = new Promise(resolve => { resolveDone = resolve; });
+      finishProc = () => resolveDone({ code: 0, diagnostic: '' });
+      return {
+        done,
+        send() {},
+        end() {},
+        stop() { resolveDone({ code: 0, diagnostic: '' }); },
+      };
+    },
+  });
+  t.after(async () => { await scheduler.stopAll(); store.db.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  const waitFor = async (predicate, timeoutMs = 1500) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (predicate()) return;
+      await new Promise(r => setTimeout(r, 10));
+    }
+    throw new Error('waitFor timed out');
+  };
+
+  // 1) Reproduces mid-word truncation ("我先查一下 Com") followed by long tool silence
+  const job = scheduler.submit({ agent: 'codebuddy', workspaceId, title: 'ComfyUI cleanup', prompt: 'cleanup', write: false });
+  await waitFor(() => store.job(job.id)?.state === 'running' && typeof emitMsg === 'function');
+
+  emitMsg({ type: 'system', subtype: 'init', session_id: 'cb-flush-1' });
+  emitMsg({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } });
+  emitMsg({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '我先查一下 Com' } } });
+  assert.equal(store.job(job.id).output, '我先查一下 Com');
+
+  // Remaining deltas arrive within < 60ms, then model runs tools silently
+  emitMsg({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'fyUI 的安装位置和' } } });
+  emitMsg({ type: 'stream_event', event: { delta: { type: 'text_delta', text: ' D 盘内容，确认清楚再动手。' } } });
+  assert.equal(store.job(job.id).output, '我先查一下 Com');
+
+  // Trailing timer MUST flush the complete sentence while job is still running
+  await waitFor(() => store.job(job.id).output === '我先查一下 ComfyUI 的安装位置和 D 盘内容，确认清楚再动手。', 600);
+  assert.equal(store.job(job.id).state, 'running');
+
+  // Multi-turn step 2 must separate cleanly with blank line and trailing-flush too
+  emitMsg({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: '我先查一下 ComfyUI 的安装位置和 D 盘内容，确认清楚再动手。' }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'dir D:\\' } }] } });
+  emitMsg({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm2' } } });
+  emitMsg({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '已确认' } } });
+  emitMsg({ type: 'stream_event', event: { delta: { type: 'text_delta', text: '准备删除。' } } });
+  await waitFor(() => store.job(job.id).output === '我先查一下 ComfyUI 的安装位置和 D 盘内容，确认清楚再动手。\n\n已确认准备删除。', 600);
+
+  // Finish cleanly right after a buffered delta; trailing timer must NOT overwrite final result
+  emitMsg({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'stale-tail' } } });
+  emitMsg({ type: 'result', subtype: 'success', is_error: false, result: '最终清理报告' });
+  finishProc();
+  await waitFor(() => store.job(job.id).state === 'done', 600);
+  await new Promise(r => setTimeout(r, 110));
+  assert.equal(store.job(job.id).output, '最终清理报告');
+
+  // 2) Pending output flushes immediately when entering approval state
+  emitMsg = null;
+  const claudeJob = scheduler.submit({ agent: 'claude', workspaceId, title: 'Edit file', prompt: 'edit', write: true, review: 'request-review' });
+  await waitFor(() => store.job(claudeJob.id)?.state === 'running' && typeof emitMsg === 'function');
+  emitMsg({ type: 'system', subtype: 'init', session_id: 'cl-flush-1' });
+  emitMsg({ type: 'stream_event', event: { type: 'message_start', message: { id: 'cm1' } } });
+  emitMsg({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'Preparing' } } });
+  emitMsg({ type: 'stream_event', event: { delta: { type: 'text_delta', text: ' write to a.txt' } } });
+  emitMsg({
+    type: 'control_request',
+    request_id: 'req-flush-1',
+    request: { subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'tu1', input: { file_path: 'a.txt' }, description: 'Write a.txt' },
+  });
+  assert.equal(store.job(claudeJob.id).state, 'approval');
+  assert.equal(store.job(claudeJob.id).output, 'Preparing write to a.txt');
+  await scheduler.cancel(claudeJob.id, 'done testing');
+  assert.equal(store.job(claudeJob.id).state, 'canceled');
+});
+
+test('createTurnTextAccumulator and adapters separate multi-step turns and reconcile assistant text without sawDelta lockout', async () => {
+  const acc = createTurnTextAccumulator();
+  acc.startMessage('m1');
+  assert.equal(acc.appendDelta('Step 1'), 'Step 1');
+  // Duplicate assistant frame with same id must not duplicate text
+  assert.equal(acc.completeAssistant('m1', [{ type: 'text', text: 'Step 1 complete.' }]), 'Step 1 complete.');
+  assert.equal(acc.completeAssistant('m1', [{ type: 'text', text: 'Step 1 complete.' }]), 'Step 1 complete.');
+  // Step 2 arrives via assistant frame only (no text_delta) — must NOT be blocked
+  assert.equal(acc.completeAssistant('m2', [{ type: 'text', text: 'Step 2 without deltas.' }]), 'Step 1 complete.\n\nStep 2 without deltas.');
+  // Step 3 streams via deltas
+  acc.startMessage('m3');
+  assert.equal(acc.appendDelta('\nStep 3'), 'Step 1 complete.\n\nStep 2 without deltas.\n\nStep 3');
+
+  assert.equal(appendStreamSegment('Checked D:', 'Deleting now.', true), 'Checked D:\n\nDeleting now.');
+  assert.equal(appendStreamSegment('Checked D:\n', 'Deleting now.', true), 'Checked D:\n\nDeleting now.');
+  assert.equal(appendStreamSegment('Checked D:', ' more', false), 'Checked D: more');
+
+  // Verify runCodeBuddy + runClaude both emit multi-turn separated outputs and fallback when result.result is empty
+  for (const runner of [
+    (opts) => runCodeBuddy('D:\\cb.mjs', { cwd: tmpdir(), prompt: 'p', write: false }, { ...opts, nodePath: 'D:\\node.exe' }),
+    (opts) => runClaude('D:\\claude.exe', { cwd: tmpdir(), prompt: 'p', write: false }, opts, ''),
+  ]) {
+    const outputs = [];
+    const finalOut = await runner({
+      launch: (_cmd, _args, opts) => {
+        queueMicrotask(() => {
+          opts.onMessage({ type: 'system', subtype: 'init', session_id: 's1' });
+          opts.onMessage({ type: 'stream_event', event: { type: 'message_start', message: { id: 'a1' } } });
+          opts.onMessage({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'First step.' } } });
+          opts.onMessage({ type: 'assistant', message: { id: 'a1', content: [{ type: 'text', text: 'First step.' }, { type: 'tool_use', id: 't1', name: 'Read', input: {} }] } });
+          opts.onMessage({ type: 'assistant', message: { id: 'a2', content: [{ type: 'text', text: 'Second step via assistant only.' }] } });
+          opts.onMessage({ type: 'result', subtype: 'success', is_error: false, result: '' });
+        });
+        return { done: Promise.resolve({ code: 0, diagnostic: '' }), send() {}, end() {}, stop() {} };
+      },
+      stream: { claude() {} },
+      session() {},
+      output: text => outputs.push(text),
+      log() {},
+      cancel() {},
+    });
+    assert.equal(finalOut, 'First step.\n\nSecond step via assistant only.');
+    assert.equal(outputs.at(-1), 'First step.\n\nSecond step via assistant only.');
   }
 });

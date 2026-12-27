@@ -1,4 +1,5 @@
 import { worker } from '../process.mjs';
+import { appendStreamSegment } from './stream-text.mjs';
 
 const maxResult = 120000;
 
@@ -12,6 +13,7 @@ export async function runOpenCode(file, job, context, mcp) {
   let sessionId;
   let nextId = 0;
   let output = '';
+  let needsBreak = false;
   let userRejected = false;
   let closing = false;
   const effectiveReview = job.review ?? job.policy?.review;
@@ -75,11 +77,13 @@ export async function runOpenCode(file, job, context, mcp) {
       if (!update) return;
       if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' && typeof update.content.text === 'string') {
         context.stream?.text?.('response', update.content.text);
-        output = (output + update.content.text).slice(-maxResult);
+        output = appendStreamSegment(output, update.content.text, needsBreak, maxResult);
+        if (update.content.text) needsBreak = false;
         context.output(output);
       } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text' && typeof update.content.text === 'string') {
         context.stream?.opencode?.({ type: 'reasoning', sessionID: sessionId, part: { id: 'thought', text: update.content.text } });
       } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+        if (update.sessionUpdate === 'tool_call' && output) needsBreak = true;
         const key = update.toolCallId || 'tool';
         const call = { ...tools.get(key), ...update };
         tools.set(key, call);

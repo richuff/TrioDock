@@ -1,10 +1,12 @@
 import { worker } from '../process.mjs';
 import { agyDenyRule, runAntigravityAcp } from './antigravity-acp.mjs';
+import { appendStreamSegment } from './stream-text.mjs';
 const maxResult = 120000;
 export async function runAntigravity(file, job, context, mcp) {
   if (job.write || job.resumeTransport === 'acp' || (!job.resumeSessionId && mcp)) return runAntigravityAcp(file, job, context, mcp);
   let result;
   let output = '';
+  let lastResponseStep = null;
   let blocked = false;
   let ruleNotice = false;
   const noteReadOnly = text => {
@@ -34,7 +36,10 @@ export async function runAntigravity(file, job, context, mcp) {
         const step = message.step_update;
         if (!step || typeof step !== 'object') return;
         if (step.step_type === 'agent_response' && step.text_delta) {
-          output = (output + step.text_delta).slice(-maxResult);
+          const stepKey = step.step_index ?? null;
+          const needsBreak = lastResponseStep !== null && stepKey !== null && stepKey !== lastResponseStep;
+          if (stepKey !== null) lastResponseStep = stepKey;
+          output = appendStreamSegment(output, step.text_delta, needsBreak, maxResult);
           context.output(output);
         } else if (step.step_type === 'tool' && step.state === 'DONE') {
           const detail = step.tool_info?.output;
