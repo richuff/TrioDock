@@ -21,10 +21,12 @@ export function extractCodeBuddyTurnCost(result, isFreshSession = false) {
   const inputTokens = Number.isFinite(rawUsage?.input_tokens) ? rawUsage.input_tokens : null;
   const outputTokens = Number.isFinite(rawUsage?.output_tokens) ? rawUsage.output_tokens : null;
   const cacheReadTokens = Number.isFinite(rawUsage?.cache_read_input_tokens) ? rawUsage.cache_read_input_tokens : null;
+  const cacheWriteTokens = Number.isFinite(rawUsage?.cache_creation_input_tokens) ? rawUsage.cache_creation_input_tokens : null;
   const sessionCredits = sessionTotal?.hasCredits && typeof sessionTotal.credits === 'number' && Number.isFinite(sessionTotal.credits)
     ? round4(sessionTotal.credits)
     : null;
   const durationMs = Number.isFinite(result.duration_ms) ? result.duration_ms : null;
+  const durationApiMs = Number.isFinite(result.duration_api_ms) ? result.duration_api_ms : null;
   if (credits === null && inputTokens === null && outputTokens === null) return null;
   return {
     credits,
@@ -33,6 +35,9 @@ export function extractCodeBuddyTurnCost(result, isFreshSession = false) {
     inputTokens,
     outputTokens,
     cacheReadTokens,
+    ...(cacheWriteTokens !== null ? { cacheWriteTokens } : {}),
+    ...(durationApiMs !== null ? { durationApiMs } : {}),
+    inputIncludesCache: true,
     durationMs,
     model: result.modelUsage && typeof result.modelUsage === 'object' ? Object.keys(result.modelUsage)[0] || null : null,
   };

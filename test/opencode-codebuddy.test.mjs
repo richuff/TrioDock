@@ -420,6 +420,7 @@ test('extractCodeBuddyTurnCost reads exact per-turn credits and persists via con
     inputTokens: 12000,
     outputTokens: 450,
     cacheReadTokens: 800,
+    inputIncludesCache: true,
     durationMs: 4250,
     model: 'glm-5.4',
   });

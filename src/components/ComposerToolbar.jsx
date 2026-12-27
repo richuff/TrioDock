@@ -4,6 +4,7 @@ import {
   FilePlus2, FileText, Hand, Image as ImageIcon, Lock, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, Square, X,
 } from 'lucide-react';
 import { api } from '../client/api';
+import { formatThroughput, formatTtft } from '../state/telemetry';
 
 const claudeEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 const claudeFallbackModels = [
@@ -211,7 +212,7 @@ function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
 export function ComposerToolbar({
   agent, name, view, change, saveModel, savePermission, handoff, handoffWrite = false, workspace,
   antigravityReady, ready, executor, catalog, saving, canSend, perform,
-  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop,
+  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop, telemetry,
 }) {
   const [open, setOpen] = useState('');
   const [attaching, setAttaching] = useState(false);
@@ -405,6 +406,44 @@ export function ComposerToolbar({
             </>}
         </div>}
       </div>
+      {!desktopTransfer && telemetry?.hasAny && (() => {
+        const ttftText = formatTtft(telemetry.ttftMs);
+        const tpsText = formatThroughput(telemetry.throughputTps, telemetry.throughputEstimated);
+        const cacheText = telemetry.cacheReadPct !== null ? `${telemetry.cacheReadPct}%` : '';
+        if (!ttftText && !tpsText && !cacheText) return null;
+        const fmtCount = n => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+        const tips = [];
+        if (ttftText) tips.push(`首字延迟：${ttftText}${telemetry.ttftLive ? '（等待首字中）' : ''}`);
+        if (tpsText) tips.push(`生成吞吐：${tpsText}${telemetry.throughputEstimated ? '（估算）' : '（实测）'}`);
+        if (cacheText) {
+          const detail = telemetry.totalPromptInput > 0
+            ? `（${fmtCount(telemetry.totalCacheRead)} / ${fmtCount(telemetry.totalPromptInput)} tokens）`
+            : '';
+          tips.push(`累计缓存读：${cacheText}${detail}`);
+        }
+        return (
+          <div className="composer-telemetry" role="status" aria-live="off" title={tips.join(' · ')}>
+            {ttftText && (
+              <span className={`composer-tel-item is-ttft${telemetry.ttftLive ? ' is-live' : ''}`}>
+                <span className="composer-tel-label">首字</span>
+                <strong className="composer-tel-val">{ttftText}</strong>
+              </span>
+            )}
+            {tpsText && (
+              <span className="composer-tel-item is-tps">
+                <span className="composer-tel-label">吞吐</span>
+                <strong className="composer-tel-val">{tpsText}</strong>
+              </span>
+            )}
+            {cacheText && (
+              <span className="composer-tel-item is-cache">
+                <span className="composer-tel-label">累计缓存读</span>
+                <strong className="composer-tel-val">{cacheText}</strong>
+              </span>
+            )}
+          </div>
+        );
+      })()}
       <div className="composer-control composer-model">
         <div className="model-trigger-group">
           <button ref={modelButton} className="composer-trigger model-trigger" type="button" aria-label="选择模型" title={modelTitle}

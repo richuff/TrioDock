@@ -153,6 +153,17 @@ export async function runCodex(file, job, context, mcp, profile) {
         context.log('command', params.delta);
       } else if (method === 'item/completed' && params.item?.type === 'fileChange') {
         for (const change of params.item.changes || []) context.log('file', change.path);
+      } else if (method === 'thread/tokenUsage/updated') {
+        const usage = params.tokenUsage?.last || params.tokenUsage?.total || params.usage;
+        if (usage && typeof usage === 'object') {
+          const inputTokens = Number.isFinite(usage.inputTokens ?? usage.input_tokens) ? Number(usage.inputTokens ?? usage.input_tokens) : null;
+          const outputTokens = Number.isFinite(usage.outputTokens ?? usage.output_tokens) ? Number(usage.outputTokens ?? usage.output_tokens) : null;
+          const cacheReadTokens = Number.isFinite(usage.cachedInputTokens ?? usage.cached_input_tokens ?? usage.cacheReadTokens)
+            ? Number(usage.cachedInputTokens ?? usage.cached_input_tokens ?? usage.cacheReadTokens) : null;
+          if (inputTokens !== null || outputTokens !== null) {
+            context.cost?.({ inputTokens, outputTokens, cacheReadTokens, inputIncludesCache: true });
+          }
+        }
       } else if (method === 'turn/completed') {
         completed(params.turn);
       }

@@ -190,6 +190,14 @@
   background: var(--selection);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
+.sidebar-right-toggle.is-icon-only {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+.sidebar-right-toggle:not(.is-icon-only) {
+  padding: 0 7px;
+}
 .sidebar-right-toggle.has-handoff {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
 }

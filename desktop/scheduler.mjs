@@ -19,6 +19,12 @@ const taskInput = z.object({
   write: z.boolean().optional(), followUp: z.boolean().optional(),
 });
 const retryable = ['failed', 'interrupted', 'canceled'];
+const CJK_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF\u3040-\u30FF]/g;
+function estimateTokens(text) {
+  if (typeof text !== 'string' || !text) return 0;
+  const cjk = (text.match(CJK_RE) || []).length;
+  return Math.max(1, Math.round(cjk * 0.72 + (text.length - cjk) * 0.28));
+}
 
 export class Scheduler {
   workers = new Map();
@@ -276,7 +282,10 @@ export class Scheduler {
         (active.agent === 'codex' && job.agent === 'codex') ||
         (job.conversationId && active.conversationId === job.conversationId) || (active.workspaceId === job.workspaceId && (job.write || active.write)));
       if (conflicts) continue;
-      const worker = { job, approvals: [], canceled: false, lastOutput: 0, output: '', outputTimer: null, pendingOutput: false };
+      const worker = {
+        job, approvals: [], canceled: false, lastOutput: 0, output: '', outputTimer: null, pendingOutput: false,
+        runStartedAt: 0, firstTokenAt: null, lastTokenAt: null, prevChunkAt: null, streamActiveMs: 0,
+      };
       this.workers.set(job.id, worker);
       worker.done = this.start(worker);
     }
@@ -337,6 +346,22 @@ export class Scheduler {
       }
       worker.pendingOutput = false;
     };
+    const buildTelemetry = (finalText) => {
+      if (!worker.runStartedAt) return undefined;
+      const text = typeof finalText === 'string' ? finalText : worker.output;
+      const now = Date.now();
+      const ttftMs = worker.firstTokenAt !== null
+        ? Math.max(0, worker.firstTokenAt - worker.runStartedAt)
+        : (text && text.trim() ? Math.max(0, now - worker.runStartedAt) : null);
+      return {
+        startedAt: worker.runStartedAt,
+        ttftMs,
+        streamActiveMs: Math.round(worker.streamActiveMs),
+        durationMs: Math.max(0, now - worker.runStartedAt),
+        outputChars: text ? text.length : 0,
+        estOutputTokens: estimateTokens(text),
+      };
+    };
     const flushOutput = () => {
       if (worker.outputTimer) {
         clearTimeout(worker.outputTimer);
@@ -348,14 +373,15 @@ export class Scheduler {
       }
       worker.pendingOutput = false;
       worker.lastOutput = Date.now();
-      this.update(id, { output: worker.output });
+      this.update(id, { output: worker.output, telemetry: buildTelemetry(worker.output) });
     };
     try {
       const command = this.commands()[worker.job.agent];
       if (!command) throw new Error(worker.job.agent === 'codex' ? '请在设置中配置并登录 TrioDock 的独立 Codex 执行器' : '找不到命令行，请在设置中测试连接或选择可执行文件');
       worker.job = await this.prepare(worker.job);
       if (worker.canceled) return;
-      this.update(id, { state: 'running', started: new Date().toISOString() }, '已开始执行');
+      worker.runStartedAt = Date.now();
+      this.update(id, { state: 'running', started: new Date(worker.runStartedAt).toISOString(), telemetry: buildTelemetry('') }, '已开始执行');
       const context = {
         resumeSupport: (resumable, resumeTransport) => this.update(id, { resumable, resumeTransport }),
         permissionNotice: permissionNotice => this.update(id, { permissionNotice }, permissionNotice),
@@ -369,9 +395,21 @@ export class Scheduler {
           if (worker.canceled || this.closed) return;
           const next = typeof output === 'string' ? output : String(output ?? '');
           if (next === worker.output && !worker.pendingOutput) return;
+          const now = Date.now();
+          if (next.trim()) {
+            if (worker.firstTokenAt === null) {
+              worker.firstTokenAt = now;
+              worker.prevChunkAt = now;
+            } else if (next.length > worker.output.length && worker.prevChunkAt !== null) {
+              const gap = now - worker.prevChunkAt;
+              worker.streamActiveMs += gap <= 2500 ? gap : 80;
+              worker.prevChunkAt = now;
+            }
+            worker.lastTokenAt = now;
+          }
           worker.output = next;
           worker.pendingOutput = true;
-          const elapsed = Date.now() - worker.lastOutput;
+          const elapsed = now - worker.lastOutput;
           if (elapsed >= flushMs) {
             flushOutput();
           } else if (!worker.outputTimer) {
@@ -399,7 +437,7 @@ export class Scheduler {
           this.update(id, {
             state: 'approval',
             approval: worker.approvals[0].detail,
-            ...(hadPendingOutput ? { output: worker.output } : {}),
+            ...(hadPendingOutput ? { output: worker.output, telemetry: buildTelemetry(worker.output) } : {}),
           }, '等待你的审批');
           this.notify?.({ kind: 'approval', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: detail.command || detail.method });
         },
@@ -431,11 +469,11 @@ export class Scheduler {
       if (worker.canceled) return;
       clearOutputTimer();
       const changes = job.isolated && job.write ? await this.collectChanges(job, log) : '';
-      if (!worker.canceled) this.finish(job, output, changes);
+      if (!worker.canceled) this.finish(job, output, changes, buildTelemetry(output));
     } catch (error) {
       clearOutputTimer();
       if (!worker.canceled) {
-        this.update(id, { state: 'failed', error: error.message, output: worker.output, approval: null }, error.message);
+        this.update(id, { state: 'failed', error: error.message, output: worker.output, telemetry: buildTelemetry(worker.output), approval: null }, error.message);
         this.notify?.({ kind: 'failed', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: error.message });
       }
     } finally {
@@ -447,7 +485,7 @@ export class Scheduler {
       }
       this.releaseMcp(id);
       this.workers.delete(id);
-      if (worker.canceled) this.update(id, { state: worker.endState || 'canceled', approval: null, output: worker.output }, worker.stopReason || '任务已取消');
+      if (worker.canceled) this.update(id, { state: worker.endState || 'canceled', approval: null, output: worker.output, telemetry: buildTelemetry(worker.output) }, worker.stopReason || '任务已取消');
       this.pump();
     }
   }
@@ -467,9 +505,15 @@ export class Scheduler {
     }
   }
 
-  finish(job, output, changes) {
+  finish(job, output, changes, telemetry) {
     this.store.transaction(() => {
-      const current = this.store.save({ ...this.store.job(job.id), state: 'done', output: output.slice(0, 120000), approval: null });
+      const current = this.store.save({
+        ...this.store.job(job.id),
+        state: 'done',
+        output: output.slice(0, 120000),
+        ...(telemetry ? { telemetry } : {}),
+        approval: null,
+      });
       this.store.append(current, 'result', { op: 'put', blockId: 'result', block: { kind: 'message', role: 'assistant', content: { text: output } } });
       this.store.append(current, 'done', { op: 'state', state: 'done' });
       this.recordHandoff(current);
@@ -575,7 +619,7 @@ export class Scheduler {
       cwd: resetIsolation ? this.workspace(job.workspaceId).path : job.cwd,
       isolated: resetIsolation ? false : job.isolated,
       ...(resetIsolation ? { baseCommit: null, workspaceWriteInPlace: false } : {}),
-      output: '', error: null, approval: null, permissionNotice: null, cost: null,
+      output: '', error: null, approval: null, permissionNotice: null, cost: null, telemetry: null,
       sessionId: null, resumable: false, started: null, attempt: (job.attempt || 0) + 1,
     }, label);
   }

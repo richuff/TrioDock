@@ -1,3 +1,7 @@
+import { readFile, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 export function appendStreamSegment(current, delta, needsBreak = false, maxResult = 120000) {
   const chunk = typeof delta === 'string' ? delta : '';
   if (!chunk) return current;
@@ -100,3 +104,61 @@ export function createTurnTextAccumulator(maxResult = 120000) {
     },
   };
 }
+
+/**
+ * Best-effort extraction of Antigravity turn token usage (input, cache read, output)
+ * from local brain transcript_full.jsonl after a turn completes.
+ */
+export async function readAntigravityTurnCost(sessionId, sinceMs, home = homedir()) {
+  if (!sessionId || typeof sessionId !== 'string' || !/^[\w-]{1,120}$/.test(sessionId)) return null;
+  const numField = (line, key) => {
+    const idx = line.indexOf(key);
+    if (idx === -1) return null;
+    const n = Number.parseInt(line.slice(idx + key.length, idx + key.length + 16), 10);
+    return Number.isFinite(n) ? n : null;
+  };
+  for (const folder of ['antigravity-cli', 'antigravity']) {
+    const filePath = join(home, '.gemini', folder, 'brain', sessionId, '.system_generated', 'logs', 'transcript_full.jsonl');
+    try {
+      const info = await stat(filePath);
+      if (!info.isFile() || info.size === 0 || info.size > 128 * 1024 * 1024) continue;
+      const raw = await readFile(filePath, 'utf8');
+      let inputTokens = 0;
+      let cacheReadTokens = 0;
+      let outputTokens = 0;
+      let matched = false;
+      let start = 0;
+      while (start < raw.length) {
+        let end = raw.indexOf('\n', start);
+        if (end === -1) end = raw.length;
+        const line = raw.slice(start, end);
+        start = end + 1;
+        if (line.length < 30 || !line.includes('"PLANNER_RESPONSE"')) continue;
+        if (sinceMs) {
+          const tsIdx = line.indexOf('"created_at":"');
+          if (tsIdx !== -1) {
+            const ts = Date.parse(line.slice(tsIdx + 14, tsIdx + 44).split('"')[0]);
+            if (Number.isFinite(ts) && ts + 2000 < sinceMs) continue;
+          }
+        }
+        const inT = numField(line, '"input_tokens":');
+        const cacheT = numField(line, '"cache_read_tokens":');
+        const outT = numField(line, '"output_tokens":');
+        if (inT !== null) { inputTokens += inT; matched = true; }
+        if (cacheT !== null) { cacheReadTokens += cacheT; matched = true; }
+        if (outT !== null) { outputTokens += outT; matched = true; }
+      }
+      if (matched) {
+        return {
+          credits: null,
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          inputIncludesCache: false,
+        };
+      }
+    } catch {}
+  }
+  return null;
+}
+

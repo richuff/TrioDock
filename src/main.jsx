@@ -20,6 +20,7 @@ import { PipelineMap } from './components/PipelineMap';
 import { PipelineEditor } from './components/PipelineEditor';
 import { ComposerToolbar } from './components/ComposerToolbar';
 import { ComposerProjectPicker } from './components/ComposerProjectPicker';
+import { computeSessionTelemetry } from './state/telemetry';
 import { AgentBalanceBadge, AgentBalanceSummary } from './components/AgentBalanceBadge';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import { SlashMenu, filterSlashCommands } from './components/SlashMenu';
@@ -1351,10 +1352,28 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     }
     return null;
   }, [agent, turns]);
+  const [nativeTelemetry, setNativeTelemetry] = useState(null);
+  useEffect(() => { setNativeTelemetry(null); }, [native?.id]);
+  const waitingFirstToken = Boolean(
+    job && ['running', 'approval', 'stopping'].includes(job.state)
+    && !Number.isFinite(job?.telemetry?.ttftMs),
+  );
+  const [liveNow, setLiveNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!waitingFirstToken) return;
+    setLiveNow(Date.now());
+    const timer = setInterval(() => setLiveNow(Date.now()), 120);
+    return () => clearInterval(timer);
+  }, [waitingFirstToken, job?.id]);
+  const composerTelemetry = useMemo(
+    () => computeSessionTelemetry({ agent, turns, nativeTelemetry, nowMs: liveNow }),
+    [agent, turns, nativeTelemetry, liveNow],
+  );
   const sessionUsage = useMemo(() => {
     let totalIn = 0;
     let totalOut = 0;
     let totalCache = 0;
+    let totalPrompt = 0;
     let totalCostUsd = 0;
     let hasTokens = false;
     let hasCostUsd = false;
@@ -1364,12 +1383,17 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       if (Number.isFinite(c.inputTokens)) { totalIn += c.inputTokens; hasTokens = true; }
       if (Number.isFinite(c.outputTokens)) { totalOut += c.outputTokens; hasTokens = true; }
       if (Number.isFinite(c.cacheReadTokens)) totalCache += c.cacheReadTokens;
+      const inc = typeof c.inputIncludesCache === 'boolean' ? c.inputIncludesCache : (agent === 'codebuddy' || agent === 'codex');
+      const inT = Number.isFinite(c.inputTokens) ? c.inputTokens : 0;
+      const cacheR = Number.isFinite(c.cacheReadTokens) ? c.cacheReadTokens : 0;
+      const cacheW = Number.isFinite(c.cacheWriteTokens) ? c.cacheWriteTokens : 0;
+      totalPrompt += inc ? Math.max(inT, cacheR) : (inT + cacheR + cacheW);
       if (typeof c.costUsd === 'number' && Number.isFinite(c.costUsd)) { totalCostUsd += c.costUsd; hasCostUsd = true; }
     }
     if (!hasTokens && !hasCostUsd) return null;
-    const cacheHitPct = totalIn > 0 && totalCache > 0 ? Math.min(100, Math.round((totalCache / totalIn) * 100)) : null;
+    const cacheHitPct = totalPrompt > 0 && totalCache > 0 ? Math.min(100, Math.round((totalCache / totalPrompt) * 100)) : null;
     return { totalIn, totalOut, totalCache, totalCostUsd, hasTokens, hasCostUsd, cacheHitPct };
-  }, [turns]);
+  }, [turns, agent]);
   const [slashIndex, setSlashIndex] = useState(0);
   const [mentionState, setMentionState] = useState({ items: [], loading: false, index: 0 });
   const [mentionDismissed, setMentionDismissed] = useState(null);
@@ -1819,6 +1843,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         <ComposerToolbar key={agent} agent={agent} name={providers[agent]} view={composerView} workspace={activeWorkspace}
           ready={connection.automatic} antigravityReady={snapshot.connections.antigravity.automatic}
           executor={connection.cli}
+          telemetry={composerTelemetry}
           running={Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping')}
           stopping={job?.state === 'stopping'}
           onStop={() => job && perform(() => api.cancel(job.id))}
@@ -1871,15 +1896,15 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         />
         <button
           ref={changesToggle}
-          className={`native-header-btn sidebar-right-toggle${changesOpen ? ' active' : ''}${handoff ? ' has-handoff' : ''}`}
+          className={`native-header-btn sidebar-right-toggle${changesOpen ? ' active' : ''}${handoff ? ' has-handoff' : ''}${!handoff && changeCount === 0 ? ' is-icon-only' : ''}`}
           type="button"
+          aria-label={changesOpen ? '收起右侧边栏' : '打开右侧边栏'}
           aria-controls="conversation-changes-slot"
           aria-expanded={changesOpen}
           title={changesOpen ? '收起右侧边栏' : '打开右侧边栏（审阅 / 接力 / 目录）'}
           onClick={() => change({ changesOpen: !changesOpen })}
         >
-          <PanelRight size={14} aria-hidden="true" />
-          <span>侧边栏</span>
+          <PanelRight size={15} aria-hidden="true" />
           {handoff && <span className="sidebar-toggle-tag">@{providers[target]}</span>}
           {changeCount > 0 && <span className="sidebar-toggle-count">{changeCount}</span>}
         </button>
@@ -1917,7 +1942,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             onCommitPanelWidth={width => void api.preferences({ layout: { artifactWidth: Math.round(width) } }).catch(() => {})}>
             {native && <NativeMessages key={native.id} chat={native} name={providers[agent]} changes={nativeTurns}
               showChanges={(turnId, filePath, mode) => showChanges(turnId, filePath, mode)} copy={copyResponse} scrollBody={scrollBody}
-              onScrollMode={handleNativeScrollMode} />}
+              onScrollMode={handleNativeScrollMode} onTelemetry={setNativeTelemetry} />}
             {turns.map((turn, index) => {
               const turnBlocks = blocksByTurn.get(turn.id) || [];
               const artifacts = agent === 'claude' ? turnBlocks.filter(block => block.kind === 'artifact') : [];

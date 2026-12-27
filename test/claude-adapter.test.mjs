@@ -94,6 +94,7 @@ test('extractClaudeTurnCost extracts USD cost and tokens, and unhandled control_
     inputTokens: 15000,
     outputTokens: 600,
     cacheReadTokens: 4000,
+    inputIncludesCache: false,
     durationMs: 8200,
     model: 'claude-sonnet-4',
   });

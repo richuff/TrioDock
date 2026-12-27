@@ -7,6 +7,7 @@ import { matchToken } from '../desktop/bridge.mjs';
 import { detectSelfDelegation as detectBackendSelf, extractEngineAlias } from '../desktop/delegation.mjs';
 import { detectSelfDelegation as detectFrontendSelf } from '../src/state/delegation.js';
 import { getReadMarker } from '../src/state/conversations.js';
+import { computeSessionTelemetry, formatThroughput, formatTtft } from '../src/state/telemetry.js';
 import { Store } from '../desktop/store.mjs';
 import { Scheduler } from '../desktop/scheduler.mjs';
 import { runCodeBuddy } from '../desktop/adapters/codebuddy.mjs';
@@ -245,4 +246,53 @@ test('createTurnTextAccumulator and adapters separate multi-step turns and recon
     assert.equal(finalOut, 'First step.\n\nSecond step via assistant only.');
     assert.equal(outputs.at(-1), 'First step.\n\nSecond step via assistant only.');
   }
+});
+
+test('computeSessionTelemetry computes live TTFT, exact throughput, and cumulative cache read % across engines', () => {
+  assert.equal(formatTtft(420), '420ms');
+  assert.equal(formatTtft(7800), '7.8s');
+  assert.equal(formatThroughput(169.2, false), '169/s');
+  assert.equal(formatThroughput(84.4, true), '~84/s');
+
+  // Running turn before first token ticks TTFT live
+  const waiting = computeSessionTelemetry({
+    agent: 'antigravity',
+    turns: [{ state: 'running', telemetry: { startedAt: 1000, ttftMs: null, streamActiveMs: 0 } }],
+    nativeTelemetry: { totalInputTokens: 4000, totalCacheReadTokens: 96000, inputIncludesCache: false },
+    nowMs: 3400,
+  });
+  assert.equal(waiting.ttftMs, 2400);
+  assert.equal(waiting.ttftLive, true);
+  assert.equal(waiting.cacheReadPct, 96);
+
+  // Completed CodeBuddy turns (inputTokens includes cacheReadTokens)
+  const cbDone = computeSessionTelemetry({
+    agent: 'codebuddy',
+    turns: [
+      {
+        agent: 'codebuddy', state: 'done',
+        telemetry: { ttftMs: 1850, streamActiveMs: 4000, durationMs: 30000 },
+        cost: { inputTokens: 100000, cacheReadTokens: 92000, outputTokens: 676, inputIncludesCache: true, durationMs: 30000 },
+      },
+    ],
+  });
+  assert.equal(cbDone.ttftMs, 1850);
+  assert.equal(cbDone.ttftLive, false);
+  assert.equal(Math.round(cbDone.throughputTps), 169);
+  assert.equal(cbDone.throughputEstimated, false);
+  assert.equal(cbDone.cacheReadPct, 92);
+
+  // Claude turns (inputTokens excludes cacheReadTokens + cacheWriteTokens)
+  const claudeDone = computeSessionTelemetry({
+    agent: 'claude',
+    turns: [
+      {
+        agent: 'claude', state: 'done',
+        telemetry: { ttftMs: 900, streamActiveMs: 2000 },
+        cost: { inputTokens: 2000, cacheReadTokens: 48000, cacheWriteTokens: 0, outputTokens: 250, inputIncludesCache: false },
+      },
+    ],
+  });
+  assert.equal(claudeDone.cacheReadPct, 96);
+  assert.equal(Math.round(claudeDone.throughputTps), 125);
 });

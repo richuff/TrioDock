@@ -10,10 +10,12 @@ export function extractClaudeTurnCost(result) {
   const inputTokens = Number.isFinite(usage?.input_tokens) ? usage.input_tokens : null;
   const outputTokens = Number.isFinite(usage?.output_tokens) ? usage.output_tokens : null;
   const cacheReadTokens = Number.isFinite(usage?.cache_read_input_tokens) ? usage.cache_read_input_tokens : null;
+  const cacheWriteTokens = Number.isFinite(usage?.cache_creation_input_tokens) ? usage.cache_creation_input_tokens : null;
   const costUsd = typeof result.total_cost_usd === 'number' && Number.isFinite(result.total_cost_usd)
     ? Math.round(result.total_cost_usd * 100000) / 100000
     : null;
   const durationMs = Number.isFinite(result.duration_ms) ? result.duration_ms : null;
+  const durationApiMs = Number.isFinite(result.duration_api_ms) ? result.duration_api_ms : null;
   if (costUsd === null && inputTokens === null && outputTokens === null) return null;
   return {
     credits: null,
@@ -21,6 +23,9 @@ export function extractClaudeTurnCost(result) {
     inputTokens,
     outputTokens,
     cacheReadTokens,
+    ...(cacheWriteTokens !== null ? { cacheWriteTokens } : {}),
+    ...(durationApiMs !== null ? { durationApiMs } : {}),
+    inputIncludesCache: false,
     durationMs,
     model: result.modelUsage && typeof result.modelUsage === 'object' ? Object.keys(result.modelUsage)[0] || null : null,
   };

@@ -1,5 +1,5 @@
 import { worker } from '../process.mjs';
-import { appendStreamSegment } from './stream-text.mjs';
+import { appendStreamSegment, readAntigravityTurnCost } from './stream-text.mjs';
 
 export const agyDenyRule = /(?:matches |blocked by |explicit )[^\r\n]{0,60}deny rule/i;
 const agyDenyNotice = '该操作命中了 Antigravity 的拒绝规则。请检查执行器对应的命令或文件规则。';
@@ -146,8 +146,13 @@ export async function runAntigravityAcp(file, job, context, mcp) {
         await request('session/set_config_option', { sessionId, configId: effortOpt.id, value: job.effort });
       }
     }
+    const turnStartedAt = Date.now();
     const done = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: job.prompt }] }, 1200000);
     if (done.stopReason !== 'end_turn' || userRejected) throw new Error(userRejected ? '工具请求被拒绝' : 'Antigravity：' + done.stopReason);
+    if (sessionId && context.cost && !process.env.TRIODOCK_NATIVE_HISTORY_HOME) {
+      const cost = await readAntigravityTurnCost(sessionId, turnStartedAt).catch(() => null);
+      if (cost) context.cost({ ...cost, durationMs: Date.now() - turnStartedAt });
+    }
     return output;
   } finally {
     closing = true;

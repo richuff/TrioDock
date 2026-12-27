@@ -32,14 +32,17 @@ function writeHistoryCache(key, value) {
   nativeHistoryCache.set(key, value);
 }
 
-export function NativeMessages({ chat, name, changes, showChanges, copy, scrollBody, onScrollMode }) {
+export function NativeMessages({ chat, name, changes, showChanges, copy, scrollBody, onScrollMode, onTelemetry }) {
   const cacheKey = `${chat.id}:${chat.updated || ''}`;
   const cachedInitial = readHistoryCache(cacheKey);
-  const [history, setHistory] = useState(() => cachedInitial || { items: [], next: null, partial: false });
+  const [history, setHistory] = useState(() => cachedInitial || { items: [], next: null, partial: false, telemetry: null });
   const [busy, setBusy] = useState(() => !cachedInitial);
   const [error, setError] = useState('');
   const beforePrepend = useRef(null);
   const pendingInitialScroll = useRef(Boolean(cachedInitial));
+  useEffect(() => {
+    onTelemetry?.(cachedInitial?.telemetry || null);
+  }, [cacheKey, onTelemetry]);
   useEffect(() => {
     let canceled = false;
     if (!busy) return;
@@ -55,14 +58,19 @@ export function NativeMessages({ chat, name, changes, showChanges, copy, scrollB
         onScrollMode?.('bottom');
       }
       setHistory(previous => {
-        const merged = { ...page, items: [...page.items, ...previous.items] };
+        const merged = {
+          ...page,
+          telemetry: page.telemetry ?? previous.telemetry ?? null,
+          items: [...page.items, ...previous.items],
+        };
         writeHistoryCache(cacheKey, merged);
+        onTelemetry?.(merged.telemetry || null);
         return merged;
       });
     }).catch(() => { if (!canceled) setError('读取会话记录失败，请重试。'); })
       .finally(() => { if (!canceled) setBusy(false); });
     return () => { canceled = true; };
-  }, [busy, chat.id, cacheKey]);
+  }, [busy, chat.id, cacheKey, onTelemetry]);
 
   useLayoutEffect(() => {
     const previous = beforePrepend.current;

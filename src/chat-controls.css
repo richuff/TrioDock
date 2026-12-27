@@ -30,8 +30,78 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   padding: 10px 13px 9px;
+  container-type: inline-size;
 }
 .agent-composer-footer.composer-toolbar { gap: 7px; padding: 0; border: 0; }
+.composer-telemetry {
+  display: inline-flex;
+  align-items: center;
+  margin-inline: auto;
+  padding: 0 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--muted);
+  user-select: none;
+  flex-shrink: 1;
+}
+.composer-toolbar:has(.composer-telemetry) .composer-model {
+  margin-left: 0;
+}
+.composer-tel-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.composer-tel-item + .composer-tel-item::before {
+  content: '';
+  display: inline-block;
+  width: 1px;
+  height: 11px;
+  margin: 0 6px 0 10px;
+  align-self: center;
+  background: light-dark(rgba(24, 22, 38, 0.14), rgba(255, 255, 255, 0.16));
+  flex-shrink: 0;
+}
+.composer-tel-label {
+  color: var(--muted);
+  font-weight: 450;
+}
+.composer-tel-val {
+  color: var(--ink);
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+.composer-tel-item.is-live .composer-tel-val {
+  color: var(--accent);
+}
+@container (max-width: 660px) {
+  .composer-telemetry {
+    font-size: 11.5px;
+    padding: 0 2px;
+  }
+  .composer-tel-item + .composer-tel-item::before {
+    margin: 0 3px 0 7px;
+  }
+}
+@container (max-width: 540px) {
+  .composer-telemetry .is-tps {
+    display: none;
+  }
+}
+@container (max-width: 440px) {
+  .composer-telemetry {
+    display: none;
+  }
+  .composer-toolbar:has(.composer-telemetry) .composer-model {
+    margin-left: auto;
+  }
+}
 .composer-control { position: relative; min-width: 0; }
 .composer-icon, .composer-trigger, .composer-send {
   display: inline-flex;

@@ -567,6 +567,20 @@ async function readAntigravityLocalTranscript(chat, home) {
     return null;
   }
   const messages = [];
+  let totalInputTokens = 0;
+  let totalCacheReadTokens = 0;
+  let totalOutputTokens = 0;
+  let hasTokenStats = false;
+  let pendingUserTs = 0;
+  let lastTtftMs = null;
+  let prevStepTs = 0;
+  let lastThroughputTps = null;
+  const numField = (line, key) => {
+    const idx = line.indexOf(key);
+    if (idx === -1) return null;
+    const n = Number.parseInt(line.slice(idx + key.length, idx + key.length + 16), 10);
+    return Number.isFinite(n) ? n : null;
+  };
   let start = 0;
   while (start < raw.length) {
     let end = raw.indexOf('\n', start);
@@ -575,14 +589,41 @@ async function readAntigravityLocalTranscript(chat, home) {
     start = end + 1;
     if (line.length < 20) continue;
     const maybeUser = line.includes('"USER_INPUT"');
-    const maybePlanner = !maybeUser && line.includes('"PLANNER_RESPONSE"') && line.includes('"content"');
+    const maybePlanner = !maybeUser && line.includes('"PLANNER_RESPONSE"');
     if (!maybeUser && !maybePlanner) continue;
+    if (maybePlanner && !line.includes('"content"')) {
+      const inT = numField(line, '"input_tokens":');
+      const cacheT = numField(line, '"cache_read_tokens":');
+      const outT = numField(line, '"output_tokens":');
+      if (inT !== null) { totalInputTokens += inT; hasTokenStats = true; }
+      if (cacheT !== null) { totalCacheReadTokens += cacheT; hasTokenStats = true; }
+      if (outT !== null) { totalOutputTokens += outT; hasTokenStats = true; }
+      continue;
+    }
     const record = decode(line);
     if (!record || typeof record !== 'object') continue;
+    const ts = record.created_at ? Date.parse(record.created_at) : NaN;
     if (record.type === 'USER_INPUT' && typeof record.content === 'string') {
       const text = extractAntigravityUserText(record.content);
-      if (text) messages.push({ role: 'user', text });
-    } else if (record.type === 'PLANNER_RESPONSE' && record.source !== 'SYSTEM' && typeof record.content === 'string') {
+      if (text) {
+        messages.push({ role: 'user', text });
+        if (Number.isFinite(ts)) { pendingUserTs = ts; prevStepTs = ts; }
+      }
+    } else if (record.type === 'PLANNER_RESPONSE' && record.source !== 'SYSTEM') {
+      if (Number.isFinite(record.input_tokens)) { totalInputTokens += record.input_tokens; hasTokenStats = true; }
+      if (Number.isFinite(record.cache_read_tokens)) { totalCacheReadTokens += record.cache_read_tokens; hasTokenStats = true; }
+      if (Number.isFinite(record.output_tokens)) { totalOutputTokens += record.output_tokens; hasTokenStats = true; }
+      if (Number.isFinite(ts)) {
+        if (pendingUserTs && ts >= pendingUserTs && ts - pendingUserTs <= 300_000) {
+          lastTtftMs = ts - pendingUserTs;
+          pendingUserTs = 0;
+        }
+        if (prevStepTs && ts > prevStepTs && ts - prevStepTs <= 120_000 && Number.isFinite(record.output_tokens) && record.output_tokens >= 20) {
+          lastThroughputTps = record.output_tokens / ((ts - prevStepTs) / 1000);
+        }
+        prevStepTs = ts;
+      }
+      if (typeof record.content !== 'string') continue;
       const text = record.content.trim();
       if (!text) continue;
       const previous = messages.at(-1);
@@ -596,33 +637,75 @@ async function readAntigravityLocalTranscript(chat, home) {
     }
   }
   if (!messages.length) return null;
+  const promptDenom = totalInputTokens + totalCacheReadTokens;
+  const telemetry = (hasTokenStats || lastTtftMs !== null || lastThroughputTps !== null) ? {
+    totalInputTokens,
+    totalCacheReadTokens,
+    totalOutputTokens,
+    inputIncludesCache: false,
+    cacheReadPct: promptDenom > 0 ? Math.min(100, Math.round((totalCacheReadTokens / promptDenom) * 100)) : null,
+    ttftMs: lastTtftMs,
+    throughputTps: lastThroughputTps,
+    throughputEstimated: true,
+  } : null;
+  const bundle = { messages, telemetry };
   if (agyTranscriptCache.size >= AGY_TRANSCRIPT_MAX) {
     agyTranscriptCache.delete(agyTranscriptCache.keys().next().value);
   }
-  agyTranscriptCache.set(cacheKey, messages);
-  return messages;
+  agyTranscriptCache.set(cacheKey, bundle);
+  return bundle;
+}
+
+function readOpenCodeNativeTelemetry(chat) {
+  if (chat.source !== 'opencode' || !chat.library || !validId(chat.nativeId)) return null;
+  const rows = query(chat.library, "SELECT data FROM session_message WHERE session_id=? AND type='assistant'", [chat.nativeId]);
+  let totalInputTokens = 0;
+  let totalCacheReadTokens = 0;
+  let totalCacheWriteTokens = 0;
+  let totalOutputTokens = 0;
+  let hasStats = false;
+  for (const row of rows) {
+    const data = decode(row.data);
+    const t = data?.tokens;
+    if (!t || typeof t !== 'object') continue;
+    if (Number.isFinite(t.input)) { totalInputTokens += t.input; hasStats = true; }
+    if (Number.isFinite(t.output)) { totalOutputTokens += t.output; hasStats = true; }
+    if (Number.isFinite(t.reasoning)) totalOutputTokens += t.reasoning;
+    if (Number.isFinite(t.cache?.read)) { totalCacheReadTokens += t.cache.read; hasStats = true; }
+    if (Number.isFinite(t.cache?.write)) totalCacheWriteTokens += t.cache.write;
+  }
+  if (!hasStats) return null;
+  const denom = totalInputTokens + totalCacheReadTokens + totalCacheWriteTokens;
+  return {
+    totalInputTokens,
+    totalCacheReadTokens,
+    totalCacheWriteTokens,
+    totalOutputTokens,
+    inputIncludesCache: false,
+    cacheReadPct: denom > 0 ? Math.min(100, Math.round((totalCacheReadTokens / denom) * 100)) : null,
+  };
 }
 
 async function loadAntigravitySession(chat, agy, home) {
   const local = await readAntigravityLocalTranscript(chat, home);
-  if (local?.length) return local;
-  if (!agy || !home) return [];
+  if (local?.messages?.length) return local;
+  if (!agy || !home) return { messages: [], telemetry: null };
 
   const cacheKey = `${chat.source}:${chat.nativeId}`;
   const hit = agyReplayCache.get(cacheKey);
   if (hit) {
     const ttl = hit.messages.length ? AGY_REPLAY_TTL_MS : AGY_REPLAY_MISS_TTL_MS;
-    if (Date.now() - hit.at < ttl) return hit.messages;
+    if (Date.now() - hit.at < ttl) return { messages: hit.messages, telemetry: null };
     agyReplayCache.delete(cacheKey);
   }
 
   if (!(await hasAntigravityConversationStore(chat, home))) {
     agyReplayCache.set(cacheKey, { at: Date.now(), messages: [] });
-    return [];
+    return { messages: [], telemetry: null };
   }
 
   const inflight = agyReplayInFlight.get(cacheKey);
-  if (inflight) return inflight;
+  if (inflight) return { messages: await inflight, telemetry: null };
 
   const task = (async () => {
     const args = ['acp', '--sandbox', '--include-default-customizations=false'];
@@ -684,7 +767,7 @@ async function loadAntigravitySession(chat, agy, home) {
 
   agyReplayInFlight.set(cacheKey, task);
   try {
-    return await task;
+    return { messages: await task, telemetry: null };
   } finally {
     agyReplayInFlight.delete(cacheKey);
   }
@@ -693,13 +776,14 @@ async function loadAntigravitySession(chat, agy, home) {
 export async function readNativeHistory(chat, before, { agy, home } = {}) {
   const antigravity = chat.source.startsWith('agy-');
   if (typeof before === 'number' && before <= 0) {
-    return { items: [], next: null, partial: antigravity };
+    return { items: [], next: null, partial: antigravity, telemetry: null };
   }
-  const replay = antigravity ? await loadAntigravitySession(chat, agy, home) : [];
+  const replay = antigravity ? await loadAntigravitySession(chat, agy, home) : { messages: [], telemetry: null };
+  const telemetry = replay.telemetry || (chat.source === 'opencode' ? readOpenCodeNativeTelemetry(chat) : null);
   const pageSize = 40;
   const page = [];
   let count = 0;
-  for await (const item of replay.length ? replay : transcript(chat)) {
+  for await (const item of replay.messages.length ? replay.messages : transcript(chat)) {
     if (!item) continue;
     page[count % pageSize] = item;
     count++;
@@ -708,7 +792,7 @@ export async function readNativeHistory(chat, before, { agy, home } = {}) {
   // The cursor marks the oldest visible ordinal, so later appends don't move older pages.
   const split = count >= pageSize ? count % pageSize : 0;
   return { items: [...page.slice(split), ...page.slice(0, split)], next: count > pageSize ? count - pageSize : null,
-    partial: antigravity && !replay.length };
+    partial: antigravity && !replay.messages.length, telemetry };
 }
 
 export function readNativeCodexChanges(chat) {
@@ -732,8 +816,8 @@ export async function nativeTranscriptSeed(chat, runtime) {
   const items = [];
   let length = 0;
   const antigravity = chat.source.startsWith('agy-');
-  const replay = antigravity ? await loadAntigravitySession(chat, runtime?.agy, runtime?.home) : [];
-  for await (const item of replay.length ? replay : transcript(chat)) {
+  const replay = antigravity ? await loadAntigravitySession(chat, runtime?.agy, runtime?.home) : { messages: [] };
+  for await (const item of replay.messages.length ? replay.messages : transcript(chat)) {
     if (!item) continue;
     items.push({ role: item.role, text: item.text.slice(-20000) });
     length += items.at(-1).text.length;

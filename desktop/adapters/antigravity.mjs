@@ -1,6 +1,6 @@
 import { worker } from '../process.mjs';
 import { agyDenyRule, runAntigravityAcp } from './antigravity-acp.mjs';
-import { appendStreamSegment } from './stream-text.mjs';
+import { appendStreamSegment, readAntigravityTurnCost } from './stream-text.mjs';
 const maxResult = 120000;
 export async function runAntigravity(file, job, context, mcp) {
   if (job.write || job.resumeTransport === 'acp' || (!job.resumeSessionId && mcp)) return runAntigravityAcp(file, job, context, mcp);
@@ -61,6 +61,7 @@ export async function runAntigravity(file, job, context, mcp) {
   });
   let resultTimer = null;
   context.cancel(() => process.stop());
+  const turnStartedAt = Date.now();
   try {
     try { process.send({ event: 'user', message: { content: `TrioDock 只读任务\n\n${job.prompt}` } }); } catch {}
     const info = await process.done;
@@ -70,6 +71,10 @@ export async function runAntigravity(file, job, context, mcp) {
     }
     context.session(result.conversation_id);
     context.resumeSupport?.(true, 'stream-json');
+    if (result.conversation_id && context.cost && !globalThis.process.env.TRIODOCK_NATIVE_HISTORY_HOME) {
+      const cost = await readAntigravityTurnCost(result.conversation_id, turnStartedAt).catch(() => null);
+      if (cost) context.cost({ ...cost, durationMs: Date.now() - turnStartedAt });
+    }
     return result.response || output;
   } finally {
     if (resultTimer) clearTimeout(resultTimer);
