@@ -214,6 +214,7 @@
   .task-rows,
   .board-column,
   .board-create-form,
+  .board-reports,
   .directory-card,
   .handoff-sidebar-config
 ) {
@@ -227,12 +228,14 @@
     inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.09)),
     0 9px 27px -13px light-dark(rgba(32, 24, 62, 0.10), rgba(4, 2, 12, 0.45));
 }
-.app-shell[data-wallpaper]:not([data-wallpaper='off']) .board-column.is-empty {
+.app-shell[data-wallpaper]:not([data-wallpaper='off']) .board-column.is-empty,
+.app-shell[data-wallpaper]:not([data-wallpaper='off']) .board-empty {
   background: light-dark(
-    color-mix(in srgb, var(--surface) 42%, transparent),
-    color-mix(in srgb, var(--surface) 32%, transparent)
+    color-mix(in srgb, var(--surface) 48%, transparent),
+    color-mix(in srgb, var(--surface) 34%, transparent)
   );
-  border-color: light-dark(rgba(40, 32, 72, 0.10), rgba(255, 255, 255, 0.08));
+  backdrop-filter: blur(14px) saturate(135%);
+  border-color: light-dark(rgba(40, 32, 72, 0.13), rgba(255, 255, 255, 0.11));
   box-shadow: none;
 }
 /* Tier 2 Interactive Cards with Specular Top Bevel */

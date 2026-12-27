@@ -92,7 +92,7 @@ function relativeTime(iso?: string) {
   return new Date(iso).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
 }
 
-export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any; workspace: string; perform: any }) {
+export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }: { snapshot: any; workspace: string; perform: any; onClearWorkspace?: () => void }) {
   const [creating, setCreating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [title, setTitle] = useState('');
@@ -178,12 +178,39 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
   };
 
   const webUrl = serverDetails?.accessUrl || serverDetails?.httpUrl;
+  const totalHubTasks = hub.tasks?.length || 0;
+  const totalHubAgents = hub.agents?.length || 0;
+  const totalHubReports = hub.reports?.length || 0;
+  const hasHiddenHubData = Boolean(
+    wsFilter && (
+      totalHubTasks > visibleTasks.length
+      || totalHubAgents > visibleAgents.length
+      || totalHubReports > visibleReports.length
+    ),
+  );
 
   return <section className="page board-page">
     <div className="page-heading">
-      <div>
+      <div className="board-heading-text">
         <h1>进度看板</h1>
         <p>汇总五个客户端独立窗口的在线状态、任务认领与进度汇报。</p>
+        {selectedWs && (
+          <div className="board-filter-bar" role="status">
+            <span className="board-filter-pill" title={selectedWs.path}>
+              当前筛选工作区：<strong>{selectedWs.name}</strong>
+            </span>
+            {hasHiddenHubData && (
+              <span className="board-filter-hint">
+                全部工作区共有 {totalHubTasks} 项任务、{totalHubAgents} 个工位
+              </span>
+            )}
+            {onClearWorkspace && (
+              <button type="button" className="board-filter-clear" onClick={onClearWorkspace}>
+                查看全部工作区
+              </button>
+            )}
+          </div>
+        )}
       </div>
       <div className="actions board-header-actions">
         {webUrl && <RuiButton variant="secondary" size="sm" onClick={() => perform(() => api.copy(webUrl), '网页看板链接已复制（含本地访问令牌）')}>
@@ -245,9 +272,16 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
           <time><Clock3 size={12} />{relativeTime(agent.lastSeenAt)}</time>
         </footer>
       </RuiCard>)}
-    </div> : <div className="empty board-empty">
-      <RuiEmpty icon="radio" description="尚未收到外部 Agent 的打卡汇报。已配置 TrioDock MCP 的 Claude、Antigravity、Codex、OpenCode 或 CodeBuddy 会话可调用 agent_checkin、claim_task、report_progress 自动出现在这里。" />
-    </div>}
+    </div> : <RuiEmpty
+      className="board-empty"
+      icon="radio"
+      description={wsFilter && totalHubAgents > 0
+        ? `当前工作区「${selectedWs?.name || wsFilter}」暂无 Agent 打卡记录（全部工作区共有 ${totalHubAgents} 个工位）。`
+        : '尚未收到外部 Agent 的打卡汇报。已配置 TrioDock MCP 的 Claude、Antigravity、Codex、OpenCode 或 CodeBuddy 会话可调用 agent_checkin、claim_task、report_progress 自动出现在这里。'}
+      action={wsFilter && totalHubAgents > 0 && onClearWorkspace
+        ? <RuiButton variant="secondary" size="sm" onClick={onClearWorkspace}>查看全部工作区</RuiButton>
+        : undefined}
+    />}
 
     <div className="section-heading"><h2>任务看板</h2></div>
     <div className="board-columns">
@@ -309,6 +343,15 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
         <span className="board-report-text">{cleanBoardText(report.message)}</span>
         {typeof report.progress === 'number' && <span className="board-report-pct">{report.progress}%</span>}
       </li>)}
-    </ol> : <div className="empty"><RuiEmpty icon="inbox" description="暂无进度汇报记录" /></div>}
+    </ol> : <RuiEmpty
+      className="board-empty board-empty--reports"
+      icon="inbox"
+      description={wsFilter && totalHubReports > 0
+        ? `当前工作区「${selectedWs?.name || wsFilter}」暂无进度汇报记录（全部工作区共有 ${totalHubReports} 条记录）。`
+        : '暂无进度汇报记录'}
+      action={wsFilter && totalHubReports > 0 && onClearWorkspace
+        ? <RuiButton variant="secondary" size="sm" onClick={onClearWorkspace}>查看全部工作区</RuiButton>
+        : undefined}
+    />}
   </section>;
 }

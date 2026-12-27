@@ -92,7 +92,17 @@ body:has(.app-shell) {
   color: var(--muted, #65655e);
 }
 .rui-empty {
+  width: 100%;
+  flex: 1 1 auto;
+  background: light-dark(
+    color-mix(in srgb, var(--surface, #fffefa) 72%, var(--side, #f4f0e9)),
+    color-mix(in srgb, var(--surface, #262433) 56%, transparent)
+  );
+  border-color: color-mix(in srgb, var(--line, #e7e3db) 88%, var(--muted, #65655e) 18%);
   color: var(--muted, #65655e);
+}
+.rui-empty__icon {
+  color: color-mix(in srgb, var(--muted, #65655e) 76%, transparent);
 }
 .rui-btn--secondary {
   background: var(--surface, #fffefa);

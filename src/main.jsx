@@ -297,7 +297,7 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
           {Object.entries(pages).filter(([key]) => key !== 'settings').map(([key, meta]) => navItem(key, meta))}
         </nav>
         <div className="workspace-header"><span>工作区</span><button className="icon-button tiny" title="添加工作区" aria-label="添加工作区" onClick={pick}><Plus size={16} /></button></div>
-        <button className={`nav-item project ${!workspace ? 'selected-project' : ''}`} onClick={() => onNav('flow', '')}><Layers3 size={15} />所有工作区</button>
+        <button className={`nav-item project ${!workspace ? 'selected-project' : ''}`} onClick={() => onNav(page === 'board' ? 'board' : 'flow', '')}><Layers3 size={15} />所有工作区</button>
         <div className="workspace-list">{snapshot.workspaces
           .filter(item => !isUtilityDirectory(item.path) || item.manualAgents?.length || item.id === workspace)
           .sort((a, b) => (b.nativeAgents?.length || 0) - (a.nativeAgents?.length || 0))
@@ -2571,17 +2571,18 @@ function App() {
   const colorTheme = snapshot.preferences.colorTheme || 'auto';
   const wallpaperStyle = snapshot.preferences.wallpaperStyle || 'soft';
   const activeFloral = resolveFloralTheme(colorTheme, agent);
+  const selectedBoardWorkspace = workspace ? snapshot.workspaces.find(item => item.id === workspace) : null;
 
   return <NoticeContext.Provider value={notice}><div className="app-shell" data-engine={agent||"workbench"} data-floral={activeFloral.id} data-wallpaper={wallpaperStyle} data-collapsed={collapsed} data-theme={theme} data-motion={snapshot.preferences.motion} style={{ '--sidebar-width': `${leftSidebarWidth}px` }}>
     <div className="floral-backdrop" aria-hidden="true" style={wallpaperStyle !== 'off' ? { backgroundImage: `url(${activeFloral.wallpaper})` } : undefined} />
     <Sidebar key={page} {...{ perform, snapshot, page, workspace, onNav, pick, agentView, collapsed, leftCollapsing }} onStartResize={handleLeftResizerPointerDown} onResetWidth={resetLeftSidebarWidth} onEdgeReopen={handleLeftEdgeReopen} changeAgentView={patch => changeAgentView(agent, patch)} />
     <div className={`main-shell${agent ? ' is-native' : ''}`}>
-      {!agent && <header className="titlebar"><div className="breadcrumbs"><button className="icon-button sidebar-toggle" aria-label="切换工程侧栏" aria-controls="workspace-sidebar" aria-expanded={!collapsed} onClick={toggleSidebar}><PanelLeft size={15}/></button><span>工作台</span><ChevronRight size={13} /><strong>{pages[page][0]}</strong></div>
+      {!agent && <header className="titlebar"><div className="breadcrumbs"><button className="icon-button sidebar-toggle" aria-label="切换工程侧栏" aria-controls="workspace-sidebar" aria-expanded={!collapsed} onClick={toggleSidebar}><PanelLeft size={15}/></button><span>工作台</span><ChevronRight size={13} /><strong>{pages[page][0]}</strong>{(page === 'board' || page === 'flow') && selectedBoardWorkspace && <><ChevronRight size={13} /><span className="breadcrumb-filter" title={selectedBoardWorkspace.path}><span>{selectedBoardWorkspace.name}</span><button type="button" className="breadcrumb-filter-clear" aria-label="清除工作区筛选" title="切换为所有工作区" onClick={() => onNav(page, '')}><X size={11} /></button></span></>}</div>
         {isDesktop && <div className="window-actions"><button aria-label="最小化" onClick={() => api.chrome('min')}><Minus size={14} /></button><button aria-label="最大化或还原" onClick={() => api.chrome('max')}><Square size={12} /></button><button aria-label="关闭窗口" className="close" onClick={() => api.chrome('close')}><X size={16} /></button></div>}
       </header>}
       <main key={page}>
         {agent && <AgentWorkspace agent={agent} snapshot={snapshot} view={agentView} change={(patch, scope) => changeAgentView(agent, patch, scope)} perform={perform} openSettings={() => onNav('settings')} onNav={onNav} onToggleTheme={toggleTheme} onSelect={select} collapsed={collapsed} toggleSidebar={toggleSidebar} balance={balances[agent]} balanceLoading={Boolean(balanceLoading[agent] || balanceLoading.all)} refreshBalance={refreshBalance} onOptimisticJob={upsertJob} />}
-        {page === 'board' && <ProgressBoard snapshot={snapshot} workspace={workspace} perform={perform} />}
+        {page === 'board' && <ProgressBoard snapshot={snapshot} workspace={workspace} perform={perform} onClearWorkspace={() => onNav('board', '')} />}
         {page === 'flow' && <WorkflowPage {...{ snapshot, workspace, perform, balances }} onCreate={initial => setForm({ initial })} onSelect={select} open={onNav} settings={() => onNav('settings')} />}
         {page === 'agents' && <section className="page"><div className="page-heading"><div><h1>Agent</h1><p>查看各 Agent 的连接、余额额度与当前执行情况。</p></div><Button icon={RotateCcw} disabled={Boolean(balanceLoading.all)} onClick={() => loadBalances(true)}>{balanceLoading.all ? '刷新中…' : '刷新全部余额'}</Button></div><AgentCards snapshot={snapshot} open={onNav} connect={connect} openSettings={() => onNav('settings')} balances={balances} />
           <div className="section-heading"><h2><Clock3 size={17} /> 最近任务</h2></div>{snapshot.jobs.length > 0 ? <Rows jobs={snapshot.jobs.slice(0, 30)} onSelect={select} /> : <div className="empty">暂无运行记录</div>}</section>}
