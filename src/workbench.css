@@ -606,10 +606,17 @@ body.resizing .claude-artifact-resizer::before {
 
 .run-blocks { display: grid; gap: 6px; margin: 10px 0; }
 .run-block {
-  border: 1px solid var(--line);
+  border: 1px solid light-dark(
+    color-mix(in srgb, var(--accent) 12%, var(--line)),
+    rgba(255, 255, 255, 0.08)
+  );
   border-radius: 10px;
-  background: var(--surface);
+  background: light-dark(
+    color-mix(in srgb, var(--surface) 44%, transparent),
+    color-mix(in srgb, var(--surface) 38%, transparent)
+  );
   overflow: hidden;
+  overflow-anchor: none;
   transition: border-color 140ms ease, background 140ms ease;
 }
 .run-block:hover { border-color: color-mix(in srgb, var(--tone-fg, var(--accent)) 36%, var(--line)); }
@@ -641,6 +648,7 @@ body.resizing .claude-artifact-resizer::before {
 .run-block-target {
   flex: 1 1 auto; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding-right: 6px;
   color: var(--muted);
   font: 12px/1.4 var(--font-mono);
 }

@@ -286,7 +286,7 @@ kbd { background: var(--side); padding: 2px 5px; border: 1px solid var(--line); 
 .agent-workspace-header h1 { font-size: 21px; line-height: 1.18; font-weight: 680; letter-spacing: -.02em; }
 .agent-workspace-header p { margin-top: 4px; color: var(--muted); font-size: 12px; }
 .agent-workspace-header .connection-status { margin-left: auto; padding: 6px 9px; border: 1px solid var(--line); border-radius: 20px; }
-.agent-workspace-body { min-width: 0; min-height: 0; overflow: hidden auto; }
+.agent-workspace-body { min-width: 0; min-height: 0; overflow: hidden auto; overflow-anchor: none; }
 .agent-workspace-body:has(.agent-welcome) { display: grid; place-items: center; }
 .agent-welcome { text-align: center; padding: 22px; }
 .agent-welcome .provider-logo { width: 57px; height: 57px; border-radius: 17px; box-shadow: 0 0 0 10px color-mix(in srgb, var(--agent-tint) 11%, transparent); }

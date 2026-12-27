@@ -715,16 +715,9 @@ function TurnMetaLine({ turn, agent, running }) {
   </p>;
 }
 
-function liveVerb(turnBlocks, state) {
-  if (state !== 'running') return states[state]?.[0] || '';
-  for (let i = turnBlocks.length - 1; i >= 0; i--) {
-    const b = turnBlocks[i];
-    if (b.kind === 'tool') return `正在执行 ${b.name || '工具'}…`;
-    if (b.kind === 'terminal') return '正在运行命令…';
-    if (b.kind === 'diff') return `正在修改 ${String(b.path || '').split(/[\\/]/).at(-1) || '文件'}…`;
-    if (b.kind === 'summary') return '正在思考…';
-  }
-  return '正在生成结果…';
+function waitingStateLabel(state) {
+  if (!state || state === 'running') return '';
+  return states[state]?.[0] || '';
 }
 
 let draftCache = null;
@@ -868,6 +861,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const scrollKey = 'scroll/' + agent + '/' + (native?.id || threadId || workspaceId);
   const pinningBottom = useRef(false);
   const lastPinnedTop = useRef(0);
+  const suppressAutoScrollUntil = useRef(0);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
@@ -880,6 +874,34 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     setShowJumpBottom(false);
     requestAnimationFrame(() => {
       pinningBottom.current = false;
+    });
+  }, []);
+  // Keep clicked <details><summary> pinned under cursor so expanding unfolds DOWNWARD
+  // instead of ResizeObserver / overflow-anchor shoving the header up off-screen.
+  const handleAccordionClickCapture = useCallback(event => {
+    const summary = event.target?.closest?.('details > summary');
+    if (!summary) return;
+    const details = summary.parentElement;
+    const scroller = scrollBody.current;
+    if (!details || !scroller || !scroller.contains(details)) return;
+    const wasOpen = details.open;
+    const beforeTop = summary.getBoundingClientRect().top;
+    const beforeScrollTop = scroller.scrollTop;
+    followBottom.current = false;
+    suppressAutoScrollUntil.current = Date.now() + 800;
+    requestAnimationFrame(() => {
+      const afterTop = summary.getBoundingClientRect().top;
+      const drift = afterTop - beforeTop;
+      if (Math.abs(drift) > 0.5) {
+        scroller.scrollTop = Math.max(0, beforeScrollTop + drift);
+      }
+      const atBottom = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 80;
+      if (wasOpen && atBottom) {
+        followBottom.current = true;
+        setShowJumpBottom(false);
+      } else {
+        setShowJumpBottom(!atBottom);
+      }
     });
   }, []);
   const handleNativeScrollMode = useCallback(mode => {
@@ -916,7 +938,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     const content = node.firstElementChild;
     if (!content || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (followBottom.current) pinToBottom();
+      if (followBottom.current && Date.now() >= suppressAutoScrollUntil.current) pinToBottom();
     });
     observer.observe(content);
     return () => observer.disconnect();
@@ -927,8 +949,9 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     if (sentTurn.current && sentTurn.current === job?.id) {
       sentTurn.current = null;
       followBottom.current = true;
+      suppressAutoScrollUntil.current = 0;
     }
-    if (followBottom.current) pinToBottom();
+    if (followBottom.current && Date.now() >= suppressAutoScrollUntil.current) pinToBottom();
   }, [job?.id, job?.output, job?.state, blocks.length, pinToBottom]);
   const activeWorkspace = snapshot.workspaces.find(item => item.id === workspaceId);
   const mention = /^@(claude|antigravity|codex|opencode|codebuddy)\s+([\s\S]+)$/i.exec(view.prompt.trim());
@@ -1870,6 +1893,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     >
       {hasTranscript ? <>
         <div className="agent-workspace-body" key={scrollKey} ref={scrollBody} tabIndex={0} role="region" aria-label="对话内容"
+          onClickCapture={handleAccordionClickCapture}
           onWheel={event => {
             if (event.deltaY < 0) {
               followBottom.current = false;
@@ -1910,7 +1934,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               <ChatMessage agent={agent} name={providers[agent]} text={duplicateErrorOutput ? '' : turn.output} copy={copyResponse} streaming={inProgress.includes(turn.state)}>
                 {turn.permissionNotice && <p className="inline-notice" role="status">{turn.permissionNotice}</p>}
                 {turn.error && <p className="inline-notice">{turn.error}</p>}
-                {!turn.output && !turn.error && <p className="muted">{liveVerb(turnBlocks, turn.state)}</p>}
+                {!turn.output && !turn.error && waitingStateLabel(turn.state) && <p className="muted">{waitingStateLabel(turn.state)}</p>}
               </ChatMessage>
               <TurnMetaLine turn={turn} agent={agent} running={inProgress.includes(turn.state)} />
               <RunBlocks engine={agent} blocks={artifacts} onArtifact={artifact => change({ artifact })} />

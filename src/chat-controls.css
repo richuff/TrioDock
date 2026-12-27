@@ -875,10 +875,17 @@
 
 /* ── ExecutionTrace Container & Antigravity Timeline ────────────────── */
 .chat-execution {
-  border: 1px solid var(--line);
+  border: 1px solid light-dark(
+    color-mix(in srgb, var(--accent) 16%, transparent),
+    color-mix(in srgb, var(--accent) 20%, transparent)
+  );
   border-radius: 11px;
-  background: color-mix(in srgb, var(--surface) 75%, var(--canvas));
-  overflow: hidden;
+  background: light-dark(
+    color-mix(in srgb, var(--accent) 4.5%, transparent),
+    color-mix(in srgb, var(--accent) 7%, transparent)
+  );
+  box-shadow: none;
+  overflow-anchor: none;
 }
 .chat-execution > summary {
   display: flex;
@@ -890,44 +897,45 @@
   color: var(--muted);
   font-size: 12px;
   padding: 8px 11px;
+  border-radius: 10px;
   user-select: none;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 .chat-execution > summary::-webkit-details-marker { display: none; }
 .chat-execution > summary:hover { background: var(--hover); color: var(--ink); }
-.chat-execution[open] > summary { border-bottom: 1px solid var(--line); }
+.chat-execution[open] > summary {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  border-radius: 10px 10px 0 0;
+  border-bottom: 1px solid light-dark(
+    color-mix(in srgb, var(--accent) 14%, transparent),
+    color-mix(in srgb, var(--accent) 18%, transparent)
+  );
+  background: light-dark(
+    color-mix(in srgb, var(--canvas) 82%, var(--accent) 6%),
+    color-mix(in srgb, var(--canvas) 84%, var(--accent) 8%)
+  );
+  backdrop-filter: blur(14px) saturate(140%);
+}
 .chat-execution[open] > summary .trace-chevron { transform: rotate(90deg); }
 .chat-execution .run-blocks { margin: 0; padding: 8px 10px 10px; }
-.chat-execution.trace-antigravity {
-  border-color: light-dark(#cbdeef, #29415a);
-  background: light-dark(#f2f7fc, #131e2c);
-}
 .chat-execution.trace-antigravity > summary { padding: 9px 12px; }
-.chat-execution.trace-antigravity.is-running {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-}
-.chat-execution.trace-opencode {
-  border-color: light-dark(#cfd9cc, #2d3b2e);
-  background: light-dark(#f2f5f1, #141a15);
-}
 .chat-execution.trace-opencode > summary { padding: 8px 11px; }
-.chat-execution.trace-opencode.is-running {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-}
-.chat-execution.trace-claude,
-.chat-execution.trace-codex,
-.chat-execution.trace-codebuddy {
-  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
-  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
-}
-.chat-execution.trace-claude.is-running,
-.chat-execution.trace-codex.is-running,
-.chat-execution.trace-codebuddy.is-running {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+.chat-execution.is-running {
+  border-color: light-dark(
+    color-mix(in srgb, var(--accent) 32%, transparent),
+    color-mix(in srgb, var(--accent) 36%, transparent)
+  );
+  background: light-dark(
+    color-mix(in srgb, var(--accent) 6.5%, transparent),
+    color-mix(in srgb, var(--accent) 10%, transparent)
+  );
 }
 .chat-answer .inline-notice { margin: 6px 0 0; }
 .chat-answer .inline-notice + .inline-notice { margin-top: 6px; }
 .chat-execution.has-failed {
-  border-color: color-mix(in srgb, var(--red, #d14343) 45%, var(--line));
+  border-color: color-mix(in srgb, var(--red, #d14343) 42%, transparent);
 }
 .workspace-list.chat-tree { padding-bottom: 14px; scrollbar-width: none; }
 

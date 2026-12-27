@@ -30,6 +30,14 @@ type StepMeta = {
   countKey: 'thinking' | 'created' | 'edited' | 'deleted' | 'ran' | 'tool';
 };
 
+function formatToolPill(name: any): string {
+  const raw = String(name || '').trim();
+  if (!raw) return 'Tool';
+  // Guard against adapters that put full shell commands / multi-word titles in block.name
+  if (raw.length > 28 || /[\s;|$@"'`\\]/.test(raw)) return 'Tool';
+  return raw;
+}
+
 function classifyStep(block: any): StepMeta {
   if (block.kind === 'summary') {
     return { icon: Brain, pill: 'Thinking', tone: 'thinking', countKey: 'thinking' };
@@ -43,7 +51,7 @@ function classifyStep(block: any): StepMeta {
   if (block.kind === 'terminal' || block.name === 'commandExecution' || block.name === 'run_command') {
     return { icon: Terminal, pill: 'Ran', tone: 'ran', countKey: 'ran' };
   }
-  return { icon: Wrench, pill: block.name || 'Tool', tone: 'tool', countKey: 'tool' };
+  return { icon: Wrench, pill: formatToolPill(block.name), tone: 'tool', countKey: 'tool' };
 }
 
 function stepTarget(block: any): string {
@@ -53,6 +61,9 @@ function stepTarget(block: any): string {
   if (block.input?.path) return String(block.input.path);
   if (block.kind === 'summary' && block.content?.text) {
     return String(block.content.text).trim().split(/\r?\n/)[0].slice(0, 96);
+  }
+  if (block.kind === 'tool' && typeof block.name === 'string' && (block.name.length > 28 || /[\s;|$@"'`\\]/.test(block.name))) {
+    return block.name.trim().split(/\r?\n/)[0].slice(0, 120);
   }
   if (block.callId) return String(block.callId);
   return '';

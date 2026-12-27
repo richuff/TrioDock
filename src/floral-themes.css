@@ -239,7 +239,6 @@
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) :is(
   .rui-card,
   .rui-card--soft,
-  .chat-execution,
   .chat-change-summary,
   .codex-quick-card,
   .agy-task-card,
@@ -324,13 +323,26 @@
     color-mix(in srgb, var(--canvas) 90%, transparent) 100%
   );
 }
-.app-shell[data-wallpaper]:not([data-wallpaper='off']) .chat-execution.trace-antigravity,
-.app-shell[data-wallpaper]:not([data-wallpaper='off']) .chat-execution.trace-opencode,
-.app-shell[data-wallpaper]:not([data-wallpaper='off']) .chat-execution.trace-claude,
-.app-shell[data-wallpaper]:not([data-wallpaper='off']) .chat-execution.trace-codex,
-.app-shell[data-wallpaper]:not([data-wallpaper='off']) .chat-execution.trace-codebuddy {
-  background: color-mix(in srgb, var(--surface) 82%, var(--feature));
-  border-color: var(--line);
+.app-shell[data-wallpaper]:not([data-wallpaper='off']) .chat-execution {
+  background: light-dark(
+    color-mix(in srgb, var(--accent) 4.5%, transparent),
+    color-mix(in srgb, var(--accent) 7%, transparent)
+  );
+  border-color: light-dark(
+    color-mix(in srgb, var(--accent) 16%, transparent),
+    color-mix(in srgb, var(--accent) 20%, transparent)
+  );
+  box-shadow: none;
+}
+.app-shell[data-wallpaper]:not([data-wallpaper='off']) .chat-execution.is-running {
+  background: light-dark(
+    color-mix(in srgb, var(--accent) 6.5%, transparent),
+    color-mix(in srgb, var(--accent) 10%, transparent)
+  );
+  border-color: light-dark(
+    color-mix(in srgb, var(--accent) 32%, transparent),
+    color-mix(in srgb, var(--accent) 36%, transparent)
+  );
 }
 
 /* Soft botanical inline error/notice polish */
