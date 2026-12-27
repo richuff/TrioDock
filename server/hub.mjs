@@ -678,7 +678,8 @@ export class ProgressHub {
         const existingTask = this.store.db.prepare('SELECT id, status, progress FROM hub_tasks WHERE id = ?').get(job.id);
         const existingAgent = this.store.db.prepare('SELECT id FROM hub_agents WHERE id = ?').get(agentId);
         // Derive agent status from all non-terminal jobs for this client so queuing/finishing one job never masks another active job.
-        const siblingActive = this.store.jobs().find(item => item.agent === job.agent && item.id !== job.id && ['running', 'stopping', 'approval', 'permission', 'gate'].includes(item.state));
+        const siblingActive = (typeof this.store.activeJobs === 'function' ? this.store.activeJobs(job.agent) : this.store.jobs())
+          .find(item => item.agent === job.agent && item.id !== job.id && ['running', 'stopping', 'approval', 'permission', 'gate'].includes(item.state));
         let effectiveAgentStatus = meta.agentStatus;
         let currentTaskId = (meta.agentStatus === 'working' || meta.agentStatus === 'blocked') ? job.id : null;
         let effectiveAction = currentAction;

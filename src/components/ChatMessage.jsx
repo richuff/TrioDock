@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Code2, Copy, Eye, FileText, Image as ImageIcon, Pencil, RotateCcw } from 'lucide-react';
 import { RenderedMarkdown } from './RenderedMarkdown';
 
@@ -28,7 +28,7 @@ function parseUserAttachments(raw) {
   return { body, attachments };
 }
 
-export function ChatMessage({ role, name, text, copy, onEdit, onResend, children, streaming, agent }) {
+export const ChatMessage = memo(function ChatMessage({ role, name, text, copy, onEdit, onResend, children, streaming, agent }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef(null);
   const parsedUser = useMemo(() => role === 'user' ? parseUserAttachments(text) : null, [role, text]);
@@ -131,4 +131,4 @@ export function ChatMessage({ role, name, text, copy, onEdit, onResend, children
       )}
     </article>
   );
-}
+});

@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Code2, Copy, FileText, Image as ImageIcon } from 'lucide-react';
@@ -148,8 +148,12 @@ const renderers = { pre: MarkdownPre, table: MarkdownTable, a: MarkdownLink };
 const plainRenderers = { pre: StreamingPre, table: MarkdownTable, a: MarkdownLink };
 const markdownPlugins = [[remarkGfm, { singleTilde: false }], repairMarkdownTables];
 
-export function RenderedMarkdown({ children, diagrams = true }) {
+export const RenderedMarkdown = memo(function RenderedMarkdown({ children, diagrams = true }) {
   const prefix = `markdown-${useId()}-`;
+  const remarkRehypeOptions = useMemo(
+    () => ({ clobberPrefix: prefix, footnoteLabel: '脚注', footnoteBackLabel: '返回正文' }),
+    [prefix],
+  );
   return <Markdown skipHtml urlTransform={safeMarkdownUrl} remarkPlugins={markdownPlugins} components={diagrams ? renderers : plainRenderers}
-    remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: '脚注', footnoteBackLabel: '返回正文' }}>{children}</Markdown>;
-}
+    remarkRehypeOptions={remarkRehypeOptions}>{children}</Markdown>;
+});

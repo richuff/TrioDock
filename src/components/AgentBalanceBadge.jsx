@@ -98,16 +98,14 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
   const label = info?.badge || (loading ? '查询中…' : '额度');
 
   const handleToggle = () => {
-    setOpen(prev => {
-      const next = !prev;
-      if (next && !loading && onRefresh) {
-        const fetchedMs = info?.fetchedAt ? Date.parse(info.fetchedAt) : 0;
-        if (!Number.isFinite(fetchedMs) || Date.now() - fetchedMs > 15_000) {
-          onRefresh(agent);
-        }
+    const next = !open;
+    setOpen(next);
+    if (next && !loading && onRefresh) {
+      const fetchedMs = info?.fetchedAt ? Date.parse(info.fetchedAt) : 0;
+      if (!Number.isFinite(fetchedMs) || Date.now() - fetchedMs > 15_000) {
+        onRefresh(agent);
       }
-      return next;
-    });
+    }
   };
 
   return (
@@ -145,7 +143,7 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
               aria-label="刷新余额"
               title="刷新余额"
               disabled={loading}
-              onClick={() => onRefresh(agent)}
+              onClick={() => onRefresh?.(agent)}
             >
               <RotateCcw size={13} className={loading ? 'spinning' : undefined} aria-hidden="true" />
             </button>
@@ -177,7 +175,7 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
                     {(resetText || isOver) && (
                       <div className="balance-bar-sub">
                         {resetText && <small className="balance-bar-reset">{resetText}</small>}
-                        {isOver && <span className="balance-bar-over">超出估测 +{bar.used - bar.total}</span>}
+                        {isOver && <span className="balance-bar-over">超出估测 +{Math.round((Number(bar.used) - Number(bar.total)) * 10) / 10}</span>}
                       </div>
                     )}
                   </div>

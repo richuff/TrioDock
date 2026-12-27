@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createDecipheriv, createHash } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { open as openAsync, readdir as readdirAsync, stat as statAsync } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -79,6 +80,49 @@ function readTailText(filePath, maxBytes = 262_144) {
   } finally {
     closeSync(fd);
   }
+}
+
+async function readTailTextAsync(filePath, maxBytes = 262_144) {
+  const fh = await openAsync(filePath, 'r');
+  try {
+    const info = await fh.stat();
+    if (info.size <= 0) return '';
+    const toRead = Math.min(info.size, maxBytes);
+    const offset = info.size - toRead;
+    const buf = Buffer.allocUnsafe(toRead);
+    const { bytesRead } = await fh.read(buf, 0, toRead, offset);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    await fh.close();
+  }
+}
+
+async function collectJsonlFilesAsync(dir, minMtimeMs = 0, limit = 80) {
+  const results = [];
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = await readdirAsync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.name.endsWith('.jsonl')) {
+        try {
+          const mtimeMs = (await statAsync(full)).mtimeMs;
+          if (mtimeMs >= minMtimeMs) results.push({ path: full, mtimeMs });
+        } catch {
+          // ignore unreadable file
+        }
+      }
+    }
+  }
+  return results.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, limit);
 }
 
 function collectJsonlFiles(dir, minMtimeMs = 0, limit = 80) {
@@ -567,13 +611,13 @@ function readClaudeSettings(home, env = process.env) {
   }
 }
 
-function summarizeClaudeLocalJsonl(home, env = process.env) {
+async function summarizeClaudeLocalJsonl(home, env = process.env) {
   const startMs = localMidnightMs();
-  const files = collectJsonlFiles(path.join(claudeConfigDir(home, env), 'projects'), startMs, 60);
+  const files = await collectJsonlFilesAsync(path.join(claudeConfigDir(home, env), 'projects'), startMs, 60);
   const byMsg = new Map();
   for (const file of files) {
     let text;
-    try { text = readTailText(file.path, 2_097_152); } catch { continue; }
+    try { text = await readTailTextAsync(file.path, 2_097_152); } catch { continue; }
     for (const line of text.split(/\r?\n/)) {
       if (!line || !line.includes('"input_tokens"')) continue;
       let j;
@@ -691,7 +735,7 @@ export async function fetchClaudeBalance(options = {}) {
     }
   }
 
-  const local = summarizeClaudeLocalJsonl(home, env);
+  const local = await summarizeClaudeLocalJsonl(home, env);
   const billed = local.inputTokens + local.outputTokens;
   return {
     agent: 'claude', ok: true, kind: 'local-usage', source: 'claude-local-jsonl', isOfficial: false,
@@ -712,7 +756,7 @@ export async function fetchClaudeBalance(options = {}) {
 }
 
 /* ── Antigravity: agy usage --json + local transcript.jsonl fallback ─ */
-function summarizeAgyLocalTranscripts(home) {
+async function summarizeAgyLocalTranscripts(home) {
   const startMs = localMidnightMs();
   let inputTokens = 0;
   let cacheReadTokens = 0;
@@ -723,10 +767,9 @@ function summarizeAgyLocalTranscripts(home) {
   const seenConvs = new Set();
   for (const folder of ['antigravity', 'antigravity-cli']) {
     const brainDir = path.join(home, '.gemini', folder, 'brain');
-    if (!existsSync(brainDir)) continue;
     let dirs;
     try {
-      dirs = readdirSync(brainDir, { withFileTypes: true }).filter(e => e.isDirectory());
+      dirs = (await readdirAsync(brainDir, { withFileTypes: true })).filter(e => e.isDirectory());
     } catch {
       continue;
     }
@@ -735,7 +778,7 @@ function summarizeAgyLocalTranscripts(home) {
       for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
         const logPath = path.join(brainDir, dir.name, '.system_generated', 'logs', name);
         try {
-          const mtimeMs = statSync(logPath).mtimeMs;
+          const mtimeMs = (await statAsync(logPath)).mtimeMs;
           if (mtimeMs >= startMs) {
             files.push({ path: logPath, mtimeMs });
             seenConvs.add(dir.name);
@@ -749,7 +792,7 @@ function summarizeAgyLocalTranscripts(home) {
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
   for (const file of files.slice(0, 60)) {
     let text;
-    try { text = readTailText(file.path, 1_048_576); } catch { continue; }
+    try { text = await readTailTextAsync(file.path, 1_048_576); } catch { continue; }
     for (const line of text.split(/\r?\n/)) {
       if (!line || (!line.includes('"input_tokens"') && !line.includes('"output_tokens"'))) continue;
       let j;
@@ -990,7 +1033,7 @@ export async function fetchAntigravityBalance(options = {}) {
   } else if (!agyCmd) {
     cliHint = '未检测到 Antigravity CLI，此处显示本机今日 Token 用量。';
   }
-  const local = summarizeAgyLocalTranscripts(home);
+  const local = await summarizeAgyLocalTranscripts(home);
   const billed = local.inputTokens + local.outputTokens;
   const modelDetails = [...local.byModel.entries()]
     .sort((a, b) => b[1] - a[1])

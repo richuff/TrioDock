@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, Bell, Check, ChevronRight,
+  Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, Bell, Check, CheckCheck, ChevronRight,
   CircleHelp, Clock3, Code2, Command, Copy, Download, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
   Layers3, Link2, ListTree, Minus, PanelRight, Plus, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
   Terminal, Workflow, X,
@@ -40,6 +40,7 @@ import {
   countUnreadThreads,
   displayProjectName,
   isUtilityDirectory,
+  partitionInboxJobs,
   projectsFor,
 } from './state/conversations';
 import { NativeMessages, sourceNames } from './components/NativeConversation';
@@ -133,10 +134,22 @@ function Status({ state }) {
 
 function Modal({ title, onClose, children }) {
   const ref = React.useRef();
+  const pointerDownBackdrop = React.useRef(false);
   const notice = React.useContext(NoticeContext);
-  useEffect(() => { ref.current.showModal(); }, []);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (!dialog.open && typeof dialog.showModal === 'function') dialog.showModal();
+    return () => {
+      if (dialog.open && typeof dialog.close === 'function') dialog.close();
+    };
+  }, []);
   return <dialog ref={ref} className="modal" onCancel={event => { event.preventDefault(); onClose(); }}
-    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    onPointerDown={event => { pointerDownBackdrop.current = event.target === event.currentTarget; }}
+    onClick={event => {
+      if (event.target === event.currentTarget && pointerDownBackdrop.current) onClose();
+      pointerDownBackdrop.current = false;
+    }}>
     <div className="modal-content">
       <div className="modal-title"><h2>{title}</h2><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={18} /></button></div>
       {notice && <div className={`modal-notice ${notice.error ? 'inline-notice' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.text}</div>}
@@ -154,23 +167,32 @@ function CreateTask({ snapshot, initial, workspace, onClose, onSubmit, perform }
   const [followUp, setFollowUp] = useState(initial === 'chain');
   const [saving, setSaving] = useState(false);
   const connection = snapshot.connections[agent];
-  const available = pipeline
-    ? ['claude', 'codex', 'antigravity'].every(key => snapshot.connections[key]?.automatic)
-    : connection?.automatic;
+  const missingPipelineAgents = pipeline
+    ? ['claude', 'codex', 'antigravity'].filter(key => !snapshot.connections[key]?.automatic).map(key => providers[key])
+    : [];
+  const missingReviewAgent = !pipeline && agent === 'codex' && followUp && !snapshot.connections.antigravity?.automatic;
+  const available = pipeline ? missingPipelineAgents.length === 0 : connection?.automatic;
   async function submit(event) {
     event.preventDefault();
+    if (saving || !available || missingReviewAgent) return;
     const fields = new FormData(event.currentTarget);
+    const promptText = String(fields.get('prompt') || '').trim();
+    const titleText = String(fields.get('title') || '').trim();
+    if (!promptText || (!pipeline && !titleText)) return;
     setSaving(true);
-    await perform(async () => {
-      if (pipeline) {
-        await api.startPipeline({ workspaceId, requestId, prompt: fields.get('prompt') });
-        onSubmit(null);
-        return;
-      }
-      const job = await api.submit({ agent, workspaceId, title: fields.get('title'), prompt: fields.get('prompt'), write, followUp });
-      onSubmit(job);
-    });
-    setSaving(false);
+    try {
+      await perform(async () => {
+        if (pipeline) {
+          await api.startPipeline({ workspaceId, requestId, prompt: promptText });
+          onSubmit(null);
+          return;
+        }
+        const job = await api.submit({ agent, workspaceId, title: titleText, prompt: promptText, write, followUp });
+        onSubmit(job);
+      });
+    } finally {
+      setSaving(false);
+    }
   }
   return <Modal title={pipeline ? "启动预设流水线" : "新建任务"} onClose={onClose}><form className="task-form" onSubmit={submit}>
     {pipeline ? <p>预设模板：Claude 拆解需求 → 人工确认方案 → Codex 在独立工作树实施 → Antigravity 复核（自定义 5 引擎流请点「编辑流水线」）</p> : <><label>执行 Agent</label>
@@ -189,13 +211,16 @@ function CreateTask({ snapshot, initial, workspace, onClose, onSubmit, perform }
       if (result) setWorkspaceId(result.id);
     })}>添加</Button></div>
     {!pipeline && <><label htmlFor="task-title">任务名称</label><input id="task-title" name="title" placeholder="例如，修复导出按钮" required maxLength={100} autoFocus /></>}
-    <label htmlFor="task-prompt">需要做什么？</label><textarea id="task-prompt" name="prompt" placeholder="描述预期结果，并写下需要参考的文件或验证条件。" required maxLength={pipeline ? 8000 : 12000} rows={4} />
-    <div className="checks">
+    <label htmlFor="task-prompt">需要做什么？</label><textarea id="task-prompt" name="prompt" placeholder="描述预期结果，并写下需要参考的文件或验证条件。" required maxLength={pipeline ? 8000 : 12000} rows={4} autoFocus={pipeline} />
+    {!pipeline && <div className="checks">
       <label><input type="checkbox" checked={write} onChange={event => setWrite(event.target.checked)} />在独立 Git worktree 中允许修改</label>
       {agent === 'codex' && <label><input type="checkbox" checked={followUp} onChange={event => setFollowUp(event.target.checked)} />完成后交给 Antigravity 只读复核</label>}
-    </div>
-    {!available && <p className="inline-notice">{agent === 'codex' && connection.cli ? '请先在设置中登录 TrioDock 的独立 Codex 执行器。' : '请在设置中检查对应的应用或执行程序。'}</p>}
-    <footer><Button type="button" onClick={onClose}>取消</Button><Button icon={ArrowRight} variant="primary" disabled={saving || !available || (agent === 'codex' && followUp && !snapshot.connections.antigravity?.automatic)}>{saving ? '正在创建' : '创建任务'}</Button></footer>
+    </div>}
+    {!available && <p className="inline-notice">{pipeline
+      ? `预设流水线需要先在设置中配置：${missingPipelineAgents.join('、')}。`
+      : agent === 'codex' && connection.cli ? '请先在设置中登录 TrioDock 的独立 Codex 执行器。' : '请在设置中检查对应的应用或执行程序。'}</p>}
+    {available && missingReviewAgent && <p className="inline-notice">已开启自动复核，请先在设置中配置 Antigravity 执行器，或取消勾选只读复核。</p>}
+    <footer><Button type="button" onClick={onClose}>取消</Button><Button icon={ArrowRight} variant="primary" disabled={saving || !available || missingReviewAgent}>{saving ? '正在创建' : '创建任务'}</Button></footer>
   </form></Modal>;
 }
 
@@ -206,7 +231,10 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
   const readIds=useWorkbench(s=>s.byContext.read||null);
   const projectId = agentView?.workspaceId || '';
   const project=snapshot.workspaces.find(w=>w.id===projectId);
-  const alerts = snapshot.jobs.filter(job => needsAttention.includes(job.state)).length;
+  const alerts = useMemo(
+    () => partitionInboxJobs(snapshot.jobs, snapshot.conversationArchives || {}, readIds, snapshot.preferences?.readMarkers).total,
+    [snapshot.jobs, snapshot.conversationArchives, readIds, snapshot.preferences?.readMarkers],
+  );
   const running = snapshot.jobs.filter(job => inProgress.includes(job.state)).length;
   const boardBadge = snapshot.hub?.stats?.blockedTasks > 0
     ? snapshot.hub.stats.blockedTasks
@@ -431,10 +459,52 @@ function WorkflowPage({ snapshot, workspace, balances, onCreate, onSelect, open,
   </section>;
 }
 
-function InboxPage({ jobs, onSelect }) {
-  const items = jobs.filter(job => needsAttention.includes(job.state));
-  return <section className="page"><div className="page-heading"><div><h1>收件箱</h1><p>处理待发送任务、审批请求和运行问题。</p></div></div>
-    {items.length ? <Rows jobs={items} onSelect={onSelect} /> : <div className="empty"><span className="empty-icon"><Bell size={20} /></span><div><strong>没有待处理事项</strong><p>需要你处理的任务会出现在这里。</p></div></div>}
+function InboxPage({ jobs, archives, savedMarkers, onSelect, onOpenConversation, onMarkRead, onMarkAllRead }) {
+  const readIds = useWorkbench(s => s.byContext.read || null);
+  const { actions, issues } = useMemo(
+    () => partitionInboxJobs(jobs, archives || {}, readIds, savedMarkers),
+    [jobs, archives, readIds, savedMarkers],
+  );
+  const renderSection = (title, list, dismissible) => (
+    <div className="inbox-section">
+      <div className="section-heading"><h2>{title}（{list.length}）</h2></div>
+      <div className="task-rows">
+        {list.map(job => (
+          <div className="task-row inbox-row" key={job.id}>
+            <button type="button" className="inbox-row-main" onClick={() => onSelect(job.id)}>
+              <Logo agent={job.agent} size="small" />
+              <span className="task-name">
+                <strong>{job.title}</strong>
+                <small>{job.workspaceName}{job.resumeSessionId ? ' · 继续会话' : job.parentId ? ' · 上游委派' : ''}</small>
+              </span>
+              <Status state={job.state} />
+              <span className="task-date">{readableTime(job.updated)}</span>
+            </button>
+            <div className="inbox-row-actions">
+              <button type="button" className="icon-button tiny" title="打开对话" aria-label={`打开对话 ${job.title}`}
+                onClick={() => onOpenConversation({ agent: job.agent, id: job.id, workspaceId: job.workspaceId })}>
+                <ArrowUpRight size={14} />
+              </button>
+              {dismissible && (
+                <button type="button" className="icon-button tiny" title="标为已读" aria-label={`标为已读 ${job.title}`}
+                  onClick={() => onMarkRead(job)}>
+                  <Check size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+  return <section className="page">
+    <div className="page-heading">
+      <div><h1>收件箱</h1><p>处理待审批请求与未读运行异常。</p></div>
+      {issues.length > 0 && <Button icon={CheckCheck} onClick={() => onMarkAllRead(issues)}>全部异常标为已读</Button>}
+    </div>
+    {actions.length > 0 && renderSection('需要操作', actions, false)}
+    {issues.length > 0 && renderSection('运行异常', issues, true)}
+    {!actions.length && !issues.length && <div className="empty"><span className="empty-icon"><Bell size={20} /></span><div><strong>没有待处理事项</strong><p>需要你审批或关注的未读任务会出现在这里。</p></div></div>}
   </section>;
 }
 
@@ -480,10 +550,15 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
   const [requestingLogin, setRequestingLogin] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [configuringMcp, setConfiguringMcp] = useState(false);
+  const titleMap = snapshot.preferences?.conversationTitles && typeof snapshot.preferences.conversationTitles === 'object'
+    ? snapshot.preferences.conversationTitles
+    : {};
   const archives = useMemo(() => Object.keys(providers).flatMap(agent =>
-    conversationsFor(agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives || {}).filter(thread => thread.archived))
+    conversationsFor(agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives || {})
+      .filter(thread => thread.archived)
+      .map(thread => (titleMap[thread.key] ? { ...thread, rawTitle: thread.rawTitle || thread.title, title: titleMap[thread.key] } : thread)))
     .sort((left, right) => (right.updated || right.created || '').localeCompare(left.updated || left.created || '')),
-  [snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives]);
+  [snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives, snapshot.preferences?.conversationTitles]);
   const preferences = snapshot.preferences;
   const save = change => perform(() => api.preferences(change));
   const copyConfig = agent => perform(async () => { await api.copy(await api.mcpConfig(agent)); }, 'MCP 配置已复制');
@@ -636,9 +711,16 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
   </section>;
 }
 
-function Detail({ job, jobs, events, perform, onClose, onSelect, allowManualOpen }) {
+function Detail({ job, jobs, events, perform, onClose, onSelect, onOpenConversation, allowManualOpen }) {
   const [result, setResult] = useState('');
+  const [busy, setBusy] = useState(false);
   if (!job) return null;
+  const runAction = async fn => {
+    if (busy) return;
+    setBusy(true);
+    try { await perform(fn); }
+    finally { setBusy(false); }
+  };
   const parent = jobs.find(item => item.id === job.parentId);
   const children = jobs.filter(item => item.parentId === job.id);
   const approval = job.approval;
@@ -649,25 +731,27 @@ function Detail({ job, jobs, events, perform, onClose, onSelect, allowManualOpen
       {children.map(item => <button className="text-button" key={item.id} onClick={() => onSelect(item.id)}><ArrowDownRight size={14} />{item.title}<Status state={item.state} /></button>)}</div>}
     {approval && <div className="approval-panel"><strong>{approval.method?.includes('command') ? '批准这条命令？' : approval.method?.includes('fileChange') ? '批准文件变更？' : '批准工具调用？'}</strong>
       {approval.command && <pre>{approval.command}</pre>}<span className="muted">{approval.cwd}</span>{approval.reason && <p>{approval.reason}</p>}
-      <div className="actions"><Button onClick={() => perform(() => api.approve(job.id, false, approval.requestId))}>拒绝</Button><Button icon={Check} variant="primary" onClick={() => perform(() => api.approve(job.id, true, approval.requestId))}>仅批准本次</Button></div></div>}
+      <div className="actions"><Button disabled={busy} onClick={() => runAction(() => api.approve(job.id, false, approval.requestId))}>拒绝</Button><Button disabled={busy} icon={Check} variant="primary" onClick={() => runAction(() => api.approve(job.id, true, approval.requestId))}>仅批准本次</Button></div></div>}
     {job.state === 'gate' && <div className="approval-panel"><strong>确认上游方案并继续执行？</strong><pre>{job.prompt}</pre>
-      <div className="actions"><Button onClick={() => perform(() => api.approve(job.id, false))}>拒绝</Button><Button onClick={() => perform(() => api.approve(job.id, true))}>确认并继续</Button></div></div>}
+      <div className="actions"><Button disabled={busy} onClick={() => runAction(() => api.approve(job.id, false))}>拒绝</Button><Button disabled={busy} onClick={() => runAction(() => api.approve(job.id, true))}>确认并继续</Button></div></div>}
     {job.state === 'permission' && <div className="approval-panel"><strong>允许 {providers[job.agent]} 修改代码？</strong><p>{providers[job.source]} 请求在 {job.workspaceName} 的独立 Git worktree 中执行这项任务。</p>
-      <div className="actions"><Button onClick={() => perform(() => api.approve(job.id, false))}>拒绝</Button><Button icon={Check} variant="primary" onClick={() => perform(() => api.approve(job.id, true))}>允许在隔离目录修改</Button></div></div>}
-    {job.state === 'manual' && <form className="approval-panel" onSubmit={event => { event.preventDefault(); perform(() => api.manualComplete(job.id, result)); }}>
-      <strong>等待在 Claude Desktop 发送</strong>{allowManualOpen && <Button type="button" icon={ExternalLink} onClick={() => perform(() => api.manualOpen(job.id))}>打开并预填</Button>}
+      <div className="actions"><Button disabled={busy} onClick={() => runAction(() => api.approve(job.id, false))}>拒绝</Button><Button disabled={busy} icon={Check} variant="primary" onClick={() => runAction(() => api.approve(job.id, true))}>允许在隔离目录修改</Button></div></div>}
+    {job.state === 'manual' && <form className="approval-panel" onSubmit={event => { event.preventDefault(); void runAction(() => api.manualComplete(job.id, result)); }}>
+      <strong>等待在 Claude Desktop 发送</strong>{allowManualOpen && <Button type="button" disabled={busy} icon={ExternalLink} onClick={() => runAction(() => api.manualOpen(job.id))}>打开并预填</Button>}
       <textarea value={result} onChange={event => setResult(event.target.value)} placeholder="完成后粘贴 Claude 的结果" required maxLength={120000} />
-      <Button type="submit" icon={Check} disabled={!result.trim()}>登记结果</Button>
+      <Button type="submit" icon={Check} disabled={busy || !result.trim()}>登记结果</Button>
     </form>}
     <details className="detail-block" open={!job.output}><summary>任务说明</summary><pre>{job.prompt}</pre></details>
     {job.output && <div className="detail-block"><div className="block-heading"><strong>结果</strong><button className="text-button" onClick={() => perform(() => api.copy(job.output), '结果已复制')}><Copy size={14} />复制</button></div><pre>{job.output}</pre></div>}
     {job.error && <div className="inline-notice" role="status">{job.error}</div>}
     <ProtocolDetails job={job} />
     <details className="detail-block"><summary>执行记录（{events.length}）</summary><ol className="timeline">{events.map(event => <li key={event.seq}><time>{readableTime(event.time)}</time><span>{event.text}</span></li>)}</ol></details>
-    <div className="actions detail-actions"><Button icon={FolderOpen} onClick={() => perform(() => api.openFolder(job.id))}>打开目录</Button>
+    <div className="actions detail-actions">
+      {onOpenConversation && <Button icon={ArrowUpRight} onClick={() => { onClose(); onOpenConversation({ agent: job.agent, id: job.id, workspaceId: job.workspaceId }); }}>打开对话</Button>}
+      <Button icon={FolderOpen} onClick={() => perform(() => api.openFolder(job.id))}>打开目录</Button>
       {job.sessionId && <Button icon={Copy} onClick={() => perform(() => api.copy(job.sessionId), '会话编号已复制')}>复制会话编号</Button>}
-      {canCancel.includes(job.state) && job.state !== 'stopping' && <Button onClick={() => perform(() => api.cancel(job.id))}>取消任务</Button>}
-      {canRetry.includes(job.state) && <Button icon={RotateCcw} onClick={() => perform(() => api.retry(job.id))}>重试</Button>}
+      {canCancel.includes(job.state) && job.state !== 'stopping' && <Button disabled={busy} onClick={() => runAction(() => api.cancel(job.id))}>取消任务</Button>}
+      {canRetry.includes(job.state) && <Button disabled={busy} icon={RotateCcw} onClick={() => runAction(() => api.retry(job.id))}>重试</Button>}
     </div>
   </Modal>;
 }
@@ -1286,7 +1370,17 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     changeNonce: Date.now(),
     changePreview: null,
   });
-  const copyResponse = text => perform(() => api.copy(text), '结果已复制');
+  const copyResponse = useCallback(text => perform(() => api.copy(text), '结果已复制'), [perform]);
+  const submitRef = useRef(null);
+  submitRef.current = submit;
+  const handleEditMessage = useCallback(text => {
+    saveDraft(draftKey, text);
+    change({ prompt: text });
+    requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+  }, [draftKey, change]);
+  const handleResendMessage = useCallback(text => {
+    void submitRef.current?.(null, text);
+  }, []);
   const hasTranscript = Boolean(chatTitle || native);
   const lastAssistantText = job?.state === 'done' ? job.output : '';
   const choiceKey = job?.id && lastAssistantText ? `${job.id}:${lastAssistantText.length}` : '';
@@ -1999,12 +2093,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               const duplicateErrorOutput = Boolean(turn.error && String(turn.output || '').trim() === String(turn.error).trim());
               return <section className="chat-turn" key={turn.id}>
               <ChatMessage agent={agent} role="user" text={turn.prompt} copy={copyResponse}
-                onEdit={text => {
-                  saveDraft(draftKey, text);
-                  change({ prompt: text });
-                  requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
-                }}
-                onResend={canResend ? (text => void submit(null, text)) : undefined} />
+                onEdit={handleEditMessage}
+                onResend={canResend ? handleResendMessage : undefined} />
               <ExecutionTrace engine={agent} blocks={turnBlocks} started={turn.started} finished={turn.updated} running={inProgress.includes(turn.state)} />
               <ChatMessage agent={agent} name={providers[agent]} text={duplicateErrorOutput ? '' : turn.output} copy={copyResponse} streaming={inProgress.includes(turn.state)}>
                 {turn.permissionNotice && <p className="inline-notice" role="status">{turn.permissionNotice}</p>}
@@ -2680,13 +2770,24 @@ function App() {
         {page === 'flow' && <WorkflowPage {...{ snapshot, workspace, perform, balances }} onCreate={initial => setForm({ initial })} onSelect={select} open={onNav} settings={() => onNav('settings')} />}
         {page === 'agents' && <section className="page"><div className="page-heading"><div><h1>Agent</h1><p>查看各 Agent 的连接、余额额度与当前执行情况。</p></div><Button icon={RotateCcw} disabled={Boolean(balanceLoading.all)} onClick={() => loadBalances(true)}>{balanceLoading.all ? '刷新中…' : '刷新全部余额'}</Button></div><AgentCards snapshot={snapshot} open={onNav} connect={connect} openSettings={() => onNav('settings')} balances={balances} />
           <div className="section-heading"><h2><Clock3 size={17} /> 最近任务</h2></div>{snapshot.jobs.length > 0 ? <Rows jobs={snapshot.jobs.slice(0, 30)} onSelect={select} /> : <div className="empty">暂无运行记录</div>}</section>}
-        {page === 'inbox' && <InboxPage jobs={snapshot.jobs} onSelect={select} />}
+        {page === 'inbox' && <InboxPage
+          jobs={snapshot.jobs}
+          archives={snapshot.conversationArchives}
+          savedMarkers={snapshot.preferences?.readMarkers}
+          onSelect={select}
+          onOpenConversation={openConversation}
+          onMarkRead={job => markJobRead(job.id, job.updated, snapshot.preferences?.readMarkers)}
+          onMarkAllRead={list => {
+            for (const job of list) markJobRead(job.id, job.updated, snapshot.preferences?.readMarkers);
+            showNotice(`已将 ${list.length} 条异常标为已读`);
+          }}
+        />}
         {page === 'settings' && <SettingsPage {...{ snapshot, perform, pick, connect, testing, openConversation }} onOpenShortcuts={() => setShortcutsOpen(true)} />}
       </main>
     </div>
     {form && <CreateTask snapshot={snapshot} initial={form.initial} workspace={workspace} onClose={() => setForm(null)} perform={perform}
       onSubmit={job => { setForm(null); setPage('flow'); if (job) select(job.id); }} />}
-    {agentTask && <Detail key={selected} job={agentTask} jobs={snapshot.jobs} events={events} perform={perform} onSelect={select} onClose={() => setSelected(null)} allowManualOpen={!agent} />}
+    {agentTask && <Detail key={selected} job={agentTask} jobs={snapshot.jobs} events={events} perform={perform} onSelect={select} onOpenConversation={openConversation} onClose={() => setSelected(null)} allowManualOpen={!agent} />}
     <QuickSwitcher
       open={quickOpen}
       onClose={() => setQuickOpen(false)}

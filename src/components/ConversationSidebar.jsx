@@ -1,5 +1,5 @@
 import React, { useId, useMemo, useRef, useState } from 'react';
-import { Archive, Check, ChevronDown, ChevronRight, Clock, Folder, FolderOpen, Pencil, Pin, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, CheckCheck, ChevronDown, ChevronRight, Clock, Folder, FolderOpen, Pencil, Pin, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
 import { api } from '../client/api';
 import {
   LIVE_STATES,
@@ -55,6 +55,8 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   const [openScheduledGroups, setOpenScheduledGroups] = useState(() => new Set());
   const [showNoise, setShowNoise] = useState(false);
   const [showOtherProjects, setShowOtherProjects] = useState(false);
+  const [showAllUnassigned, setShowAllUnassigned] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const [renamingKey, setRenamingKey] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
   const renameDoneRef = useRef(false);
@@ -82,9 +84,18 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
 
   const rawProjects = projectsFor(snapshot, agent);
   const projectIds = new Set(rawProjects.map(item => item.id));
-  const unassigned = unarchived.filter(thread => !projectIds.has(thread.workspaceId));
+  const unassigned = useMemo(
+    () => unarchived
+      .filter(thread => !projectIds.has(thread.workspaceId))
+      .sort((a, b) => (pinnedSet.has(b.key) ? 1 : 0) - (pinnedSet.has(a.key) ? 1 : 0) || (b.updated || '').localeCompare(a.updated || '')),
+    [unarchived, rawProjects, pinnedSet],
+  );
   const selectedKey = threads.find(thread => thread.id === selectedId || thread.latestId === selectedId)?.key
     || snapshot.jobs.find(job => job.id === selectedId)?.conversationId;
+  const unreadThreads = useMemo(
+    () => unarchivedAll.filter(t => isThreadUnread(t, readIds, savedMarkers)),
+    [unarchivedAll, readIds, savedMarkers],
+  );
 
   // Split projects into active (have real normal conversations or manually selected)
   // vs empty / utility directories (e.g. Downloads, zero real chats).
@@ -128,8 +139,11 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
     if (renameDoneRef.current) return;
     renameDoneRef.current = true;
     const next = renameDraft.trim();
+    const existingOverride = titleMap[key] ?? '';
+    const originalTitle = threads.find(t => t.key === key)?.rawTitle || threads.find(t => t.key === key)?.title || '';
     setRenamingKey('');
     setRenameDraft('');
+    if (next === existingOverride || (!existingOverride && next === originalTitle)) return;
     void perform(() => api.preferences({ conversationTitle: { key, title: next } }));
   }
 
@@ -206,8 +220,15 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
     const defaultExpanded = items.length > 0 && (item.id === projectId || activeProjects.length <= 4);
     const expanded = term ? items.length > 0 : (hasOverride ? folds[item.id] : defaultExpanded);
     const showAll = expandedProjects.has(item.id) || Boolean(term);
-    const shownItems = showAll ? items : items.slice(0, MAX_VISIBLE_PER_PROJECT);
+    let shownItems = showAll ? items : items.slice(0, MAX_VISIBLE_PER_PROJECT);
+    if (!showAll && selectedKey && !shownItems.some(t => t.key === selectedKey)) {
+      const selectedItem = items.find(t => t.key === selectedKey);
+      if (selectedItem) shownItems = [...shownItems, selectedItem];
+    }
     const hiddenCount = items.length - shownItems.length;
+    const projectUnread = items.reduce((sum, t) => sum + (isThreadUnread(t, readIds, savedMarkers) ? 1 : 0), 0);
+    const projectLive = items.some(t => LIVE_STATES.has(t.state));
+    const projectPending = items.some(t => PENDING_ACTION_STATES.has(t.state));
     const FolderIcon = expanded ? FolderOpen : Folder;
     const ChevronIcon = expanded ? ChevronDown : ChevronRight;
     const threadsId = projectsId + '-' + item.id;
@@ -224,6 +245,9 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
           <ChevronIcon size={13} className="chat-project-chevron" />
           <FolderIcon size={15} />
           <span>{label}</span>
+          {!expanded && projectLive && <span className="chat-status-dot live" aria-label="有执行中对话" />}
+          {!expanded && !projectLive && projectPending && <span className="chat-status-dot warn" aria-label="有待处理对话" />}
+          {!expanded && projectUnread > 0 && <small className="chat-project-unread" aria-label={`${projectUnread} 条未读`}>{Math.min(99, projectUnread)}</small>}
           {items.length > 0 && <small className="chat-project-count">{items.length}</small>}
         </button>
         <button type="button" className="icon-button tiny chat-row-action" title="在此项目新建对话" aria-label={'在 ' + item.name + ' 新建对话'}
@@ -251,10 +275,18 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   return <div className="workspace-list chat-tree" tabIndex={0} role="region" aria-label="项目和对话">
     <div className="workspace-header chat-section">
       <span>项目 ({activeProjects.length})</span>
-      <button className="icon-button tiny" title="添加项目" aria-label="导入工程" onClick={async () => {
-        const workspace = await pick(agent);
-        if (workspace) newChat(workspace.id);
-      }}><Plus size={15} /></button>
+      <span className="chat-section-actions">
+        {unreadThreads.length > 0 && onMarkRead && (
+          <button type="button" className="icon-button tiny" title={`全部标为已读（${unreadThreads.length}）`} aria-label="全部标为已读"
+            onClick={() => unreadThreads.forEach(t => onMarkRead(t))}>
+            <CheckCheck size={14} />
+          </button>
+        )}
+        <button type="button" className="icon-button tiny" title="添加项目" aria-label="导入工程" onClick={async () => {
+          const workspace = await pick(agent);
+          if (workspace) newChat(workspace.id);
+        }}><Plus size={15} /></button>
+      </span>
     </div>
 
     <div className="chat-projects">
@@ -262,10 +294,24 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
       {!activeProjects.length && <span className="muted small-text sidebar-empty-hint">{term ? '未找到匹配对话' : '暂无活跃项目'}</span>}
     </div>
 
-    {unassigned.length > 0 && <>
-      <div className="workspace-header chat-section"><span>未归属对话 ({unassigned.length})</span></div>
-      <div className="chat-history">{unassigned.slice(0, term ? undefined : 8).map(row)}</div>
-    </>}
+    {unassigned.length > 0 && (() => {
+      const expandAll = showAllUnassigned || Boolean(term);
+      let shown = expandAll ? unassigned : unassigned.slice(0, 8);
+      if (!expandAll && selectedKey && !shown.some(t => t.key === selectedKey)) {
+        const sel = unassigned.find(t => t.key === selectedKey);
+        if (sel) shown = [...shown, sel];
+      }
+      const hidden = unassigned.length - shown.length;
+      return <>
+        <div className="workspace-header chat-section"><span>未归属对话 ({unassigned.length})</span></div>
+        <div className="chat-history">
+          {shown.map(row)}
+          {hidden > 0 && <button type="button" className="sidebar-show-more" onClick={() => setShowAllUnassigned(true)}>
+            展开其余 {hidden} 条对话
+          </button>}
+        </div>
+      </>;
+    })()}
 
     {scheduled.length > 0 && <div className="sidebar-bucket">
       <button type="button" className="sidebar-bucket-toggle" aria-expanded={showScheduled || Boolean(term)} onClick={() => setShowScheduled(v => !v)}>
@@ -281,6 +327,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
           return <div key={group.key} className="sched-group">
             <button type="button" className="nav-item project chat-title sched-row"
               title={`${group.title}（共 ${count} 次运行）`}
+              aria-current={count === 1 && selectedKey === group.latest.key ? 'true' : undefined}
               onClick={() => {
                 if (count === 1) {
                   choose({ workspaceId: projectIds.has(group.latest.workspaceId) ? group.latest.workspaceId : projectId, taskId: group.latest.id });
@@ -334,9 +381,28 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
       {(showNoise || term) && <div className="sidebar-bucket-body">{noise.map(row)}</div>}
     </div>}
 
-    {archived.length > 0 && <>
-      <div className="workspace-header chat-section"><span>已归档 ({archived.length})</span></div>
-      <div className="chat-history">{archived.map(row)}</div>
-    </>}
+    {archived.length > 0 && <div className="sidebar-bucket muted-bucket">
+      <button type="button" className="sidebar-bucket-toggle" aria-expanded={showArchived || Boolean(term)} onClick={() => setShowArchived(v => !v)}>
+        {showArchived || term ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <Archive size={12} />
+        <span>已归档</span>
+        <small>{archived.length}</small>
+      </button>
+      {(showArchived || term) && <div className="sidebar-bucket-body">
+        {archived.map(thread => <div className="chat-conversation-row" key={thread.key}>
+          <button type="button" className="nav-item project chat-title" title={thread.title}
+            aria-current={selectedKey === thread.key ? 'true' : undefined}
+            onClick={() => choose({ workspaceId: projectIds.has(thread.workspaceId) ? thread.workspaceId : projectId, taskId: thread.id })}>
+            <span>{highlightMatch(thread.title, term)}</span>
+          </button>
+          <div className="chat-row-actions">
+            <button type="button" className="icon-button tiny chat-row-action" title="恢复对话" aria-label={'恢复对话 ' + thread.title}
+              onClick={() => perform(() => api.setConversationArchive(thread.key, false), '对话已恢复')}>
+              <ArchiveRestore size={12} />
+            </button>
+          </div>
+        </div>)}
+      </div>}
+    </div>}
   </div>;
 }

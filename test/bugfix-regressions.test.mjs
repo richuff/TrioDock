@@ -359,3 +359,47 @@ test('readNativeHistory extracts cached native token telemetry for Codex and Cla
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Store.activeJobs filters by agent and active state using json_extract', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'triodock-active-jobs-'));
+  const store = new Store(join(dir, 'triodock.sqlite'));
+  try {
+    store.save({ id: 'j1', agent: 'claude', state: 'running', title: 'r1' });
+    store.save({ id: 'j2', agent: 'claude', state: 'done', title: 'd1' });
+    store.save({ id: 'j3', agent: 'claude', state: 'approval', title: 'a1' });
+    store.save({ id: 'j4', agent: 'codex', state: 'queued', title: 'q1' });
+    store.save({ id: 'j5', agent: 'codex', state: 'failed', title: 'f1' });
+
+    const claudeActive = store.activeJobs('claude').map(j => j.id).sort();
+    assert.deepEqual(claudeActive, ['j1', 'j3']);
+    const codexActive = store.activeJobs('codex').map(j => j.id);
+    assert.deepEqual(codexActive, ['j4']);
+    const allActive = store.activeJobs().map(j => j.id).sort();
+    assert.deepEqual(allActive, ['j1', 'j3', 'j4']);
+  } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('partitionInboxJobs splits actionable items from unread latest issues and hides archived/superseded/read rows', async () => {
+  const { partitionInboxJobs } = await import('../src/state/conversations.js');
+  const jobs = [
+    { id: 'act-1', conversationId: 'c1', agent: 'codex', state: 'approval', updated: '2026-12-27T10:00:00Z' },
+    { id: 'act-arch', conversationId: 'c-arch', agent: 'codex', state: 'permission', updated: '2026-12-27T10:00:00Z' },
+    { id: 'err-old', conversationId: 'c2', agent: 'claude', state: 'failed', updated: '2026-12-27T09:00:00Z' },
+    { id: 'ok-new', conversationId: 'c2', agent: 'claude', state: 'done', updated: '2026-12-27T09:05:00Z' },
+    { id: 'err-read', conversationId: 'c3', agent: 'opencode', state: 'interrupted', updated: '2026-12-27T08:00:00Z' },
+    { id: 'err-unread', conversationId: 'c4', agent: 'antigravity', state: 'failed', updated: '2026-12-27T11:00:00Z' },
+    { id: 'err-arch', conversationId: 'c-arch-2', agent: 'claude', state: 'failed', updated: '2026-12-27T11:00:00Z' },
+  ];
+  const res = partitionInboxJobs(
+    jobs,
+    { 'c-arch': true, 'c-arch-2': true },
+    { 'err-read': '2026-12-27T08:00:00Z' },
+    null,
+  );
+  assert.deepEqual(res.actions.map(j => j.id), ['act-1']);
+  assert.deepEqual(res.issues.map(j => j.id), ['err-unread']);
+  assert.equal(res.total, 2);
+});

@@ -1,26 +1,55 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { HelpCircle, X } from 'lucide-react';
 import { RuiBadge } from '../vendor/richuff-ui/react/index.js';
 
 export function QuestionChoiceCard({ choice, disabled, hasDraft, onPick, onDismiss }) {
-  if (!choice?.options?.length) return null;
+  const rootRef = useRef(null);
+  const options = choice?.options;
 
-  function handleKeyDown(event) {
-    if (disabled || event.ctrlKey || event.metaKey || event.altKey || event.target?.closest?.('input, textarea, select')) return;
-    const key = event.key.toUpperCase();
-    const matched = choice.options.find(opt => opt.id.toUpperCase() === key);
-    if (matched) {
-      event.preventDefault();
-      onPick(matched);
-    }
-  }
+  useEffect(() => {
+    if (!options?.length) return;
+    const handleKeyDown = event => {
+      if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (document.querySelector('dialog[open]')) return;
+      const target = event.target;
+      if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onDismiss?.();
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const buttons = [...(rootRef.current?.querySelectorAll('.choice-option:not(:disabled)') || [])];
+        if (!buttons.length) return;
+        event.preventDefault();
+        const currentIndex = buttons.indexOf(document.activeElement);
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        const nextIndex = currentIndex < 0
+          ? (delta > 0 ? 0 : buttons.length - 1)
+          : (currentIndex + delta + buttons.length) % buttons.length;
+        buttons[nextIndex].focus();
+        return;
+      }
+      if (disabled) return;
+      const key = event.key.toUpperCase();
+      const matched = options.find(opt => String(opt.id || '').toUpperCase() === key);
+      if (matched) {
+        event.preventDefault();
+        onPick?.(matched);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [options, disabled, onPick, onDismiss]);
+
+  if (!options?.length) return null;
 
   return (
     <div
+      ref={rootRef}
       className="choice-card"
       role="group"
       aria-label={choice.question || '请选择一个选项'}
-      onKeyDown={handleKeyDown}
     >
       <div className="choice-card-head">
         <span className="choice-card-title">

@@ -5,6 +5,7 @@ export const conversationId = job => job.conversationId || job.id;
 
 export const LIVE_STATES = new Set(['queued', 'running', 'stopping']);
 export const PENDING_ACTION_STATES = new Set(['approval', 'permission', 'gate', 'manual']);
+export const ERROR_ALERT_STATES = new Set(['failed', 'interrupted']);
 export const FINISHED_BADGE_STATES = new Set(['done', 'failed', 'interrupted']);
 
 export function getReadMarker(id, readIds, savedMarkers) {
@@ -32,6 +33,34 @@ export function isThreadUnread(thread, readIds, savedMarkers) {
 export function countUnreadThreads(agent, jobs, nativeChats, archives, readIds, savedMarkers) {
   const threads = conversationsFor(agent, jobs, nativeChats, archives);
   return threads.filter(t => !t.archived && (PENDING_ACTION_STATES.has(t.state) || isThreadUnread(t, readIds, savedMarkers))).length;
+}
+
+export function partitionInboxJobs(jobs, archives = {}, readIds = null, savedMarkers = null) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const latestByThread = new Map();
+  for (const job of list) {
+    if (!job?.id) continue;
+    const key = conversationId(job);
+    const prev = latestByThread.get(key);
+    const ts = job.updated || job.created || '';
+    if (!prev || ts > prev.ts) latestByThread.set(key, { id: job.id, ts });
+  }
+  const actions = [];
+  const issues = [];
+  for (const job of list) {
+    if (!job?.id) continue;
+    const key = conversationId(job);
+    if (archives?.[key] === true) continue;
+    if (PENDING_ACTION_STATES.has(job.state)) {
+      actions.push(job);
+    } else if (ERROR_ALERT_STATES.has(job.state)) {
+      const latest = latestByThread.get(key);
+      if (latest && latest.id !== job.id) continue;
+      if (job.updated && getReadMarker(job.id, readIds, savedMarkers) === job.updated) continue;
+      issues.push(job);
+    }
+  }
+  return { actions, issues, total: actions.length + issues.length };
 }
 
 export function conversationsFor(agent, jobs, nativeChats, archives) {

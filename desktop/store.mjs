@@ -107,6 +107,14 @@ export class Store {
     return this.db.prepare('SELECT body FROM jobs ORDER BY rowid DESC').all().map(row => JSON.parse(row.body));
   }
 
+  activeJobs(agent) {
+    const sql = agent
+      ? `SELECT body FROM jobs WHERE json_extract(body, '$.agent') = ? AND json_extract(body, '$.state') IN ('queued','running','stopping','approval','permission','gate') ORDER BY rowid DESC`
+      : `SELECT body FROM jobs WHERE json_extract(body, '$.state') IN ('queued','running','stopping','approval','permission','gate') ORDER BY rowid DESC`;
+    const rows = agent ? this.db.prepare(sql).all(agent) : this.db.prepare(sql).all();
+    return rows.map(row => JSON.parse(row.body));
+  }
+
   save(job) {
     const data = { ...job, updated: new Date().toISOString() };
     this.db.prepare(`INSERT INTO jobs VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET body=excluded.body`)

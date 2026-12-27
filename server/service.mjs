@@ -96,7 +96,25 @@ export function createTrioDockService({
     return resolveAntigravityModel(grouped, modelId, effort);
   };
   const workspaces = () => store.get('workspaces', []);
-  const imported = () => store.get('nativeChats', []);
+  let nativeChatsCache = null;
+  let nativeChatsSummaryCache = null;
+  const imported = () => {
+    if (nativeChatsCache === null) nativeChatsCache = store.get('nativeChats', []);
+    return nativeChatsCache;
+  };
+  const setNativeChats = chats => {
+    store.set('nativeChats', chats);
+    nativeChatsCache = null;
+    nativeChatsSummaryCache = null;
+  };
+  const importedSummary = () => {
+    if (nativeChatsSummaryCache === null) {
+      nativeChatsSummaryCache = imported().map(({ id: chatId, agent, source, title, workspaceId, workspaceName, updated, created, preview: text, archived }) => ({
+        id: chatId, agent, source, title, workspaceId, workspaceName, updated, created, archived, preview: text?.slice(0, 180),
+      }));
+    }
+    return nativeChatsSummaryCache;
+  };
   const chosen = () => store.get('executables', {});
 
   const claudeKey = () => {
@@ -167,7 +185,7 @@ export function createTrioDockService({
         const keptChats = failedSources.size ? previousChats.filter(c => failedSources.has(c.source)) : [];
         const chats = [...keptChats, ...data.chats.filter(c => !failedSources.has(c.source)).map(chat => ({ ...chat, workspaceId: ids.get(chat.workspaceId) || null }))];
         store.set('workspaces', [...paths.values()]);
-        store.set('nativeChats', chats);
+        setNativeChats(chats);
         if (!data.errors.claude) store.set('claudeImportedProjects', data.collections);
       });
       nativeImportStatus = { running: false, errors: data.errors };
@@ -320,9 +338,7 @@ export function createTrioDockService({
       jobs: store.jobs().map(({ importedSeed: _seed, ...rest }) => rest),
       hub: hub.snapshot(),
       conversationArchives: store.get('conversationArchives', {}),
-      nativeChats: imported().map(({ id: chatId, agent, source, title, workspaceId, workspaceName, updated, created, preview: text, archived }) => ({
-        id: chatId, agent, source, title, workspaceId, workspaceName, updated, created, archived, preview: text?.slice(0, 180),
-      })),
+      nativeChats: importedSummary(),
       nativeImport: nativeImportStatus,
       claudeImportedProjects: store.get('claudeImportedProjects', []),
       modelCatalogs: {
@@ -629,7 +645,7 @@ export function createTrioDockService({
       if (removed) store.transaction(() => {
         store.set('dismissedNativeWorkspaces', [...new Set([...store.get('dismissedNativeWorkspaces', []), removed.path.toLowerCase()])]);
         store.set('workspaces', workspaces().filter(item => item.id !== workspaceId));
-        store.set('nativeChats', imported().map(chat => chat.workspaceId === workspaceId ? { ...chat, workspaceId: null } : chat));
+        setNativeChats(imported().map(chat => chat.workspaceId === workspaceId ? { ...chat, workspaceId: null } : chat));
       });
       changed();
     },
