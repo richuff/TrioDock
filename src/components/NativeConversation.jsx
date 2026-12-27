@@ -13,12 +13,33 @@ export const sourceNames = {
   codebuddy: 'CodeBuddy CLI',
 };
 
+const nativeHistoryCache = new Map();
+const NATIVE_HISTORY_CACHE_MAX = 30;
+
+function readHistoryCache(key) {
+  const hit = nativeHistoryCache.get(key);
+  if (!hit) return null;
+  nativeHistoryCache.delete(key);
+  nativeHistoryCache.set(key, hit);
+  return hit;
+}
+
+function writeHistoryCache(key, value) {
+  nativeHistoryCache.delete(key);
+  if (nativeHistoryCache.size >= NATIVE_HISTORY_CACHE_MAX) {
+    nativeHistoryCache.delete(nativeHistoryCache.keys().next().value);
+  }
+  nativeHistoryCache.set(key, value);
+}
+
 export function NativeMessages({ chat, name, changes, showChanges, copy, scrollBody, onScrollMode }) {
-  const [history, setHistory] = useState({ items: [], next: null, partial: false });
-  const [busy, setBusy] = useState(true);
+  const cacheKey = `${chat.id}:${chat.updated || ''}`;
+  const cachedInitial = readHistoryCache(cacheKey);
+  const [history, setHistory] = useState(() => cachedInitial || { items: [], next: null, partial: false });
+  const [busy, setBusy] = useState(() => !cachedInitial);
   const [error, setError] = useState('');
   const beforePrepend = useRef(null);
-  const pendingInitialScroll = useRef(false);
+  const pendingInitialScroll = useRef(Boolean(cachedInitial));
   useEffect(() => {
     let canceled = false;
     if (!busy) return;
@@ -33,11 +54,15 @@ export function NativeMessages({ chat, name, changes, showChanges, copy, scrollB
         pendingInitialScroll.current = true;
         onScrollMode?.('bottom');
       }
-      setHistory(previous => ({ ...page, items: [...page.items, ...previous.items] }));
+      setHistory(previous => {
+        const merged = { ...page, items: [...page.items, ...previous.items] };
+        writeHistoryCache(cacheKey, merged);
+        return merged;
+      });
     }).catch(() => { if (!canceled) setError('读取会话记录失败，请重试。'); })
       .finally(() => { if (!canceled) setBusy(false); });
     return () => { canceled = true; };
-  }, [busy, chat.id]);
+  }, [busy, chat.id, cacheKey]);
 
   useLayoutEffect(() => {
     const previous = beforePrepend.current;

@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { basename, isAbsolute, join, parse, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, relative, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -9,9 +9,14 @@ import { cleanChatTitle, isNoiseRawMessage, stripInjectedXml } from './history-c
 
 const CLEAN_VERSION = 3;
 const codebuddySkippedCache = new Map();
+const agyTranscriptCache = new Map();
 const agyReplayCache = new Map();
-const AGY_REPLAY_TTL_MS = 60_000;
-const AGY_REPLAY_MAX = 20;
+const agyReplayInFlight = new Map();
+const AGY_TRANSCRIPT_MAX = 40;
+const AGY_REPLAY_TTL_MS = 300_000;
+const AGY_REPLAY_MISS_TTL_MS = 180_000;
+const AGY_REPLAY_MAX = 40;
+const AGY_REPLAY_TIMEOUT_MS = 4500;
 
 const validId = value => typeof value === 'string' && /^[\w-]{1,120}$/.test(value);
 const objects = value => value && typeof value === 'object' ? Object.values(value) : [];
@@ -474,62 +479,214 @@ async function* transcript(chat) {
   }
 }
 
+function agyBaseDirs(chat, home) {
+  const dirs = [];
+  const pushUnique = dir => {
+    if (!dir) return;
+    const key = dir.toLowerCase();
+    if (!dirs.some(existing => existing.toLowerCase() === key)) dirs.push(dir);
+  };
+  if (typeof chat.library === 'string' && chat.library) {
+    pushUnique(dirname(chat.library));
+  }
+  const primary = chat.source === 'agy-cli' ? 'antigravity-cli' : 'antigravity';
+  const sibling = primary === 'antigravity' ? 'antigravity-cli' : 'antigravity';
+  if (home) {
+    pushUnique(join(home, '.gemini', primary));
+    pushUnique(join(home, '.gemini', sibling));
+  } else if (typeof chat.library === 'string' && chat.library) {
+    const parent = dirname(dirname(chat.library));
+    if (basename(parent).toLowerCase() === '.gemini') {
+      pushUnique(join(parent, sibling));
+    }
+  }
+  return dirs;
+}
+
+export function extractAntigravityUserText(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  const strict = /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>(?:\s*<ADDITIONAL_METADATA>|$)/i.exec(raw);
+  if (strict?.[1]?.trim()) return strict[1].trim();
+  const loose = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(raw);
+  if (loose?.[1]?.trim()) return loose[1].trim();
+  const stripped = raw
+    .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, '')
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+    .replace(/<\/?USER_REQUEST>/gi, '')
+    .trim();
+  if (stripped) return stripped;
+  const uploaded = /The user has uploaded (\d+) image\(s\):/i.exec(raw);
+  if (uploaded) return `[已上传 ${uploaded[1]} 张图片]`;
+  return '';
+}
+
+async function findAntigravityTranscriptFile(chat, home) {
+  if (!validId(chat.nativeId)) return null;
+  for (const baseDir of agyBaseDirs(chat, home)) {
+    const logsDir = join(baseDir, 'brain', chat.nativeId, '.system_generated', 'logs');
+    for (const filename of ['transcript_full.jsonl', 'transcript.jsonl']) {
+      const filePath = join(logsDir, filename);
+      try {
+        const info = await stat(filePath);
+        if (info.isFile() && info.size > 0 && info.size <= 128 * 1024 * 1024) {
+          return { path: filePath, mtimeMs: info.mtimeMs, size: info.size };
+        }
+      } catch {}
+    }
+  }
+  return null;
+}
+
+async function hasAntigravityConversationStore(chat, home) {
+  if (!validId(chat.nativeId)) return false;
+  for (const baseDir of agyBaseDirs(chat, home)) {
+    for (const ext of ['.db', '.pb']) {
+      try {
+        const info = await stat(join(baseDir, 'conversations', chat.nativeId + ext));
+        if (info.isFile() && info.size > 0) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
+async function readAntigravityLocalTranscript(chat, home) {
+  const file = await findAntigravityTranscriptFile(chat, home);
+  if (!file) return null;
+  const cacheKey = `${file.path}:${file.mtimeMs}:${file.size}`;
+  const cached = agyTranscriptCache.get(cacheKey);
+  if (cached) {
+    agyTranscriptCache.delete(cacheKey);
+    agyTranscriptCache.set(cacheKey, cached);
+    return cached;
+  }
+  let raw;
+  try {
+    raw = await readFile(file.path, 'utf8');
+  } catch {
+    return null;
+  }
+  const messages = [];
+  let start = 0;
+  while (start < raw.length) {
+    let end = raw.indexOf('\n', start);
+    if (end === -1) end = raw.length;
+    const line = raw.slice(start, end);
+    start = end + 1;
+    if (line.length < 20) continue;
+    const maybeUser = line.includes('"USER_INPUT"');
+    const maybePlanner = !maybeUser && line.includes('"PLANNER_RESPONSE"') && line.includes('"content"');
+    if (!maybeUser && !maybePlanner) continue;
+    const record = decode(line);
+    if (!record || typeof record !== 'object') continue;
+    if (record.type === 'USER_INPUT' && typeof record.content === 'string') {
+      const text = extractAntigravityUserText(record.content);
+      if (text) messages.push({ role: 'user', text });
+    } else if (record.type === 'PLANNER_RESPONSE' && record.source !== 'SYSTEM' && typeof record.content === 'string') {
+      const text = record.content.trim();
+      if (!text) continue;
+      const previous = messages.at(-1);
+      if (previous?.role === 'assistant') {
+        if (previous.text !== text && !previous.text.endsWith(text)) {
+          previous.text += '\n\n' + text;
+        }
+      } else {
+        messages.push({ role: 'assistant', text });
+      }
+    }
+  }
+  if (!messages.length) return null;
+  if (agyTranscriptCache.size >= AGY_TRANSCRIPT_MAX) {
+    agyTranscriptCache.delete(agyTranscriptCache.keys().next().value);
+  }
+  agyTranscriptCache.set(cacheKey, messages);
+  return messages;
+}
+
 async function loadAntigravitySession(chat, agy, home) {
+  const local = await readAntigravityLocalTranscript(chat, home);
+  if (local?.length) return local;
+  if (!agy || !home) return [];
+
   const cacheKey = `${chat.source}:${chat.nativeId}`;
   const hit = agyReplayCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < AGY_REPLAY_TTL_MS) return hit.messages;
-  const args = ['acp', '--sandbox', '--include-default-customizations=false'];
-  if (chat.source === 'agy-ide') args.push('--app-data-dir', 'antigravity');
-  const cwd = await nativeProject(chat.path, home) || home;
-  const result = Promise.withResolvers();
-  const messages = [];
-  let previous;
-  const process = worker(agy, args, {
-    cwd,
-    onMessage(message) {
-      if (message.id === 1 && !message.method) {
-        if (message.error || !message.result?.agentCapabilities?.loadSession) result.resolve([]);
-        else process.send({ jsonrpc: '2.0', id: 2, method: 'session/load', params: { sessionId: chat.nativeId, cwd, mcpServers: [] } });
-      } else if (message.id === 2 && !message.method) result.resolve(message.error ? [] : messages);
-      else if (message.method === 'session/update' && message.params?.sessionId === chat.nativeId) {
-        const update = message.params.update;
-        const role = update?.sessionUpdate === 'user_message_chunk' ? 'user'
-          : update?.sessionUpdate === 'agent_message_chunk' ? 'assistant' : null;
-        const chunk = update?.content?.type === 'text' && update.content.text;
-        if (!role || typeof chunk !== 'string' || !chunk) return;
-        if (previous?.role === role) previous.text += chunk;
-        else {
-          previous = { role, text: chunk };
-          messages.push(previous);
+  if (hit) {
+    const ttl = hit.messages.length ? AGY_REPLAY_TTL_MS : AGY_REPLAY_MISS_TTL_MS;
+    if (Date.now() - hit.at < ttl) return hit.messages;
+    agyReplayCache.delete(cacheKey);
+  }
+
+  if (!(await hasAntigravityConversationStore(chat, home))) {
+    agyReplayCache.set(cacheKey, { at: Date.now(), messages: [] });
+    return [];
+  }
+
+  const inflight = agyReplayInFlight.get(cacheKey);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    const args = ['acp', '--sandbox', '--include-default-customizations=false'];
+    if (chat.source === 'agy-ide') args.push('--app-data-dir', 'antigravity');
+    const cwd = await nativeProject(chat.path, home) || home;
+    const result = Promise.withResolvers();
+    const messages = [];
+    let previous;
+    const process = worker(agy, args, {
+      cwd,
+      onMessage(message) {
+        if (message.id === 1 && !message.method) {
+          if (message.error || !message.result?.agentCapabilities?.loadSession) result.resolve([]);
+          else process.send({ jsonrpc: '2.0', id: 2, method: 'session/load', params: { sessionId: chat.nativeId, cwd, mcpServers: [] } });
+        } else if (message.id === 2 && !message.method) result.resolve(message.error ? [] : messages);
+        else if (message.method === 'session/update' && message.params?.sessionId === chat.nativeId) {
+          const update = message.params.update;
+          const role = update?.sessionUpdate === 'user_message_chunk' ? 'user'
+            : update?.sessionUpdate === 'agent_message_chunk' ? 'assistant' : null;
+          const chunk = update?.content?.type === 'text' && update.content.text;
+          if (!role || typeof chunk !== 'string' || !chunk) return;
+          if (previous?.role === role) previous.text += chunk;
+          else {
+            previous = { role, text: chunk };
+            messages.push(previous);
+          }
+        } else if (message.method && message.id !== undefined) {
+          process.send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'History reader does not expose any client tools' } });
         }
-      } else if (message.method && message.id !== undefined) {
-        process.send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'History reader does not expose any client tools' } });
-      }
-    },
-  });
-  const fallback = new Promise(resolve => {
-    process.done.then(() => resolve([]), () => resolve([]));
-  });
-  let timer;
-  try {
+      },
+    });
+    const fallback = new Promise(resolve => {
+      process.done.then(() => resolve([]), () => resolve([]));
+    });
+    let timer;
     try {
-      process.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
-    } catch {
-      return [];
-    }
-    const loaded = await Promise.race([result.promise, fallback, new Promise(resolve => { timer = setTimeout(() => resolve([]), 8500); })]);
-    if (loaded.length) {
+      try {
+        process.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
+      } catch {
+        return [];
+      }
+      const loaded = await Promise.race([
+        result.promise,
+        fallback,
+        new Promise(resolve => { timer = setTimeout(() => resolve([]), AGY_REPLAY_TIMEOUT_MS); }),
+      ]);
       agyReplayCache.delete(cacheKey);
       if (agyReplayCache.size >= AGY_REPLAY_MAX) agyReplayCache.delete(agyReplayCache.keys().next().value);
       agyReplayCache.set(cacheKey, { at: Date.now(), messages: loaded });
+      return loaded;
+    } finally {
+      clearTimeout(timer);
+      try { process.end(); } catch {}
+      const stop = setTimeout(() => { void process.stop().catch(() => {}); }, 1000);
+      stop.unref();
+      void process.done.then(() => clearTimeout(stop), () => clearTimeout(stop));
     }
-    return loaded;
+  })();
+
+  agyReplayInFlight.set(cacheKey, task);
+  try {
+    return await task;
   } finally {
-    clearTimeout(timer);
-    try { process.end(); } catch {}
-    const stop = setTimeout(() => { void process.stop().catch(() => {}); }, 1000);
-    stop.unref();
-    void process.done.then(() => clearTimeout(stop), () => clearTimeout(stop));
+    agyReplayInFlight.delete(cacheKey);
   }
 }
 
@@ -538,7 +695,7 @@ export async function readNativeHistory(chat, before, { agy, home } = {}) {
   if (typeof before === 'number' && before <= 0) {
     return { items: [], next: null, partial: antigravity };
   }
-  const replay = antigravity && agy && home ? await loadAntigravitySession(chat, agy, home) : [];
+  const replay = antigravity ? await loadAntigravitySession(chat, agy, home) : [];
   const pageSize = 40;
   const page = [];
   let count = 0;
@@ -574,8 +731,8 @@ export function readNativeCodexChanges(chat) {
 export async function nativeTranscriptSeed(chat, runtime) {
   const items = [];
   let length = 0;
-  const agy = chat.source.startsWith('agy-') && runtime?.agy;
-  const replay = agy ? await loadAntigravitySession(chat, agy, runtime.home) : [];
+  const antigravity = chat.source.startsWith('agy-');
+  const replay = antigravity ? await loadAntigravitySession(chat, runtime?.agy, runtime?.home) : [];
   for await (const item of replay.length ? replay : transcript(chat)) {
     if (!item) continue;
     items.push({ role: item.role, text: item.text.slice(-20000) });
