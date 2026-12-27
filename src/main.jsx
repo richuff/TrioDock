@@ -1948,15 +1948,22 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
                   <pre>{child.output || child.error || states[child.state]?.[0]}</pre><Button onClick={() => onSelect(child.id)}>查看接力任务</Button></details>)}
               </section>;
             })}
-            {job && <div className="actions chat-actions">
-              <Button icon={ListTree} onClick={() => onSelect(job.id)}>{job.state === 'approval' || job.state === 'permission' ? '查看审批' : '查看任务详情'}</Button>
-              {canContinueFailed && (
-                <Button variant="primary" icon={ArrowRight} disabled={saving} title={`保留当前会话进度（${job.sessionId.slice(0, 8)}）并继续执行`} onClick={continueFailedTurn}>继续执行</Button>
-              )}
-              {canRetry.includes(job.state) && (
-                <Button icon={RotateCcw} disabled={saving} title={job.sessionId ? '重新从头发起该轮请求（不复用旧会话）' : '重试该轮请求'} onClick={retryTurn}>{retryWithNewPermission ? '按新权限重试' : '重试'}</Button>
-              )}
-            </div>}
+            {job && (() => {
+              const needsApprovalBtn = job.state === 'approval' || job.state === 'permission';
+              const showRetryBtn = canRetry.includes(job.state);
+              if (!needsApprovalBtn && !canContinueFailed && !showRetryBtn) return null;
+              return <div className="actions chat-actions">
+                {needsApprovalBtn && (
+                  <Button icon={ListTree} onClick={() => onSelect(job.id)}>查看审批</Button>
+                )}
+                {canContinueFailed && (
+                  <Button variant="primary" icon={ArrowRight} disabled={saving} title={`保留当前会话进度（${job.sessionId.slice(0, 8)}）并继续执行`} onClick={continueFailedTurn}>继续执行</Button>
+                )}
+                {showRetryBtn && (
+                  <Button icon={RotateCcw} disabled={saving} title={job.sessionId ? '重新从头发起该轮请求（不复用旧会话）' : '重试该轮请求'} onClick={retryTurn}>{retryWithNewPermission ? '按新权限重试' : '重试'}</Button>
+                )}
+              </div>;
+            })()}
           </EngineView>
         </div>
         {showJumpBottom && (

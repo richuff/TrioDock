@@ -491,7 +491,7 @@
   font-size: 11px;
   cursor: pointer;
 }
-.trace-toggle-all:hover { color: var(--ink); background: var(--surface); }
+.trace-toggle-all:hover { color: var(--ink); background: var(--hover); }
 .trace-pill.tone-failed,
 .run-block-status.is-failed {
   background: color-mix(in srgb, var(--red, #d14343) 14%, transparent);
@@ -876,14 +876,11 @@
 /* ── ExecutionTrace Container & Antigravity Timeline ────────────────── */
 .chat-execution {
   border: 1px solid light-dark(
-    color-mix(in srgb, var(--accent) 16%, transparent),
-    color-mix(in srgb, var(--accent) 20%, transparent)
+    color-mix(in srgb, var(--accent) 18%, transparent),
+    color-mix(in srgb, var(--accent) 22%, transparent)
   );
   border-radius: 11px;
-  background: light-dark(
-    color-mix(in srgb, var(--accent) 4.5%, transparent),
-    color-mix(in srgb, var(--accent) 7%, transparent)
-  );
+  background: transparent;
   box-shadow: none;
   overflow-anchor: none;
 }
@@ -924,12 +921,12 @@
 .chat-execution.trace-opencode > summary { padding: 8px 11px; }
 .chat-execution.is-running {
   border-color: light-dark(
-    color-mix(in srgb, var(--accent) 32%, transparent),
-    color-mix(in srgb, var(--accent) 36%, transparent)
+    color-mix(in srgb, var(--accent) 34%, transparent),
+    color-mix(in srgb, var(--accent) 38%, transparent)
   );
   background: light-dark(
-    color-mix(in srgb, var(--accent) 6.5%, transparent),
-    color-mix(in srgb, var(--accent) 10%, transparent)
+    color-mix(in srgb, var(--accent) 4%, transparent),
+    color-mix(in srgb, var(--accent) 7%, transparent)
   );
 }
 .chat-answer .inline-notice { margin: 6px 0 0; }

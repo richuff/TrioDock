@@ -324,24 +324,21 @@
   );
 }
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .chat-execution {
-  background: light-dark(
-    color-mix(in srgb, var(--accent) 4.5%, transparent),
-    color-mix(in srgb, var(--accent) 7%, transparent)
-  );
+  background: transparent;
   border-color: light-dark(
-    color-mix(in srgb, var(--accent) 16%, transparent),
-    color-mix(in srgb, var(--accent) 20%, transparent)
+    color-mix(in srgb, var(--accent) 18%, transparent),
+    color-mix(in srgb, var(--accent) 22%, transparent)
   );
   box-shadow: none;
 }
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .chat-execution.is-running {
   background: light-dark(
-    color-mix(in srgb, var(--accent) 6.5%, transparent),
-    color-mix(in srgb, var(--accent) 10%, transparent)
+    color-mix(in srgb, var(--accent) 4%, transparent),
+    color-mix(in srgb, var(--accent) 7%, transparent)
   );
   border-color: light-dark(
-    color-mix(in srgb, var(--accent) 32%, transparent),
-    color-mix(in srgb, var(--accent) 36%, transparent)
+    color-mix(in srgb, var(--accent) 34%, transparent),
+    color-mix(in srgb, var(--accent) 38%, transparent)
   );
 }
 
