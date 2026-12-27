@@ -353,7 +353,7 @@
 }
 
 /* Unified Liquid Glass for floating popovers, command palettes, and menus */
-.app-shell[data-floral] :is(.slash-menu, .mention-menu, .composer-popover, .quick-switcher) {
+.app-shell[data-floral] :is(.slash-menu, .mention-menu, .composer-popover, .composer-project-popover, .quick-switcher, .transcript-find-bar, .shortcut-sheet) {
   background: light-dark(
     color-mix(in srgb, var(--surface) 95%, transparent),
     color-mix(in srgb, var(--surface) 96%, transparent)

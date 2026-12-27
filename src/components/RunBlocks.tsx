@@ -98,7 +98,7 @@ export function ExecutionTrace({
   const steps = blocks.filter(isStep);
   const elapsed = useElapsed(started, finished, Boolean(running));
   const [bulkVersion, setBulkVersion] = useState(0);
-  const [allExpanded, setAllExpanded] = useState<boolean | null>(null);
+  const [foldTick, setFoldTick] = useState(0);
   if (!steps.length) return null;
 
   const counts: Record<StepMeta['countKey'], number> = {
@@ -119,6 +119,7 @@ export function ExecutionTrace({
   const saved = recalled(traceKey).open;
   const shouldAutoOpen = Boolean(defaultExpanded ?? (resolvedEngine === 'antigravity' && (running || ctx.defaultExpanded)));
   const isOpen = saved !== undefined ? Boolean(saved) : shouldAutoOpen;
+  const allStepsOpen = foldTick >= 0 && steps.every(step => Boolean(recalled('fold/' + step.id).open));
   const activePills = SUMMARY_PILLS.filter(item => counts[item.key] > 0);
   const titleLabel = running
     ? '执行中'
@@ -129,11 +130,11 @@ export function ExecutionTrace({
   const toggleAllSteps = (event: React.MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
-    const next = allExpanded === true ? false : true;
+    const next = !allStepsOpen;
     for (const step of steps) remember('fold/' + step.id, { open: next });
-    setAllExpanded(next);
     setBulkVersion(v => v + 1);
-    if (!isOpen) remember(traceKey, { open: true });
+    setFoldTick(v => v + 1);
+    if (next && !isOpen) remember(traceKey, { open: true });
   };
 
   return (
@@ -166,12 +167,12 @@ export function ExecutionTrace({
         <span className="trace-summary-meta">{elapsed ? (running ? elapsed : '用时 ' + elapsed) : steps.length + ' 项'}</span>
         {steps.length > 1 && (
           <button type="button" className="trace-toggle-all" onClick={toggleAllSteps}>
-            {allExpanded === true ? '收起全部' : '展开全部'}
+            {allStepsOpen ? '收起全部' : '展开全部'}
           </button>
         )}
         <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />
       </summary>
-      <RunBlocks key={bulkVersion} blocks={steps} onArtifact={null} engine={resolvedEngine} />
+      <RunBlocks key={bulkVersion} blocks={steps} onArtifact={null} engine={resolvedEngine} onFoldChange={() => setFoldTick(v => v + 1)} />
     </details>
   );
 }
@@ -180,13 +181,16 @@ export function RunBlocks({
   blocks,
   onArtifact,
   engine,
+  onFoldChange,
 }: {
   blocks: any[];
   onArtifact?: ((id: string) => void) | null;
   engine?: string;
+  onFoldChange?: () => void;
 }) {
   const ctx = useContext(TraceViewContext);
   const resolvedEngine = engine ?? ctx.engine;
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const visible = blocks.filter(block => isStep(block) || (block.kind === 'artifact' && onArtifact));
   if (!visible.length) return null;
 
@@ -215,7 +219,10 @@ export function RunBlocks({
             key={block.id}
             className={`run-block ${block.kind} tone-${meta.tone}${block.failed ? ' is-failed' : ''}`}
             open={Boolean(recalled('fold/' + block.id).open)}
-            onToggle={event => remember('fold/' + block.id, { open: event.currentTarget.open })}
+            onToggle={event => {
+              remember('fold/' + block.id, { open: event.currentTarget.open });
+              onFoldChange?.();
+            }}
           >
             <summary>
               <span className={`run-block-icon tone-${meta.tone}`} aria-hidden="true">
@@ -247,12 +254,18 @@ export function RunBlocks({
                   {bodyText && (
                     <button
                       type="button"
-                      className="run-block-copy icon-button tiny"
-                      title="复制内容"
+                      className={`run-block-copy icon-button tiny${copiedId === block.id ? ' is-copied' : ''}`}
+                      title={copiedId === block.id ? '已复制' : '复制内容'}
                       aria-label="复制步骤内容"
-                      onClick={e => { e.stopPropagation(); void api.copy(bodyText); }}
+                      onClick={e => {
+                        e.stopPropagation();
+                        void Promise.resolve(api.copy(bodyText)).then(() => {
+                          setCopiedId(block.id);
+                          setTimeout(() => setCopiedId(cur => cur === block.id ? null : cur), 1400);
+                        }).catch(() => {});
+                      }}
                     >
-                      <Copy size={12} aria-hidden="true" />
+                      {copiedId === block.id ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
                     </button>
                   )}
                   <pre>{bodyText}</pre>

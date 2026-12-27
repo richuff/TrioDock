@@ -212,6 +212,10 @@ body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agen
   transform-origin: bottom left;
   animation: motion-pop-up 180ms var(--ease-out-expo) backwards;
 }
+.conversation-content.is-welcome .composer-popover {
+  transform-origin: top left;
+  animation: motion-pop-down 180ms var(--ease-out-expo) backwards;
+}
 
 .quick-switcher {
   transform-origin: top center;

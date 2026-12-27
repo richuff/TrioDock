@@ -296,3 +296,66 @@ test('computeSessionTelemetry computes live TTFT, exact throughput, and cumulati
   assert.equal(claudeDone.cacheReadPct, 96);
   assert.equal(Math.round(claudeDone.throughputTps), 125);
 });
+
+test('ProgressHub releases stuck working agents on updateTask/finishTask and filters reports/tasks in SQL before LIMIT', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'triodock-hub-snap-'));
+  const store = new Store(join(dir, 'test.sqlite'));
+  try {
+    const hub = new ProgressHub(store);
+    hub.checkin({ agent: 'codex' }, { agentId: 'codex-1', name: 'Codex-1', workspace: 'D:\\ws-alpha', status: 'idle' });
+    hub.checkin({ agent: 'claude' }, { agentId: 'claude-1', name: 'Claude-1', workspace: 'D:\\ws-beta', status: 'idle' });
+    const tAlpha = hub.createTask({ title: 'Alpha work', workspace: 'D:\\ws-alpha' });
+    const tBeta = hub.createTask({ title: 'Beta work', workspace: 'D:\\ws-beta' });
+    hub.claimTask({ agent: 'codex' }, { agentId: 'codex-1', taskId: tAlpha.id });
+    hub.claimTask({ agent: 'claude' }, { agentId: 'claude-1', taskId: tBeta.id });
+
+    // UI marks Alpha done -> codex-1 must transition from working -> idle and clear currentTaskId
+    hub.updateTask({ taskId: tAlpha.id, status: 'done' });
+    const afterUiDone = hub.snapshot('ws-alpha');
+    assert.equal(afterUiDone.agents[0].status, 'idle');
+    assert.equal(afterUiDone.agents[0].currentTaskId, null);
+
+    // Another agent finishes Beta -> claude-1 must also be released from working
+    hub.finishTask({ agent: 'antigravity' }, { agentId: 'agy-1', taskId: tBeta.id, status: 'done', summary: 'finished by reviewer' });
+    const betaSnap = hub.snapshot('ws-beta');
+    const claudeAgent = betaSnap.agents.find(a => a.id === 'claude-1');
+    assert.equal(claudeAgent.status, 'idle');
+    assert.equal(claudeAgent.currentTaskId, null);
+
+    // Workspace snapshot must NOT leak reports from other workspaces
+    assert.ok(afterUiDone.reports.every(r => r.taskId === tAlpha.id || r.agentId === 'codex-1'));
+    assert.ok(!afterUiDone.reports.some(r => r.taskId === tBeta.id));
+  } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readNativeHistory extracts cached native token telemetry for Codex and Claude Code logs', async () => {
+  const { readNativeHistory } = await import('../desktop/native-history.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'triodock-nat-tel-'));
+  try {
+    const codexLog = join(dir, 'codex.jsonl');
+    writeFileSync(codexLog, [
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] } }),
+      JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 100000, cached_input_tokens: 88000, output_tokens: 450, reasoning_output_tokens: 150 } } } }),
+    ].join('\n') + '\n');
+    const codexRes = await readNativeHistory({ source: 'codex', log: codexLog });
+    assert.equal(codexRes.telemetry?.cacheReadPct, 88);
+    assert.equal(codexRes.telemetry?.totalOutputTokens, 600);
+    assert.equal(codexRes.telemetry?.inputIncludesCache, true);
+
+    const claudeLog = join(dir, 'claude.jsonl');
+    writeFileSync(claudeLog, [
+      JSON.stringify({ type: 'user', sessionId: 's1', message: { content: 'hello' } }),
+      JSON.stringify({ type: 'assistant', message: { id: 'msg_1', model: 'claude-sonnet-4', content: [{ type: 'text', text: 'world' }], usage: { input_tokens: 500, output_tokens: 100, cache_read_input_tokens: 9500, cache_creation_input_tokens: 0 } } }),
+      JSON.stringify({ type: 'assistant', message: { id: 'msg_1', model: 'claude-sonnet-4', content: [{ type: 'text', text: 'world' }], usage: { input_tokens: 500, output_tokens: 220, cache_read_input_tokens: 9500, cache_creation_input_tokens: 0 } } }),
+    ].join('\n') + '\n');
+    const claudeRes = await readNativeHistory({ source: 'claude-code', log: claudeLog });
+    assert.equal(claudeRes.telemetry?.cacheReadPct, 95);
+    assert.equal(claudeRes.telemetry?.totalOutputTokens, 220);
+    assert.equal(claudeRes.telemetry?.inputIncludesCache, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

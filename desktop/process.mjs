@@ -25,6 +25,7 @@ export function worker(file, args, { cwd, env, onMessage, onDiagnostic }) {
   const lines = createInterface({ input: child.stdout });
   let protocolError;
   let stopping;
+  let closed = false;
   lines.on('line', line => {
     if (!line.trim() || protocolError) return;
     try {
@@ -39,8 +40,11 @@ export function worker(file, args, { cwd, env, onMessage, onDiagnostic }) {
     }
   });
   const done = new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code, signal) => protocolError ? reject(protocolError) : resolve({ code, signal, diagnostic: diagnostic.trim() }));
+    child.once('error', err => { closed = true; reject(err); });
+    child.once('close', (code, signal) => {
+      closed = true;
+      return protocolError ? reject(protocolError) : resolve({ code, signal, diagnostic: diagnostic.trim() });
+    });
   });
   // Consumers can attach their handler after the protocol handshake starts.
   done.catch(() => {});
@@ -54,29 +58,32 @@ export function worker(file, args, { cwd, env, onMessage, onDiagnostic }) {
     stop() { return stopping ??= terminate(); },
   };
   async function terminate() {
-      const stillAlive = child.exitCode === null && child.signalCode === null && Boolean(child.pid);
-      if (stillAlive) {
-        if (process.platform === 'win32') {
-          try { await run(systemTool('taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'], { timeout: 5000 }); }
-          catch { try { child.kill('SIGKILL'); } catch {} }
-        } else {
-          try { child.kill('SIGTERM'); } catch {}
-        }
+    if (child.pid && !closed) {
+      if (process.platform === 'win32') {
+        try { await run(systemTool('taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'], { timeout: 5000 }); }
+        catch { try { child.kill('SIGKILL'); } catch {} }
+      } else if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGTERM'); } catch {}
       }
-      const exited = await Promise.race([
-        done.then(() => true, () => true),
-        new Promise(resolve => setTimeout(() => resolve(false), 3000)),
-      ]);
-      if (!exited) {
-        if (process.platform !== 'win32' && child.exitCode === null && child.signalCode === null) {
-          try { child.kill('SIGKILL'); } catch {}
-        }
-        try { lines.close(); } catch {}
-        try { errors.close(); } catch {}
-        try { child.stdin?.destroy(); } catch {}
-        try { child.stdout?.destroy(); } catch {}
-        try { child.stderr?.destroy(); } catch {}
+    }
+    let timer;
+    const exited = closed ? true : await Promise.race([
+      done.then(() => true, () => true),
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(false), 3000);
+        timer.unref?.();
+      }),
+    ]).finally(() => { if (timer) clearTimeout(timer); });
+    if (!exited) {
+      if (process.platform !== 'win32' && child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGKILL'); } catch {}
       }
+      try { lines.close(); } catch {}
+      try { errors.close(); } catch {}
+      try { child.stdin?.destroy(); } catch {}
+      try { child.stdout?.destroy(); } catch {}
+      try { child.stderr?.destroy(); } catch {}
+    }
   }
   return handle;
 }

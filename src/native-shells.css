@@ -285,7 +285,7 @@
   height: 22px;
   border-radius: 50%;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-ink);
   display: inline-grid;
   place-items: center;
 }
@@ -1994,11 +1994,48 @@ main,
 .conversation-content.is-welcome .composer-popover {
   bottom: auto;
   top: calc(100% + 8px);
-  max-height: min(380px, calc(100dvh - 460px));
+  max-height: min(380px, max(200px, calc(100dvh - 420px)));
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+}
+.file-preview-code-lines {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  padding: 8px 0;
+}
+.file-code-line {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  padding: 0 12px 0 4px;
+}
+.file-code-line.is-target {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.file-code-gutter {
+  text-align: right;
+  padding-right: 10px;
+  color: var(--subtle);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.file-code-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+@media (max-width: 960px) {
+  .native-titlebar-actions :is(.session-usage-pill, .session-credit-pill) {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .native-titlebar-left .git-state {
+    display: none;
+  }
 }
 .conversation-content.is-welcome .composer-popover .model-menu-list {
   flex: 1 1 auto;

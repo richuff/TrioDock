@@ -20,8 +20,10 @@ import { PipelineMap } from './components/PipelineMap';
 import { PipelineEditor } from './components/PipelineEditor';
 import { ComposerToolbar } from './components/ComposerToolbar';
 import { ComposerProjectPicker } from './components/ComposerProjectPicker';
-import { computeSessionTelemetry } from './state/telemetry';
+import { computeSessionTelemetry, estimateTokenCount } from './state/telemetry';
 import { AgentBalanceBadge, AgentBalanceSummary } from './components/AgentBalanceBadge';
+import { TranscriptFindBar } from './components/TranscriptFindBar';
+import { ShortcutSheet } from './components/ShortcutSheet';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import { SlashMenu, filterSlashCommands } from './components/SlashMenu';
 import { MentionMenu } from './components/MentionMenu';
@@ -471,7 +473,7 @@ function ArchiveSettings({ threads, onBack, openConversation, perform }) {
   </section>;
 }
 
-function SettingsPage({ snapshot, perform, pick, connect, testing, openConversation }) {
+function SettingsPage({ snapshot, perform, pick, connect, testing, openConversation, onOpenShortcuts }) {
   const [key, setKey] = useState('');
   const [scanning, setScanning] = useState(false);
   const [scanSummary, setScanSummary] = useState('');
@@ -629,7 +631,7 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
       </div>
       <div className="settings-row"><strong>花卉背景浓度</strong><select aria-label="花卉背景浓度" value={preferences.wallpaperStyle || 'soft'} onChange={event => save({ wallpaperStyle: event.target.value })}><option value="soft">标准（通透画意）</option><option value="subtle">轻柔（淡雅留白）</option><option value="off">关闭背景图</option></select></div>
       <label className="settings-row"><strong>界面动画</strong><input type="checkbox" checked={preferences.motion} onChange={event => save({ motion: event.target.checked })} /></label>
-      <div className="settings-row"><strong>切换 Agent 页面</strong><span className="muted"><kbd>Ctrl</kbd> <kbd>1</kbd> 至 <kbd>5</kbd></span></div>
+      <div className="settings-row"><strong>键盘快捷键</strong><Button onClick={onOpenShortcuts}>查看全部快捷键（Ctrl+/）</Button></div>
     </div>
   </section>;
 }
@@ -864,6 +866,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const lastPinnedTop = useRef(0);
   const suppressAutoScrollUntil = useRef(0);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const pinToBottom = useCallback(() => {
@@ -1311,7 +1314,14 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const projectList = projectsFor(snapshot, agent);
   const selectNewChatProject = nextId => {
     const carry = {};
-    if (view.prompt) carry.prompt = view.prompt;
+    if (view.prompt) {
+      carry.prompt = view.prompt;
+      const nextDraftKey = `${agent}:${nextId || 'new'}`;
+      if (nextDraftKey !== draftKey) {
+        saveDraft(draftKey, '');
+        saveDraft(nextDraftKey, view.prompt);
+      }
+    }
     if (view.attachments?.length) carry.attachments = view.attachments;
     change({ workspaceId: nextId, taskId: null, ...carry });
     requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
@@ -1527,15 +1537,38 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     for (let i = turns.length - 1; i >= 0; i--) if (turns[i]?.output) return turns[i].output;
     return '';
   }, [turns]);
+  useEffect(() => {
+    setFindOpen(false);
+  }, [scrollKey]);
+  useEffect(() => {
+    const onFindShortcut = event => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return;
+      if (!hasTranscript || document.querySelector('dialog[open], .quick-switcher-backdrop')) return;
+      event.preventDefault();
+      setFindOpen(true);
+    };
+    window.addEventListener('keydown', onFindShortcut);
+    return () => window.removeEventListener('keydown', onFindShortcut);
+  }, [hasTranscript]);
+  const draftBudget = useMemo(() => {
+    const promptText = view.prompt || '';
+    const promptChars = promptText.length;
+    const attachmentText = attachments.map(item => String(item.text || '')).join('\n');
+    const attachmentChars = attachmentText.length;
+    const chars = promptChars + attachmentChars;
+    const tokens = chars > 0 ? estimateTokenCount(promptText) + (attachmentChars > 0 ? estimateTokenCount(attachmentText) : 0) : 0;
+    return { chars, promptChars, attachmentChars, tokens, limit: 12000 };
+  }, [view.prompt, attachments]);
   const slashItems = useMemo(() => {
     if (!slashMatch) return [];
     return filterSlashCommands(slashMatch[1], {
       running: runningNow,
       canContinue: canContinueFailed,
       hasReply: Boolean(lastReplyText),
-      hasTurns: turns.length > 0,
+      hasTurns: hasTranscript,
     });
-  }, [slashMatch?.[1], runningNow, canContinueFailed, lastReplyText, turns.length]);
+  }, [slashMatch?.[1], runningNow, canContinueFailed, lastReplyText, hasTranscript]);
   useEffect(() => { setSlashIndex(0); }, [slashMatch?.[1]]);
   const exportMarkdown = useCallback(() => {
     if (!turns.length) return;
@@ -1554,6 +1587,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       void perform(() => api.cancel(job.id));
     } else if (cmd.name === 'review') {
       change({ changesOpen: !(changesOpen && (view.rightSidebarTab || 'review') === 'review'), rightSidebarTab: 'review' });
+    } else if (cmd.name === 'find' && hasTranscript) {
+      setFindOpen(true);
     } else if (cmd.name === 'copy' && lastReplyText) {
       void perform(() => api.copy(lastReplyText), '结果已复制');
     } else if (cmd.name === 'export') {
@@ -1826,6 +1861,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               const end = el.selectionEnd ?? el.value.length;
               const next = el.value.slice(0, start) + '\n' + el.value.slice(end);
               if (next.length <= 12000) {
+                saveDraft(draftKey, next);
                 change({ prompt: next });
                 requestAnimationFrame(() => {
                   try {
@@ -1844,6 +1880,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           ready={connection.automatic} antigravityReady={snapshot.connections.antigravity.automatic}
           executor={connection.cli}
           telemetry={composerTelemetry}
+          draftBudget={draftBudget}
           running={Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping')}
           stopping={job?.state === 'stopping'}
           onStop={() => job && perform(() => api.cancel(job.id))}
@@ -1917,6 +1954,19 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       style={{ '--changes-width-user': `${sidebarWidth}px` }}
     >
       {hasTranscript ? <>
+        <TranscriptFindBar
+          open={findOpen}
+          onClose={() => {
+            setFindOpen(false);
+            requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+          }}
+          scrollBody={scrollBody}
+          contentVersion={`${turns.length}:${job?.output?.length || 0}:${native?.updated || ''}`}
+          onNavigateMatch={() => {
+            followBottom.current = false;
+            suppressAutoScrollUntil.current = Date.now() + 900;
+          }}
+        />
         <div className="agent-workspace-body" key={scrollKey} ref={scrollBody} tabIndex={0} role="region" aria-label="对话内容"
           onClickCapture={handleAccordionClickCapture}
           onWheel={event => {
@@ -2040,11 +2090,11 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         <div className="welcome-composer-wrap">
           {composerElement}
           {agent === 'codex' ? <div className="codex-quick-grid">
-            {starters.codex.map(item => <button key={item.title} type="button" className="codex-quick-card" onClick={() => { change({ prompt: item.title }); document.querySelector('.agent-composer textarea')?.focus(); }}>
+            {starters.codex.map(item => <button key={item.title} type="button" className="codex-quick-card" onClick={() => { saveDraft(draftKey, item.title); change({ prompt: item.title }); document.querySelector('.agent-composer textarea')?.focus(); }}>
               <strong>{item.title}</strong><small>{item.desc}</small>
             </button>)}
           </div> : agent === 'opencode' ? <div className="codex-quick-grid opencode-quick-grid">
-            {starters.opencode.map(item => <button key={item.title} type="button" className="codex-quick-card" onClick={() => { change({ prompt: item.title }); document.querySelector('.agent-composer textarea')?.focus(); }}>
+            {starters.opencode.map(item => <button key={item.title} type="button" className="codex-quick-card" onClick={() => { saveDraft(draftKey, item.title); change({ prompt: item.title }); document.querySelector('.agent-composer textarea')?.focus(); }}>
               <strong>{item.title}</strong><small>{item.desc}</small>
             </button>)}
           </div> : agent === 'antigravity' ? <div className="agy-task-grid">
@@ -2052,11 +2102,11 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               { title: '检查最近改动', desc: '梳理变更与潜在回归', Icon: FileCode2 },
               { title: '审阅界面实现', desc: '定位布局与交互问题', Icon: LayoutGrid },
               { title: '排查当前报错', desc: '分析日志并给出修复', Icon: Terminal },
-            ].map(({ title, desc, Icon }) => <button key={title} type="button" className="agy-task-card" onClick={() => { change({ prompt: title }); document.querySelector('.agent-composer textarea')?.focus(); }}>
+            ].map(({ title, desc, Icon }) => <button key={title} type="button" className="agy-task-card" onClick={() => { saveDraft(draftKey, title); change({ prompt: title }); document.querySelector('.agent-composer textarea')?.focus(); }}>
               <Icon size={15} /><span><strong>{title}</strong><small>{desc}</small></span>
             </button>)}
           </div> : <div className="welcome-pills">
-            {(starters[agent] || starters.claude).map(text => <button key={text} type="button" className="welcome-pill" onClick={() => { change({ prompt: text }); document.querySelector('.agent-composer textarea')?.focus(); }}>
+            {(starters[agent] || starters.claude).map(text => <button key={text} type="button" className="welcome-pill" onClick={() => { saveDraft(draftKey, text); change({ prompt: text }); document.querySelector('.agent-composer textarea')?.focus(); }}>
               {text}
             </button>)}
           </div>}
@@ -2153,6 +2203,7 @@ function App() {
   const [balanceLoading, setBalanceLoading] = useState({});
   const [form, setForm] = useState(null);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [events, setEvents] = useState([]);
   const [collapsed,setCollapsed]=useState(false);
@@ -2437,14 +2488,32 @@ function App() {
   useEffect(() => {
     const shortcut = event => {
       const mod = event.ctrlKey || event.metaKey;
-      if (!mod || event.altKey || event.shiftKey || event.repeat) return;
+      if (!mod || event.altKey || event.repeat) return;
       const lower = event.key.toLowerCase();
-      if (lower === 'k') {
+      if (!event.shiftKey && lower === 'k') {
         event.preventDefault();
+        setShortcutsOpen(false);
         setQuickOpen(prev => !prev);
         return;
       }
-      if (form || selected || quickOpen) return;
+      if (event.key === '/' || event.key === '?') {
+        event.preventDefault();
+        setQuickOpen(false);
+        setShortcutsOpen(prev => !prev);
+        return;
+      }
+      if (event.shiftKey) return;
+      if (form || selected || quickOpen || shortcutsOpen) return;
+      if (lower === 'b') {
+        event.preventDefault();
+        toggleSidebar();
+        return;
+      }
+      if (event.key === '\\' && agent) {
+        event.preventDefault();
+        changeAgentView(agent, { changesOpen: !agentView?.changesOpen });
+        return;
+      }
       if (lower === 'n') {
         const tag = event.target?.tagName;
         const inComposer = Boolean(event.target?.closest?.('.agent-composer'));
@@ -2461,7 +2530,7 @@ function App() {
     };
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [agent, form, selected, quickOpen, onNav, changeAgentView]);
+  }, [agent, agentView?.changesOpen, form, selected, quickOpen, shortcutsOpen, onNav, changeAgentView, toggleSidebar]);
 
   const loadBalances = useCallback(async (force = false) => {
     setBalanceLoading(prev => ({ ...prev, all: true }));
@@ -2612,7 +2681,7 @@ function App() {
         {page === 'agents' && <section className="page"><div className="page-heading"><div><h1>Agent</h1><p>查看各 Agent 的连接、余额额度与当前执行情况。</p></div><Button icon={RotateCcw} disabled={Boolean(balanceLoading.all)} onClick={() => loadBalances(true)}>{balanceLoading.all ? '刷新中…' : '刷新全部余额'}</Button></div><AgentCards snapshot={snapshot} open={onNav} connect={connect} openSettings={() => onNav('settings')} balances={balances} />
           <div className="section-heading"><h2><Clock3 size={17} /> 最近任务</h2></div>{snapshot.jobs.length > 0 ? <Rows jobs={snapshot.jobs.slice(0, 30)} onSelect={select} /> : <div className="empty">暂无运行记录</div>}</section>}
         {page === 'inbox' && <InboxPage jobs={snapshot.jobs} onSelect={select} />}
-        {page === 'settings' && <SettingsPage {...{ snapshot, perform, pick, connect, testing, openConversation }} />}
+        {page === 'settings' && <SettingsPage {...{ snapshot, perform, pick, connect, testing, openConversation }} onOpenShortcuts={() => setShortcutsOpen(true)} />}
       </main>
     </div>
     {form && <CreateTask snapshot={snapshot} initial={form.initial} workspace={workspace} onClose={() => setForm(null)} perform={perform}
@@ -2637,7 +2706,9 @@ function App() {
         void perform(() => api.preferences({ colorTheme: id }), label);
       }}
       onRefreshBalances={() => void loadBalances(true)}
+      onOpenShortcuts={() => setShortcutsOpen(true)}
     />
+    <ShortcutSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
   </div></NoticeContext.Provider>;
 }
 

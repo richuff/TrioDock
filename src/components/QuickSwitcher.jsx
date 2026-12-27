@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Flower2, Layers3, MessageSquare, Pin, RotateCcw, Search, Settings2, SquarePen, SunMoon } from 'lucide-react';
+import { ArrowRight, Flower2, Keyboard, Layers3, MessageSquare, Pin, RotateCcw, Search, Settings2, SquarePen, SunMoon } from 'lucide-react';
 import { conversationsFor } from '../state/conversations';
 import { FLORAL_THEMES } from '../state/floral-themes';
 
@@ -13,7 +13,7 @@ const ENGINES = [
 
 const ENGINE_LABELS = Object.fromEntries(ENGINES);
 
-export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversation, onNewChat, onNav, onRefreshBalances, onToggleTheme, onSelectFloralTheme }) {
+export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversation, onNewChat, onNav, onRefreshBalances, onToggleTheme, onSelectFloralTheme, onOpenShortcuts }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef(null);
@@ -42,6 +42,7 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
         meta: '花卉背景',
         run: () => onSelectFloralTheme?.(item.id),
       })),
+      { id: 'act:shortcuts', kind: 'action', icon: Keyboard, title: '查看快捷键一览', meta: 'Ctrl+/', run: () => onOpenShortcuts?.() },
       { id: 'act:settings', kind: 'action', icon: Settings2, title: '打开设置', meta: '偏好与连接', run: () => onNav('settings') },
       ...ENGINES.filter(([id]) => id !== agent).map(([id, label]) => ({
         id: `eng:${id}`,
@@ -80,7 +81,7 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
     const q = query.trim().toLocaleLowerCase();
     const match = item => !q || item.title.toLocaleLowerCase().includes(q) || item.meta.toLocaleLowerCase().includes(q);
     return [...actions.filter(match), ...chats.filter(match).slice(0, 40)];
-  }, [open, snapshot, agent, query, onNewChat, onNav, onRefreshBalances, onToggleTheme, onSelectFloralTheme, onOpenConversation]);
+  }, [open, snapshot, agent, query, onNewChat, onNav, onRefreshBalances, onToggleTheme, onSelectFloralTheme, onOpenConversation, onOpenShortcuts]);
 
   useEffect(() => {
     setActiveIndex(0);

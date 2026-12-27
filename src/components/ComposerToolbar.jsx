@@ -212,7 +212,7 @@ function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
 export function ComposerToolbar({
   agent, name, view, change, saveModel, savePermission, handoff, handoffWrite = false, workspace,
   antigravityReady, ready, executor, catalog, saving, canSend, perform,
-  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop, telemetry,
+  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop, telemetry, draftBudget,
 }) {
   const [open, setOpen] = useState('');
   const [attaching, setAttaching] = useState(false);
@@ -493,6 +493,25 @@ export function ComposerToolbar({
           />
         )}
       </div></>}
+      {draftBudget && (draftBudget.chars >= 120 || draftBudget.attachmentChars > 0) && (() => {
+        const ratio = draftBudget.limit > 0 ? draftBudget.chars / draftBudget.limit : 0;
+        const tone = ratio >= 0.95 ? ' is-danger' : ratio >= 0.8 ? ' is-warn' : '';
+        const fmtK = n => n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+        const label = ratio >= 0.75
+          ? `~${fmtK(draftBudget.tokens)} tok · ${fmtK(draftBudget.chars)}/${fmtK(draftBudget.limit)}`
+          : `~${fmtK(draftBudget.tokens)} tok`;
+        const tip = [
+          `草稿估算约 ${draftBudget.tokens.toLocaleString('zh-CN')} tokens`,
+          `正文 ${draftBudget.promptChars.toLocaleString('zh-CN')} 字`,
+          draftBudget.attachmentChars > 0 ? `附件 ${draftBudget.attachmentChars.toLocaleString('zh-CN')} 字` : '',
+          `上限 ${draftBudget.limit.toLocaleString('zh-CN')} 字`,
+        ].filter(Boolean).join(' · ');
+        return (
+          <span className={`composer-draft-budget${tone}`} title={tip} aria-label={tip}>
+            {label}
+          </span>
+        );
+      })()}
       {(running || stopping) && !desktopTransfer ? (
         <button
           className={'composer-send stopping' + (stopping ? ' is-busy' : '')}

@@ -506,6 +506,14 @@ export class ProgressHub {
         currentTaskId: data.status === 'blocked' ? task.id : (ownsCurrent ? null : existingAgent.current_task_id),
         currentAction: data.status === 'done' ? `已完成：${task.title}` : data.summary.slice(0, 300),
       });
+      if (row.assignee_agent_id && row.assignee_agent_id !== agentId && ['done', 'failed', 'handoff'].includes(data.status)) {
+        this.store.db.prepare(`
+          UPDATE hub_agents
+          SET current_task_id = NULL,
+              status = CASE WHEN status = 'working' THEN 'idle' ELSE status END
+          WHERE id = ? AND current_task_id = ?
+        `).run(row.assignee_agent_id, task.id);
+      }
 
       const report = this.addReport({
         taskId: task.id,
@@ -586,6 +594,14 @@ export class ProgressHub {
         now,
         row.id,
       );
+      if (['done', 'failed', 'handoff', 'todo'].includes(nextStatus)) {
+        this.store.db.prepare(`
+          UPDATE hub_agents
+          SET current_task_id = NULL,
+              status = CASE WHEN status = 'working' THEN 'idle' ELSE status END
+          WHERE current_task_id = ?
+        `).run(row.id);
+      }
       this.addReport({
         taskId: row.id,
         client: 'user',
@@ -736,14 +752,25 @@ export class ProgressHub {
   snapshot(workspaceFilter) {
     const now = Date.now();
     const wsKey = typeof workspaceFilter === 'string' && workspaceFilter.trim() ? workspaceFilter.trim().toLowerCase() : '';
-    const agents = this.store.db.prepare('SELECT * FROM hub_agents ORDER BY last_seen_at DESC').all()
-      .map(row => formatAgent(row, now))
-      .filter(agent => !wsKey || (agent.workspace && agent.workspace.toLowerCase().includes(wsKey)));
-    const tasks = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC LIMIT 300').all()
-      .map(formatTask)
-      .filter(task => !wsKey || (task.workspace && task.workspace.toLowerCase().includes(wsKey)));
-    const reports = this.store.db.prepare('SELECT * FROM hub_reports ORDER BY seq DESC LIMIT 80').all()
-      .map(formatReport);
+    const likePattern = wsKey ? `%${wsKey}%` : null;
+    const agentRows = likePattern
+      ? this.store.db.prepare('SELECT * FROM hub_agents WHERE LOWER(workspace) LIKE ? ORDER BY last_seen_at DESC').all(likePattern)
+      : this.store.db.prepare('SELECT * FROM hub_agents ORDER BY last_seen_at DESC').all();
+    const agents = agentRows.map(row => formatAgent(row, now));
+    const taskRows = likePattern
+      ? this.store.db.prepare('SELECT * FROM hub_tasks WHERE LOWER(workspace) LIKE ? ORDER BY updated_at DESC LIMIT 300').all(likePattern)
+      : this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC LIMIT 300').all();
+    const tasks = taskRows.map(formatTask);
+    const reportRows = likePattern
+      ? this.store.db.prepare(`
+          SELECT r.* FROM hub_reports r
+          LEFT JOIN hub_tasks t ON r.task_id = t.id
+          LEFT JOIN hub_agents a ON r.agent_id = a.id
+          WHERE LOWER(COALESCE(t.workspace, '')) LIKE ? OR LOWER(COALESCE(a.workspace, '')) LIKE ?
+          ORDER BY r.seq DESC LIMIT 80
+        `).all(likePattern, likePattern)
+      : this.store.db.prepare('SELECT * FROM hub_reports ORDER BY seq DESC LIMIT 80').all();
+    const reports = reportRows.map(formatReport);
     return {
       agents,
       tasks,

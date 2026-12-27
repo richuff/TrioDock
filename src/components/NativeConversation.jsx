@@ -37,20 +37,42 @@ export function NativeMessages({ chat, name, changes, showChanges, copy, scrollB
   const cachedInitial = readHistoryCache(cacheKey);
   const [history, setHistory] = useState(() => cachedInitial || { items: [], next: null, partial: false, telemetry: null });
   const [busy, setBusy] = useState(() => !cachedInitial);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [error, setError] = useState('');
   const beforePrepend = useRef(null);
   const pendingInitialScroll = useRef(Boolean(cachedInitial));
+  const loadedKeyRef = useRef(cachedInitial ? cacheKey : '');
+  const fetchModeRef = useRef('replace');
+
   useEffect(() => {
-    onTelemetry?.(cachedInitial?.telemetry || null);
+    if (loadedKeyRef.current === cacheKey) {
+      if (cachedInitial?.telemetry !== undefined) onTelemetry?.(cachedInitial.telemetry || null);
+      return;
+    }
+    const hit = readHistoryCache(cacheKey);
+    if (hit) {
+      loadedKeyRef.current = cacheKey;
+      setHistory(hit);
+      setBusy(false);
+      onTelemetry?.(hit.telemetry || null);
+      return;
+    }
+    fetchModeRef.current = 'replace';
+    setError('');
+    setBusy(true);
+    setRefreshNonce(n => n + 1);
   }, [cacheKey, onTelemetry]);
+
   useEffect(() => {
     let canceled = false;
     if (!busy) return;
-    const before = history.next;
+    const isPrepend = fetchModeRef.current === 'prepend';
+    const before = isPrepend ? history.next : null;
     api.readNativeHistory(chat.id, before).then(page => {
       if (canceled) return;
+      loadedKeyRef.current = cacheKey;
       const node = scrollBody.current;
-      if (before !== null && node) {
+      if (isPrepend && before !== null && node) {
         onScrollMode?.('prepend');
         beforePrepend.current = { node, top: node.scrollTop, height: node.scrollHeight };
       } else {
@@ -58,11 +80,17 @@ export function NativeMessages({ chat, name, changes, showChanges, copy, scrollB
         onScrollMode?.('bottom');
       }
       setHistory(previous => {
-        const merged = {
-          ...page,
-          telemetry: page.telemetry ?? previous.telemetry ?? null,
-          items: [...page.items, ...previous.items],
-        };
+        const merged = isPrepend
+          ? {
+              ...page,
+              telemetry: page.telemetry ?? previous.telemetry ?? null,
+              items: [...page.items, ...previous.items],
+            }
+          : {
+              ...page,
+              telemetry: page.telemetry ?? null,
+              items: page.items,
+            };
         writeHistoryCache(cacheKey, merged);
         onTelemetry?.(merged.telemetry || null);
         return merged;
@@ -70,7 +98,7 @@ export function NativeMessages({ chat, name, changes, showChanges, copy, scrollB
     }).catch(() => { if (!canceled) setError('读取会话记录失败，请重试。'); })
       .finally(() => { if (!canceled) setBusy(false); });
     return () => { canceled = true; };
-  }, [busy, chat.id, cacheKey, onTelemetry]);
+  }, [busy, refreshNonce, chat.id, cacheKey, onTelemetry]);
 
   useLayoutEffect(() => {
     const previous = beforePrepend.current;
@@ -88,7 +116,12 @@ export function NativeMessages({ chat, name, changes, showChanges, copy, scrollB
       });
     }
   }, [history, scrollBody]);
-  const load = () => { setError(''); setBusy(true); };
+  const load = () => {
+    fetchModeRef.current = history.items.length > 0 ? 'prepend' : 'replace';
+    setError('');
+    setBusy(true);
+    setRefreshNonce(n => n + 1);
+  };
   const lastReplies = new Map();
   history.items.forEach((item, index) => {
     if (item.turnId && item.role === 'assistant') lastReplies.set(item.turnId, index);
@@ -105,7 +138,7 @@ export function NativeMessages({ chat, name, changes, showChanges, copy, scrollB
       </div>
       <div className="imported-messages">
         {history.items.map((item, index) => <React.Fragment key={index - history.items.length}>
-          <ChatMessage role={item.role} name={name} text={item.text} copy={copy} />
+          <ChatMessage agent={chat.agent} role={item.role} name={name} text={item.text} copy={copy} />
           {lastReplies.get(item.turnId) === index && changesByTurn.has(item.turnId) &&
             <ChangeSummary
               files={changesByTurn.get(item.turnId)}

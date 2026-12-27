@@ -251,7 +251,7 @@
 .board-handoff-badge { font-size: 10.5px; padding: 1px 6px; }
 .board-header-actions .rui-btn { min-height: 32px; gap: 5px; text-decoration: none; }
 .board-task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
-.board-handoff-chip { padding: 1px 6px; border-radius: 999px; background: #fef3c7; color: #92400e; }
+.board-handoff-chip { padding: 1px 6px; border-radius: 999px; background: var(--gold-bg, #fef3c7); color: var(--gold, #92400e); }
 .board-files { display: flex; flex-wrap: wrap; gap: 4px; }
 .board-files span, .board-files button {
   display: inline-flex; align-items: center; gap: 3px; font-size: 10px; padding: 1px 5px;
@@ -269,9 +269,9 @@
 .board-reports li:last-child { border-bottom: 0; }
 .board-reports time { color: var(--muted); font-size: 11px; min-width: 58px; }
 .board-kind-tag { padding: 1px 6px; border-radius: 5px; font-size: 11px; background: var(--selection, #ece9e2); }
-.board-kind-tag.blocked, .board-kind-tag.failed { background: #fee2e2; color: #991b1b; }
-.board-kind-tag.done { background: #dcfce7; color: #166534; }
-.board-kind-tag.handoff { background: #fef3c7; color: #92400e; }
+.board-kind-tag.blocked, .board-kind-tag.failed { background: var(--red-bg, #fee2e2); color: var(--red, #991b1b); }
+.board-kind-tag.done { background: var(--green-bg, #dcfce7); color: var(--green, #166534); }
+.board-kind-tag.handoff { background: var(--gold-bg, #fef3c7); color: var(--gold, #92400e); }
 .board-report-text { flex: 1; min-width: 180px; }
 .board-report-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
 .board-empty {
@@ -286,6 +286,14 @@
 }
 .board-empty--reports {
   margin-bottom: 4px;
+}
+@media (max-width: 960px) {
+  .board-kpis {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+  .board-form-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .web-auth-screen {

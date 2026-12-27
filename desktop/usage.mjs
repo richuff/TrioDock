@@ -256,7 +256,7 @@ export async function fetchCodeBuddyBalance(options = {}) {
       error: 'WORKBUDDY_AT_REST_SECRET 格式无效', fetchedAt,
     };
   }
-  const localAppData = options.env?.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const localAppData = options.env?.LOCALAPPDATA || (!options.home && env.LOCALAPPDATA) || path.join(home, 'AppData', 'Local');
   const authBase = path.join(localAppData, 'CodeBuddyExtension', 'Data', 'Public', 'auth');
   const candidates = options.authPath
     ? [{ path: options.authPath, source: 'custom' }]
@@ -573,7 +573,7 @@ function summarizeClaudeLocalJsonl(home, env = process.env) {
   const byMsg = new Map();
   for (const file of files) {
     let text;
-    try { text = readTailText(file.path, 524_288); } catch { continue; }
+    try { text = readTailText(file.path, 2_097_152); } catch { continue; }
     for (const line of text.split(/\r?\n/)) {
       if (!line || !line.includes('"input_tokens"')) continue;
       let j;
@@ -714,27 +714,38 @@ export async function fetchClaudeBalance(options = {}) {
 /* ── Antigravity: agy usage --json + local transcript.jsonl fallback ─ */
 function summarizeAgyLocalTranscripts(home) {
   const startMs = localMidnightMs();
-  const brainDir = path.join(home, '.gemini', 'antigravity', 'brain');
   let inputTokens = 0;
   let cacheReadTokens = 0;
   let outputTokens = 0;
   let requests = 0;
   const byModel = new Map();
-  if (!existsSync(brainDir)) return { inputTokens, cacheReadTokens, outputTokens, requests, byModel };
-  let dirs;
-  try {
-    dirs = readdirSync(brainDir, { withFileTypes: true }).filter(e => e.isDirectory());
-  } catch {
-    return { inputTokens, cacheReadTokens, outputTokens, requests, byModel };
-  }
   const files = [];
-  for (const dir of dirs) {
-    const logPath = path.join(brainDir, dir.name, '.system_generated', 'logs', 'transcript.jsonl');
+  const seenConvs = new Set();
+  for (const folder of ['antigravity', 'antigravity-cli']) {
+    const brainDir = path.join(home, '.gemini', folder, 'brain');
+    if (!existsSync(brainDir)) continue;
+    let dirs;
     try {
-      const mtimeMs = statSync(logPath).mtimeMs;
-      if (mtimeMs >= startMs) files.push({ path: logPath, mtimeMs });
-    } catch { /* ignore */ }
+      dirs = readdirSync(brainDir, { withFileTypes: true }).filter(e => e.isDirectory());
+    } catch {
+      continue;
+    }
+    for (const dir of dirs) {
+      if (seenConvs.has(dir.name)) continue;
+      for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+        const logPath = path.join(brainDir, dir.name, '.system_generated', 'logs', name);
+        try {
+          const mtimeMs = statSync(logPath).mtimeMs;
+          if (mtimeMs >= startMs) {
+            files.push({ path: logPath, mtimeMs });
+            seenConvs.add(dir.name);
+          }
+          break;
+        } catch { /* ignore */ }
+      }
+    }
   }
+  if (!files.length) return { inputTokens, cacheReadTokens, outputTokens, requests, byModel };
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
   for (const file of files.slice(0, 60)) {
     let text;

@@ -205,11 +205,36 @@ export function FilePreview({ file, activeWorkspace }) {
           </div>
         )}
 
-        {!data.loading && fileType === 'code' && data.content && (
-          <div className="file-preview-code-wrap">
-            <pre className="file-preview-code"><code>{data.content}</code></pre>
-          </div>
-        )}
+        {!data.loading && fileType === 'code' && data.content && (() => {
+          const targetLine = Number(file?.line) || 0;
+          const codeLines = data.content.split(/\r?\n/);
+          return (
+            <div
+              className="file-preview-code-wrap"
+              ref={el => {
+                if (el && targetLine > 0) {
+                  requestAnimationFrame(() => {
+                    const row = el.querySelector(`[data-line="${targetLine}"]`);
+                    row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                  });
+                }
+              }}
+            >
+              <div className="file-preview-code-lines" role="region" aria-label={fileName}>
+                {codeLines.map((lineText, idx) => {
+                  const lineNo = idx + 1;
+                  const isTarget = targetLine > 0 && lineNo === targetLine;
+                  return (
+                    <div key={lineNo} data-line={lineNo} className={`file-code-line${isTarget ? ' is-target' : ''}`}>
+                      <span className="file-code-gutter" aria-hidden="true">{lineNo}</span>
+                      <span className="file-code-text">{lineText || ' '}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
         {!data.loading && fileType === 'image' && !data.dataUrl && (
           <div className="file-preview-empty muted small-text">

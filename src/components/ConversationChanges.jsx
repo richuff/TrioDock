@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight, ChevronDown, Code2, Copy, Download, Eye, FileDiff, FileText,
   FolderOpen, Image as ImageIcon, Search, X,
@@ -230,6 +230,7 @@ export function ConversationChanges({
   const [selection, setSelection] = useState(null);
   const [tab, setTab] = useState(initialTab || 'diff');
   const [usingExternalPreview, setUsingExternalPreview] = useState(Boolean(previewFile?.path));
+  const lastHandledNonceRef = useRef(0);
 
   // Explicit external file / attachment preview (works even outside activeTurn.files)
   useEffect(() => {
@@ -241,10 +242,11 @@ export function ConversationChanges({
     setTab('preview');
   }, [previewFile?.path, previewFile?.nonce]);
 
-  // Sync initialFile or initialTab when explicitly triggered (including 'diff' with no explicit file)
+  // Sync initialFile or initialTab ONLY when a fresh explicit review request arrives (changeNonce changes)
   useEffect(() => {
     if (!activeTurn) return;
-    if (!initialFile && !initialTab && !changeNonce) return;
+    if (!changeNonce || changeNonce === lastHandledNonceRef.current) return;
+    lastHandledNonceRef.current = changeNonce;
     setUsingExternalPreview(false);
     if (initialFile) {
       setSelection({ turn: activeTurn.id, file: initialFile });
@@ -268,6 +270,7 @@ export function ConversationChanges({
   } : null;
 
   const selected = usingExternalPreview && externalEntry ? externalEntry : matchedTurnFile;
+  const effectiveTab = tab === 'diff' && Boolean(selected?.patch) ? 'diff' : 'preview';
 
   const handleSelectFile = (filePath) => {
     setUsingExternalPreview(false);
@@ -339,9 +342,9 @@ export function ConversationChanges({
             <button
               type="button"
               role="tab"
-              aria-selected={tab === 'diff' && Boolean(selected?.patch)}
+              aria-selected={effectiveTab === 'diff'}
               disabled={Boolean(selected && !selected.patch)}
-              className={`changes-tab ${tab === 'diff' && selected?.patch ? 'active' : ''}`}
+              className={`changes-tab ${effectiveTab === 'diff' ? 'active' : ''}`}
               onClick={() => setTab('diff')}
               title={selected && !selected.patch ? '当前外部文件或附件无代码对比' : '代码改动对比'}
             >
@@ -350,8 +353,8 @@ export function ConversationChanges({
             <button
               type="button"
               role="tab"
-              aria-selected={tab === 'preview'}
-              className={`changes-tab ${tab === 'preview' ? 'active' : ''}`}
+              aria-selected={effectiveTab === 'preview'}
+              className={`changes-tab ${effectiveTab === 'preview' ? 'active' : ''}`}
               onClick={() => setTab('preview')}
               title="文件或产物渲染预览"
             >

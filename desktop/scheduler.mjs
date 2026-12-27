@@ -285,13 +285,14 @@ export class Scheduler {
       const worker = {
         job, approvals: [], canceled: false, lastOutput: 0, output: '', outputTimer: null, pendingOutput: false,
         runStartedAt: 0, firstTokenAt: null, lastTokenAt: null, prevChunkAt: null, streamActiveMs: 0,
+        prepareAbort: new AbortController(),
       };
       this.workers.set(job.id, worker);
-      worker.done = this.start(worker);
+      worker.done = this.start(worker).catch(() => {});
     }
   }
 
-  async prepare(job) {
+  async prepare(job, signal) {
     const workspace = this.workspace(job.workspaceId);
     if (job.mcpPrincipal && !workspace.shared.includes(job.mcpPrincipal)) throw new Error('工程共享权限已撤销');
     if (await realpath(workspace.path) !== workspace.path) throw new Error('工作区路径已变化，请重新添加');
@@ -307,7 +308,7 @@ export class Scheduler {
       if (canUseProjectFolder) return useProjectFolder();
       throw new Error('创建隔离工作区需要 Git');
     }
-    const topLevel = await run(git, ['rev-parse', '--show-toplevel'], { cwd: workspace.path }).then(result => result.stdout.trim(), error => {
+    const topLevel = await run(git, ['rev-parse', '--show-toplevel'], { cwd: workspace.path, signal }).then(result => result.stdout.trim(), error => {
       if (canUseProjectFolder && /not a git repository/i.test(error.stderr || '')) return null;
       throw error;
     });
@@ -317,8 +318,8 @@ export class Scheduler {
     }
     await mkdir(this.worktreeRoot, { recursive: true });
     const wanted = join(this.worktreeRoot, job.attempt ? `${job.id}-${job.attempt}` : job.id);
-    const { stdout } = await run(git, ['rev-parse', 'HEAD'], { cwd: workspace.path });
-    await run(git, ['worktree', 'add', '--detach', wanted, stdout.trim()], { cwd: workspace.path, timeout: 60000 });
+    const { stdout } = await run(git, ['rev-parse', 'HEAD'], { cwd: workspace.path, signal });
+    await run(git, ['worktree', 'add', '--detach', wanted, stdout.trim()], { cwd: workspace.path, timeout: 60000, signal });
     const cwd = await realpath(wanted);
     if (this.workers.get(job.id)?.canceled) {
       await run(git, ['worktree', 'remove', '--force', wanted], { cwd: workspace.path, timeout: 15000 }).catch(() => {});
@@ -378,7 +379,7 @@ export class Scheduler {
     try {
       const command = this.commands()[worker.job.agent];
       if (!command) throw new Error(worker.job.agent === 'codex' ? '请在设置中配置并登录 TrioDock 的独立 Codex 执行器' : '找不到命令行，请在设置中测试连接或选择可执行文件');
-      worker.job = await this.prepare(worker.job);
+      worker.job = await this.prepare(worker.job, worker.prepareAbort?.signal);
       if (worker.canceled) return;
       worker.runStartedAt = Date.now();
       this.update(id, { state: 'running', started: new Date(worker.runStartedAt).toISOString(), telemetry: buildTelemetry('') }, '已开始执行');
@@ -472,21 +473,29 @@ export class Scheduler {
       if (!worker.canceled) this.finish(job, output, changes, buildTelemetry(output));
     } catch (error) {
       clearOutputTimer();
-      if (!worker.canceled) {
-        this.update(id, { state: 'failed', error: error.message, output: worker.output, telemetry: buildTelemetry(worker.output), approval: null }, error.message);
-        this.notify?.({ kind: 'failed', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: error.message });
+      if (!worker.canceled && !this.closed) {
+        try {
+          this.update(id, { state: 'failed', error: error.message, output: worker.output, telemetry: buildTelemetry(worker.output), approval: null }, error.message);
+          this.notify?.({ kind: 'failed', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: error.message });
+        } catch { /* ignore store/notify error during teardown */ }
       }
     } finally {
       clearTimeout(worker.timer);
       clearOutputTimer();
       for (const pending of worker.approvals.splice(0)) {
-        pending.record('expired');
+        try { pending.record('expired'); } catch {}
         try { pending.reply(false); } catch {}
       }
-      this.releaseMcp(id);
+      try { this.releaseMcp(id); } catch {}
       this.workers.delete(id);
-      if (worker.canceled) this.update(id, { state: worker.endState || 'canceled', approval: null, output: worker.output, telemetry: buildTelemetry(worker.output) }, worker.stopReason || '任务已取消');
-      this.pump();
+      if (worker.canceled) {
+        try {
+          this.update(id, { state: worker.endState || 'canceled', approval: null, output: worker.output, telemetry: buildTelemetry(worker.output) }, worker.stopReason || '任务已取消');
+        } catch { /* ignore if database already closed */ }
+      }
+      if (!this.closed) {
+        try { this.pump(); } catch {}
+      }
     }
   }
 
@@ -577,6 +586,7 @@ export class Scheduler {
     if (worker.cancelPromise) return worker.cancelPromise;
     worker.canceled = true;
     worker.stopReason = reason;
+    try { worker.prepareAbort?.abort(); } catch {}
     if (worker.outputTimer) {
       clearTimeout(worker.outputTimer);
       worker.outputTimer = null;
@@ -584,7 +594,7 @@ export class Scheduler {
     worker.pendingOutput = false;
     this.update(id, { state: 'stopping', approval: null }, '正在取消');
     for (const approval of worker.approvals.splice(0)) {
-      approval.record('expired');
+      try { approval.record('expired'); } catch {}
       try { approval.reply(false); } catch { /* stream already closed */ }
     }
     worker.cancelPromise = (async () => {
@@ -592,10 +602,11 @@ export class Scheduler {
         await worker.cancel?.();
       } catch { /* ignore adapter cancel error */ }
       if (worker.done) {
+        let waitTimer;
         await Promise.race([
           worker.done.catch(() => {}),
-          new Promise(resolve => setTimeout(resolve, 4000)),
-        ]);
+          new Promise(resolve => { waitTimer = setTimeout(resolve, 4000); waitTimer.unref?.(); }),
+        ]).finally(() => { if (waitTimer) clearTimeout(waitTimer); });
       }
       return this.store.job(id);
     })();
@@ -674,7 +685,13 @@ export class Scheduler {
     await Promise.allSettled(workers.map(async worker => {
       worker.endState = 'interrupted';
       await this.cancel(worker.job.id, '应用退出，执行已中断');
-      await worker.done;
+      if (worker.done) {
+        let timer;
+        await Promise.race([
+          worker.done.catch(() => {}),
+          new Promise(resolve => { timer = setTimeout(resolve, 6000); timer.unref?.(); }),
+        ]).finally(() => { if (timer) clearTimeout(timer); });
+      }
     }));
   }
 }

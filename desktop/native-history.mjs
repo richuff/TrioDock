@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse, relative, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,6 +9,9 @@ import { cleanChatTitle, isNoiseRawMessage, stripInjectedXml } from './history-c
 
 const CLEAN_VERSION = 3;
 const codebuddySkippedCache = new Map();
+const claudeSkippedCache = new Map();
+const nativeTelemetryCache = new Map();
+const NATIVE_TELEMETRY_MAX = 40;
 const agyTranscriptCache = new Map();
 const agyReplayCache = new Map();
 const agyReplayInFlight = new Map();
@@ -39,6 +42,7 @@ async function json(path) {
   }
 }
 function query(path, sql, params = []) {
+  if (!path || typeof path !== 'string') return [];
   let db;
   try {
     db = new DatabaseSync(path, { readOnly: true });
@@ -159,11 +163,84 @@ export async function readClaudeExport(folder) {
   return rows;
 }
 
+const BUF_CUSTOM_TITLE = Buffer.from('"custom-title"');
+const BUF_TYPE_USER = Buffer.from('"type":"user"');
+const BUF_TYPE_USER_SP = Buffer.from('"type": "user"');
+
+async function scanClaudeLogMeta(log, size = 0) {
+  let first;
+  let fallbackFirst;
+  let cwd;
+  let custom;
+  const processLine = line => {
+    const record = decode(line);
+    if (!record || typeof record !== 'object') return;
+    if (record.type === 'custom-title') custom = record.customTitle;
+    if (record.isSidechain || record.type !== 'user' || record.isMeta) return;
+    cwd ||= record.cwd;
+    const rawText = textParts(record.message?.content);
+    if (!rawText.trim()) return;
+    if (!fallbackFirst) fallbackFirst = record;
+    if (!first && !isNoiseRawMessage(rawText)) first = record;
+  };
+
+  if (size > 0 && size <= 128 * 1024 * 1024) {
+    const buf = await readFile(log);
+    const extractLine = pos => {
+      let start = buf.lastIndexOf(10, pos);
+      start = start === -1 ? 0 : start + 1;
+      let end = buf.indexOf(10, pos);
+      if (end === -1) end = buf.length;
+      return { start, end };
+    };
+    // 1) Scan from start for first non-noise user record
+    let pos = 0;
+    while (!first && pos < buf.length) {
+      const i1 = buf.indexOf(BUF_TYPE_USER, pos);
+      const i2 = buf.indexOf(BUF_TYPE_USER_SP, pos);
+      const hit = i1 === -1 ? i2 : (i2 === -1 ? i1 : Math.min(i1, i2));
+      if (hit === -1) break;
+      const { start, end } = extractLine(hit);
+      if (end - start <= 2 * 1024 * 1024) {
+        processLine(buf.toString('utf8', start, end));
+      }
+      pos = end + 1;
+    }
+    // 2) Scan for last custom-title in C++ Buffer.lastIndexOf (instant!)
+    const ctHit = buf.lastIndexOf(BUF_CUSTOM_TITLE);
+    if (ctHit !== -1) {
+      const { start, end } = extractLine(ctHit);
+      if (end - start <= 64 * 1024) {
+        const rec = decode(buf.toString('utf8', start, end));
+        if (rec?.type === 'custom-title') custom = rec.customTitle;
+      }
+    }
+    return { chosen: first || fallbackFirst, cwd, custom };
+  }
+
+  const stream = createReadStream(log, { encoding: 'utf8', highWaterMark: 256 * 1024 });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (line.length < 18) continue;
+      const hasCustomTitle = line.includes('"custom-title"');
+      const maybeUser = !first && line.includes('"user"');
+      if (!hasCustomTitle && !maybeUser) continue;
+      processLine(line);
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return { chosen: first || fallbackFirst, cwd, custom };
+}
+
 async function claudeHistory(roots, exportFolder, previous) {
   const projects = [];
   const chats = [];
   const collections = [];
   const known = new Map(previous.filter(entry => entry.source === 'claude-code').map(entry => [entry.log, entry]));
+  const pendingLogs = [];
   for (const root of [...new Set(roots)]) {
     const projectList = await json(root + '.json');
     projects.push(...Object.keys(projectList?.projects || {}).map(path => ({ path })));
@@ -172,28 +249,32 @@ async function claudeHistory(roots, exportFolder, previous) {
       const modified = info.mtimeMs;
       const size = info.size;
       const cached = known.get(log);
-      if (cached?.modified === modified && cached?.size === size && cached?.cleanVersion === CLEAN_VERSION) { chats.push(cached); continue; }
-      let first;
-      let fallbackFirst;
-      let cwd;
-      let custom;
-      for await (const record of logs(log)) {
-        if (record.type === 'custom-title') custom = record.customTitle;
-        if (record.isSidechain || record.type !== 'user' || record.isMeta) continue;
-        cwd ||= record.cwd;
-        const rawText = textParts(record.message?.content);
-        if (!rawText.trim()) continue;
-        if (!fallbackFirst) fallbackFirst = record;
-        if (!first && !isNoiseRawMessage(rawText)) first = record;
+      if (cached?.modified === modified && cached?.size === size && cached?.cleanVersion === CLEAN_VERSION) {
+        chats.push(cached);
+        continue;
       }
-      const chosen = first || fallbackFirst;
+      const skipped = claudeSkippedCache.get(log);
+      if (skipped?.modified === modified && skipped?.size === size && skipped?.cleanVersion === CLEAN_VERSION) continue;
+      pendingLogs.push({ log, modified, size });
+    }
+  }
+
+  let cursor = 0;
+  const concurrency = Math.min(5, pendingLogs.length);
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (cursor < pendingLogs.length) {
+      const { log, modified, size } = pendingLogs[cursor++];
+      const { chosen, cwd, custom } = await scanClaudeLogMeta(log, size);
       const nativeId = chosen?.sessionId;
-      if (!validId(nativeId)) continue;
+      if (!validId(nativeId)) {
+        claudeSkippedCache.set(log, { modified, size, cleanVersion: CLEAN_VERSION });
+        continue;
+      }
       const preview = textParts(chosen.message.content);
       chats.push({ source: 'claude-code', nativeId, path: cwd, modified, size, cleanVersion: CLEAN_VERSION, log,
         title: cleanChatTitle(custom || preview, preview, 'Claude Code 对话'), preview, updated: date(modified), created: date(chosen.timestamp) });
     }
-  }
+  }));
 
   if (exportFolder) {
     const file = join(exportFolder, 'conversations.json');
@@ -773,13 +854,146 @@ async function loadAntigravitySession(chat, agy, home) {
   }
 }
 
+async function readTailChunk(filePath, maxBytes = 262_144) {
+  const fh = await open(filePath, 'r');
+  try {
+    const info = await fh.stat();
+    const len = Math.min(info.size, maxBytes);
+    const buf = Buffer.allocUnsafe(len);
+    await fh.read(buf, 0, len, Math.max(0, info.size - len));
+    return { text: buf.toString('utf8'), mtimeMs: info.mtimeMs, size: info.size };
+  } finally {
+    await fh.close();
+  }
+}
+
+function getCachedNativeTelemetry(key) {
+  const hit = nativeTelemetryCache.get(key);
+  if (hit === undefined) return undefined;
+  nativeTelemetryCache.delete(key);
+  nativeTelemetryCache.set(key, hit);
+  return hit;
+}
+
+function setCachedNativeTelemetry(key, value) {
+  nativeTelemetryCache.delete(key);
+  if (nativeTelemetryCache.size >= NATIVE_TELEMETRY_MAX) {
+    nativeTelemetryCache.delete(nativeTelemetryCache.keys().next().value);
+  }
+  nativeTelemetryCache.set(key, value);
+}
+
+async function readCodexNativeTelemetry(chat) {
+  if (chat.source !== 'codex' || !chat.log) return null;
+  let info;
+  try { info = await stat(chat.log); } catch { return null; }
+  const cacheKey = `codex:${chat.log}:${info.mtimeMs}:${info.size}`;
+  const hit = getCachedNativeTelemetry(cacheKey);
+  if (hit !== undefined) return hit;
+  let tail;
+  try { tail = await readTailChunk(chat.log, 262_144); } catch { return null; }
+  let total = null;
+  for (const line of tail.text.split(/\r?\n/)) {
+    if (!line.includes('"token_count"')) continue;
+    const rec = decode(line);
+    const usage = rec?.payload?.info?.total_token_usage;
+    if (usage && typeof usage === 'object') total = usage;
+  }
+  if (!total) {
+    setCachedNativeTelemetry(cacheKey, null);
+    return null;
+  }
+  const totalInputTokens = Number(total.input_tokens) || 0;
+  const totalCacheReadTokens = Number(total.cached_input_tokens) || 0;
+  const totalOutputTokens = (Number(total.output_tokens) || 0) + (Number(total.reasoning_output_tokens) || 0);
+  const denom = Math.max(totalInputTokens, totalCacheReadTokens);
+  const result = denom > 0 || totalOutputTokens > 0 ? {
+    totalInputTokens,
+    totalCacheReadTokens,
+    totalOutputTokens,
+    inputIncludesCache: true,
+    cacheReadPct: denom > 0 ? Math.min(100, Math.round((totalCacheReadTokens / denom) * 100)) : null,
+  } : null;
+  setCachedNativeTelemetry(cacheKey, result);
+  return result;
+}
+
+async function readClaudeNativeTelemetry(chat) {
+  if (chat.source !== 'claude-code' || !chat.log) return null;
+  let info;
+  try { info = await stat(chat.log); } catch { return null; }
+  const cacheKey = `claude:${chat.log}:${info.mtimeMs}:${info.size}`;
+  const hit = getCachedNativeTelemetry(cacheKey);
+  if (hit !== undefined) return hit;
+  const byMsg = new Map();
+  const stream = createReadStream(chat.log, { encoding: 'utf8', highWaterMark: 256 * 1024 });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line.includes('"input_tokens"')) continue;
+      const rec = decode(line);
+      const model = rec?.message?.model;
+      const usage = rec?.message?.usage;
+      if (!model || model === '<synthetic>' || !usage || typeof usage !== 'object') continue;
+      const key = rec.message?.id || rec.uuid || `m:${byMsg.size}`;
+      const prev = byMsg.get(key);
+      const next = {
+        inT: Number(usage.input_tokens) || 0,
+        outT: Number(usage.output_tokens) || 0,
+        cacheR: Number(usage.cache_read_input_tokens) || 0,
+        cacheW: Number(usage.cache_creation_input_tokens) || 0,
+      };
+      byMsg.set(key, prev ? {
+        inT: Math.max(prev.inT, next.inT),
+        outT: Math.max(prev.outT, next.outT),
+        cacheR: Math.max(prev.cacheR, next.cacheR),
+        cacheW: Math.max(prev.cacheW, next.cacheW),
+      } : next);
+    }
+  } catch {
+    return null;
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  if (!byMsg.size) {
+    setCachedNativeTelemetry(cacheKey, null);
+    return null;
+  }
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCacheReadTokens = 0;
+  let totalCacheWriteTokens = 0;
+  for (const e of byMsg.values()) {
+    totalInputTokens += e.inT;
+    totalOutputTokens += e.outT;
+    totalCacheReadTokens += e.cacheR;
+    totalCacheWriteTokens += e.cacheW;
+  }
+  const denom = totalInputTokens + totalCacheReadTokens + totalCacheWriteTokens;
+  const result = {
+    totalInputTokens,
+    totalCacheReadTokens,
+    totalCacheWriteTokens,
+    totalOutputTokens,
+    inputIncludesCache: false,
+    cacheReadPct: denom > 0 ? Math.min(100, Math.round((totalCacheReadTokens / denom) * 100)) : null,
+  };
+  setCachedNativeTelemetry(cacheKey, result);
+  return result;
+}
+
 export async function readNativeHistory(chat, before, { agy, home } = {}) {
   const antigravity = chat.source.startsWith('agy-');
   if (typeof before === 'number' && before <= 0) {
     return { items: [], next: null, partial: antigravity, telemetry: null };
   }
   const replay = antigravity ? await loadAntigravitySession(chat, agy, home) : { messages: [], telemetry: null };
-  const telemetry = replay.telemetry || (chat.source === 'opencode' ? readOpenCodeNativeTelemetry(chat) : null);
+  const telemetry = replay.telemetry
+    || (chat.source === 'opencode' ? readOpenCodeNativeTelemetry(chat)
+      : chat.source === 'codex' ? await readCodexNativeTelemetry(chat)
+      : chat.source === 'claude-code' ? await readClaudeNativeTelemetry(chat)
+      : null);
   const pageSize = 40;
   const page = [];
   let count = 0;

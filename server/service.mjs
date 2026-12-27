@@ -317,7 +317,7 @@ export function createTrioDockService({
       preferences: normalizedPrefs,
       mcpRegistration,
       workspaces: workspaces(),
-      jobs: store.jobs(),
+      jobs: store.jobs().map(({ importedSeed: _seed, ...rest }) => rest),
       hub: hub.snapshot(),
       conversationArchives: store.get('conversationArchives', {}),
       nativeChats: imported().map(({ id: chatId, agent, source, title, workspaceId, workspaceName, updated, created, preview: text, archived }) => ({
@@ -897,12 +897,14 @@ export function createTrioDockService({
       if (continuingImports.has(chat.id)) throw new Error('正在接续此对话，请稍候');
       continuingImports.add(chat.id);
       try {
-        const seed = await nativeTranscriptSeed(chat, { agy: env.TRIODOCK_NATIVE_HISTORY_HOME ? null : commands.antigravity, home: nativeHistoryHome });
         const existing = store.jobs().find(job => job.importedFrom === chat.id);
         if (existing) throw new Error('此记录已在 TrioDock 中接续，请从该对话发送');
         const canResumeClaude = (chat.source === 'claude-code' || chat.source === 'codebuddy') && id.safeParse(chat.nativeId).success;
         const canResumeOpenCode = chat.source === 'opencode' && /^[\w-]{1,120}$/.test(chat.nativeId);
         const canResumeNative = canResumeClaude || canResumeOpenCode;
+        const seed = canResumeNative
+          ? []
+          : await nativeTranscriptSeed(chat, { agy: env.TRIODOCK_NATIVE_HISTORY_HOME ? null : commands.antigravity, home: nativeHistoryHome });
         if (!seed.length && !canResumeNative) throw new Error('找不到足够的本地会话正文来接续');
         const normModelId = data.modelId || undefined;
         const normEffort = data.effort || undefined;
