@@ -34,7 +34,7 @@ export async function listenBridge(path, authorize, dispatch) {
         const value = await dispatch(principal, action, data);
         socket.end(JSON.stringify({ value }));
       } catch (error) {
-        socket.end(JSON.stringify({ error: error.message }));
+        socket.end(JSON.stringify({ error: error?.message || String(error || '未知错误') }));
       }
     });
   });
@@ -52,6 +52,7 @@ export async function listenBridge(path, authorize, dispatch) {
 }
 
 export function matchToken(expected, received) {
-  return typeof received === 'string' && /^[0-9a-f]{64}$/.test(received)
+  return typeof expected === 'string' && /^[0-9a-f]{64}$/.test(expected)
+    && typeof received === 'string' && /^[0-9a-f]{64}$/.test(received)
     && timingSafeEqual(Buffer.from(expected, 'hex'), Buffer.from(received, 'hex'));
 }

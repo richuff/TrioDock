@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Asterisk, Bell, Check, ChevronRight,
+  Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, Bell, Check, ChevronRight,
   CircleHelp, Clock3, Code2, Command, Copy, Download, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
-  Layers3, Link2, ListTree, Minus, Plus, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
+  Layers3, Link2, ListTree, Minus, PanelRight, Plus, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
   Terminal, Workflow, X,
 } from 'lucide-react';
 import { api, authenticateWeb, isDesktop } from './client/api';
@@ -27,9 +27,18 @@ import { MentionMenu } from './components/MentionMenu';
 import { useElapsed, formatElapsed } from './components/useElapsed';
 import { QuestionChoiceCard } from './components/QuestionChoiceCard';
 import { extractChoices } from './state/question-parser';
-import { HandoffBar } from './components/HandoffPopover';
+import { detectSelfDelegation } from './state/delegation';
 import { ConversationSidebar } from './components/ConversationSidebar';
-import { conversationId, conversationsFor, displayProjectName, isUtilityDirectory, projectsFor } from './state/conversations';
+import {
+  FINISHED_BADGE_STATES,
+  PENDING_ACTION_STATES,
+  conversationId,
+  conversationsFor,
+  countUnreadThreads,
+  displayProjectName,
+  isUtilityDirectory,
+  projectsFor,
+} from './state/conversations';
 import { NativeMessages, sourceNames } from './components/NativeConversation';
 import { ChatMessage } from './components/ChatMessage';
 import { ChangeSummary, ConversationChanges, turnFiles } from './components/ConversationChanges';
@@ -37,6 +46,13 @@ import { ExecutionTrace, RunBlocks } from './components/RunBlocks';
 import { FileDiff } from 'lucide-react';
 import { Knowledge } from './components/Knowledge';
 import { useWorkbench, recalled, remember } from './state/workbench';
+import { FLORAL_THEMES, resolveFloralTheme } from './state/floral-themes';
+import {
+  LEFT_SIDEBAR_BOUNDS,
+  RIGHT_SIDEBAR_BOUNDS,
+  clampSidebarWidth,
+  resolveSidebarDrag,
+} from './state/sidebar-resize';
 import { RuiTooltipProvider, toast as ruiToast } from './vendor/richuff-ui/react/index.js';
 import './theme.css';
 import './vendor/richuff-ui/richuff-ui.css';
@@ -45,6 +61,8 @@ import './workbench.css';
 import './chat-controls.css';
 import './board.css';
 import './native-shells.css';
+import './floral-themes.css';
+import './motion.css';
 const engineViews = { claude:ClaudeView, antigravity:AntigravityView, codex:CodexView, opencode:OpenCodeView, codebuddy:CodeBuddyView };
 const welcomes = {
   claude:'今天，我们写点什么？',
@@ -70,7 +88,7 @@ const starters = {
 };
 
 const providers = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy' };
-const agentDefaults = { taskId: null, prompt: '', workspaceId: '', followUp: false };
+const agentDefaults = { taskId: null, prompt: '', workspaceId: '' };
 const agentHelp = {
   claude: { mode: 'Claude Code CLI', intro: '在工作台直接对话、读写代码与执行命令，并支持本机项目与会话导入。', setup: '在设置中扫描或选择 Claude Code CLI 后即可使用（自动读取本机配置）。' },
   antigravity: { mode: 'Antigravity CLI', intro: '复核实现、梳理改动，或检查测试覆盖。', setup: '在设置中选择已安装的 Antigravity CLI。' },
@@ -178,7 +196,7 @@ function CreateTask({ snapshot, initial, workspace, onClose, onSubmit, perform }
   </form></Modal>;
 }
 
-function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgentView, perform, collapsed }) {
+function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgentView, perform, collapsed, leftCollapsing, onStartResize, onResetWidth, onEdgeReopen }) {
   const [query,setQuery]=useState('');
   const [searchOpen,setSearchOpen]=useState(false);
   const [nativeProject,setNativeProject]=useState('');
@@ -190,6 +208,12 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
   const boardBadge = snapshot.hub?.stats?.blockedTasks > 0
     ? snapshot.hub.stats.blockedTasks
     : snapshot.hub?.stats?.workingAgents > 0 ? snapshot.hub.stats.workingAgents : 0;
+  const unreadByAgent = useMemo(() => Object.fromEntries(
+    Object.keys(providers).map(key => [
+      key,
+      countUnreadThreads(key, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives || {}, readIds, snapshot.preferences?.readMarkers),
+    ]),
+  ), [snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives, readIds, snapshot.preferences?.readMarkers]);
   const navItem = (key, [name, Icon]) => <button key={key}
           className={`nav-item ${key === page ? 'selected' : ''}`} aria-current={key === page ? 'page' : undefined} onClick={() => onNav(key)}>
           <Icon size={17} />{name}{key === 'inbox' && alerts > 0 && <span className="badge">{alerts}</span>}
@@ -201,7 +225,7 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
       <div className="rail-rule" />
       {Object.entries(providers).map(([key, name], index) => {
         const busy = snapshot.jobs.some(job => job.agent === key && inProgress.includes(job.state));
-        const unread=snapshot.jobs.filter(j=>{if(j.agent!==key||![...needsAttention,'done'].includes(j.state)||!j.updated)return false;let saved=readIds?.[j.id];if(!saved){try{saved=localStorage.getItem('read/'+j.id)}catch{}}return saved!==j.updated;}).length;
+        const unread = unreadByAgent[key] || 0;
         return <button key={key} className={`rail-app ${page === key ? 'current' : ''}`} onClick={() => onNav(key)}
           aria-current={page === key ? 'page' : undefined} title={`${name} · Ctrl+${index + 1}`} aria-label={`切换到 ${name}`}>
           <Logo agent={key} />{busy && <span className="busy-dot" />}{unread>0&&<span className="rail-count" aria-label={unread+' 个未读任务'}>{Math.min(99,unread)}</span>}
@@ -221,7 +245,7 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
         <button className={`rail-tool ${page === 'settings' ? 'current' : ''}`} title="设置" aria-label="设置" onClick={() => onNav('settings')}><Settings2 size={18} /></button>
       </div>
     </aside>
-    <div className="sidebar-slot" inert={collapsed} id="workspace-sidebar">
+    <div className={`sidebar-slot${leftCollapsing ? ' is-collapsing' : ''}`} inert={collapsed} id="workspace-sidebar">
     <aside className={`sidebar ${agentView ? `chat-sidebar engine-${page}` : ''}`}>
       {agentView ? <>
         <div className="chat-sidebar-heading">
@@ -229,7 +253,7 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
           <button className="icon-button" title="搜索对话" aria-label="搜索最近对话" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); setQuery(''); }}><Search size={16} /></button>
         </div>
         <button className="native-new-btn" onClick={() => {
-          changeAgentView({ taskId: null });
+          changeAgentView({ taskId: null, changePreview: null });
           requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
         }}>
           {(page === 'claude' || page === 'codebuddy') && <><span className="new-icon-dot"><Plus size={14} strokeWidth={2.6} /></span><span>新建对话</span><kbd>Ctrl+N</kbd></>}
@@ -259,7 +283,14 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
           {project?.knowledge?.length > 0 && <Knowledge workspace={project} perform={perform} />}
         </>}
         <ConversationSidebar agent={page} snapshot={snapshot} projectId={projectId} selectedId={agentView.taskId} query={query}
-          cloudProject={nativeProject} choose={patch => { if (patch.workspaceId && !Object.hasOwn(patch, 'taskId')) setNativeProject(''); changeAgentView(patch); }} pick={pick} perform={perform} />
+          cloudProject={nativeProject} choose={patch => { if (patch.workspaceId && !Object.hasOwn(patch, 'taskId')) setNativeProject(''); changeAgentView(patch); }}
+          onMarkRead={thread => {
+            const id = thread.latestId || thread.id;
+            if (id && thread.updated && FINISHED_BADGE_STATES.has(thread.state)) {
+              markJobRead(id, thread.updated, snapshot.preferences?.readMarkers);
+            }
+          }}
+          pick={pick} perform={perform} />
       </> : <>
         <div className="wordmark">TrioDock<span>工作台</span></div>
         <nav aria-label="工作台页面">
@@ -287,7 +318,28 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
         )}
       </div>
     </aside>
+    {!collapsed && (
+      <div
+        className="sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整项目侧栏宽度"
+        title="按住左右拖动调整宽度，向左拖到底自动收起（双击重置）"
+        onPointerDown={onStartResize}
+        onDoubleClick={onResetWidth}
+      />
+    )}
     </div>
+    {collapsed && (
+      <div
+        className="sidebar-edge-opener"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="向右拖动或点击展开项目侧栏"
+        title="向右拖动或点击展开项目侧栏"
+        onPointerDown={onEdgeReopen}
+      />
+    )}
   </>;
 }
 
@@ -448,7 +500,8 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
     <div className="settings-group">{Object.entries(providers).map(([agent, name]) => {
       const { cli, check, automatic, desktop, source, login } = snapshot.connections[agent];
       const pendingLogin = login?.state === 'starting' || login?.state === 'waiting';
-      return <div className="settings-row connection" key={agent}><Logo agent={agent} /><div className="settings-info"><strong>{name}</strong>
+      return <div className="settings-row connection" key={agent}><Logo agent={agent} /><div className="settings-info">
+        <strong className="settings-conn-name"><i className={`settings-conn-dot${automatic ? ' connected' : ''}`} aria-hidden="true" />{name}</strong>
         <span>{[cli ? automatic ? '执行器已配置' : '执行器已找到，待登录或填写密钥' : '未发现 CLI', desktop ? `已检测到 ${desktop}` : ''].filter(Boolean).join(' · ')}</span>
         {cli && <span className="connection-path" title={cli}>{source} · {cli}</span>}
         {testing[agent] ? <span role="status">正在检查执行器…</span> : check && <span className="check-result" role="status" data-ok={check.ok}>{check.text}</span>}
@@ -476,11 +529,17 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
           }}>{requestingLogin ? '正在启动…' : '登录执行器'}</Button>)}
         <Button icon={Copy} onClick={() => copyConfig(agent)}>MCP</Button>
       </div></div>;
-    })}<form className="settings-row" onSubmit={event => { event.preventDefault(); perform(async () => { await api.claudeKey(key); setKey(''); }, 'Claude API Key 已加密保存'); }}>
-      <div className="settings-info"><strong>Claude 自动执行</strong><span>为工作台对话和自动工作流配置 Console API Key</span></div>
-      <input aria-label="Claude Console API Key" type="password" placeholder={snapshot.connections.claude.hasClaudeKey ? '已配置 API Key' : 'Console API Key（可选，留空复用本机 CLI）'} value={key} onChange={event => setKey(event.target.value)} autoComplete="off" maxLength={512} />
-      <Button disabled={!key.trim()}>保存</Button>{snapshot.connections.claude.hasClaudeKey && <Button type="button" onClick={() => perform(() => api.claudeKey(''), '已移除 API Key')}>移除</Button>}
-    </form></div>
+    })}</div>
+    <div className="settings-group settings-group-sub">
+      <form className="settings-row settings-row-apikey" onSubmit={event => { event.preventDefault(); perform(async () => { await api.claudeKey(key); setKey(''); }, 'Claude API Key 已加密保存'); }}>
+        <div className="settings-info"><strong>Claude 自动执行</strong><span>为工作台对话和自动工作流配置 Console API Key</span></div>
+        <div className="settings-apikey-controls">
+          <input className="settings-apikey-input" aria-label="Claude Console API Key" type="password" placeholder={snapshot.connections.claude.hasClaudeKey ? '已配置 API Key' : 'Console API Key（可选，留空复用本机 CLI）'} value={key} onChange={event => setKey(event.target.value)} autoComplete="off" maxLength={512} />
+          <Button disabled={!key.trim()}>保存</Button>
+          {snapshot.connections.claude.hasClaudeKey && <Button type="button" onClick={() => perform(() => api.claudeKey(''), '已移除 API Key')}>移除</Button>}
+        </div>
+      </form>
+    </div>
     <h2 className="settings-title"><Link2 size={17} />接力 MCP<Button icon={RotateCcw} disabled={configuringMcp} onClick={async () => {
       setConfiguringMcp(true);
       try { await perform(() => api.configureNativeMcp()); }
@@ -509,7 +568,65 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
     <div className="settings-group">{Object.entries(providers).map(([from,name])=><div className="settings-row" key={from}><strong>{name} 委派给</strong><div className="sharing">{Object.entries(providers).filter(([to])=>to!==from).map(([to,label])=><label key={to}><input type="checkbox" checked={!preferences.disabledRoutes?.includes(from+'>'+to)} onChange={e=>perform(()=>api.route(from,to,e.target.checked))}/>{label}</label>)}</div></div>)}</div>
     <h2 className="settings-title"><Settings2 size={17} />外观与快捷键</h2>
     <div className="settings-group">
-      <div className="settings-row"><strong>主题</strong><select aria-label="主题" value={preferences.theme} onChange={event => save({ theme: event.target.value })}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
+      <div className="settings-row"><strong>明暗模式</strong><select aria-label="主题" value={preferences.theme} onChange={event => save({ theme: event.target.value })}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
+      <div className="settings-row settings-row-stack">
+        <div className="theme-gallery-head">
+          <strong>花语配色主题</strong>
+          <small>柔和通透实拍花卉背景 · 参考 Antigravity 紫藤花</small>
+        </div>
+        <div className="theme-gallery" role="radiogroup" aria-label="花语配色主题">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={(preferences.colorTheme || 'auto') === 'auto'}
+            className={`theme-card${(preferences.colorTheme || 'auto') === 'auto' ? ' is-active' : ''}`}
+            style={{ '--card-accent': '#7359B8' }}
+            onClick={() => save({ colorTheme: 'auto' })}
+          >
+            <span className="theme-card-thumb is-auto" aria-hidden="true">
+              {FLORAL_THEMES.map(item => (
+                <span key={item.id} style={{ backgroundImage: `url(${item.wallpaper})` }} />
+              ))}
+              {(preferences.colorTheme || 'auto') === 'auto' && <i className="theme-card-badge"><Check size={11} /></i>}
+            </span>
+            <span className="theme-card-info">
+              <span className="theme-card-title">
+                <i className="theme-card-dot" />
+                <span>随引擎切换</span>
+                <span className="theme-card-flower">五色花语</span>
+              </span>
+              <small>按当前 Agent 自动切换专属花境</small>
+            </span>
+          </button>
+          {FLORAL_THEMES.map(item => {
+            const active = (preferences.colorTheme || 'auto') === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className={`theme-card${active ? ' is-active' : ''}`}
+                style={{ '--card-accent': item.accent }}
+                onClick={() => save({ colorTheme: item.id })}
+              >
+                <span className="theme-card-thumb" style={{ backgroundImage: `url(${item.wallpaper})` }} aria-hidden="true">
+                  {active && <i className="theme-card-badge"><Check size={11} /></i>}
+                </span>
+                <span className="theme-card-info">
+                  <span className="theme-card-title">
+                    <i className="theme-card-dot" />
+                    <span>{item.name}</span>
+                    <span className="theme-card-flower">{item.flower}</span>
+                  </span>
+                  <small>{item.desc}</small>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="settings-row"><strong>花卉背景浓度</strong><select aria-label="花卉背景浓度" value={preferences.wallpaperStyle || 'soft'} onChange={event => save({ wallpaperStyle: event.target.value })}><option value="soft">标准（通透画意）</option><option value="subtle">轻柔（淡雅留白）</option><option value="off">关闭背景图</option></select></div>
       <label className="settings-row"><strong>界面动画</strong><input type="checkbox" checked={preferences.motion} onChange={event => save({ motion: event.target.checked })} /></label>
       <div className="settings-row"><strong>切换 Agent 页面</strong><span className="muted"><kbd>Ctrl</kbd> <kbd>1</kbd> 至 <kbd>5</kbd></span></div>
     </div>
@@ -610,22 +727,54 @@ function liveVerb(turnBlocks, state) {
   return '正在生成结果…';
 }
 
+let draftCache = null;
+let draftFlushTimer = null;
+
 function loadDrafts() {
+  if (draftCache) return draftCache;
   try {
     const parsed = JSON.parse(localStorage.getItem('triodock:drafts') || '{}');
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch { return {}; }
+    draftCache = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    draftCache = {};
+  }
+  return draftCache;
+}
+
+function flushDraftsNow() {
+  if (draftFlushTimer) {
+    clearTimeout(draftFlushTimer);
+    draftFlushTimer = null;
+  }
+  if (!draftCache) return;
+  try {
+    const entries = Object.entries(draftCache).slice(-40);
+    draftCache = Object.fromEntries(entries);
+    localStorage.setItem('triodock:drafts', JSON.stringify(draftCache));
+  } catch {}
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushDraftsNow);
 }
 
 function saveDraft(key, text) {
   if (!key) return;
-  try {
-    const drafts = loadDrafts();
-    if (text) drafts[key] = String(text).slice(0, 12000);
-    else delete drafts[key];
-    const entries = Object.entries(drafts).slice(-40);
-    localStorage.setItem('triodock:drafts', JSON.stringify(Object.fromEntries(entries)));
-  } catch {}
+  const drafts = loadDrafts();
+  if (text) drafts[key] = String(text).slice(0, 12000);
+  else delete drafts[key];
+  if (!draftFlushTimer) {
+    draftFlushTimer = setTimeout(flushDraftsNow, 250);
+  }
+}
+
+function markJobRead(id, updated, savedMarkers) {
+  if (!id || !updated) return;
+  try { localStorage.setItem('read/' + id, updated); } catch {}
+  remember('read', { [id]: updated });
+  if (savedMarkers?.[id] !== updated) {
+    void api.preferences({ readMarker: { id, updated } }).catch(() => {});
+  }
 }
 
 function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, onNav, onToggleTheme, onSelect, collapsed, toggleSidebar, balance, balanceLoading, refreshBalance, onOptimisticJob }) {
@@ -636,6 +785,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const [handoffFollowUp, setHandoffFollowUp] = useState(false);
   const [attachContext, setAttachContext] = useState(true);
   const [dismissedChoiceKey, setDismissedChoiceKey] = useState('');
+  const [dismissedSelfDelegation, setDismissedSelfDelegation] = useState('');
   const scrollBody = useRef(null);
   const changesToggle = useRef(null);
   const sentTurn = useRef(null);
@@ -652,13 +802,19 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const connection = snapshot.connections[agent];
   const selectedJob = snapshot.jobs.find(item => item.id === view.taskId && item.agent === agent);
   const threadId = selectedJob && conversationId(selectedJob);
-  const turns = threadId ? snapshot.jobs.filter(item => item.agent === agent && conversationId(item) === threadId).reverse() : [];
+  const turns = useMemo(
+    () => (threadId ? snapshot.jobs.filter(item => item.agent === agent && conversationId(item) === threadId).reverse() : []),
+    [snapshot.jobs, agent, threadId],
+  );
   const job = turns.at(-1);
   const importedId = turns[0]?.importedFrom || (!job && view.taskId);
   const native = snapshot.nativeChats.find(item => item.id === importedId && item.agent === agent);
   const { blocks, error: timelineError } = useTimeline(threadId);
-  const blocksByTurn = Map.groupBy(blocks, block => block.turnId);
-  const localChanges = turns.map(turn => ({ id: turn.id, files: turnFiles(blocksByTurn.get(turn.id) || []) }));
+  const blocksByTurn = useMemo(() => Map.groupBy(blocks, block => block.turnId), [blocks]);
+  const localChanges = useMemo(
+    () => turns.map(turn => ({ id: turn.id, files: turnFiles(blocksByTurn.get(turn.id) || []) })),
+    [turns, blocksByTurn],
+  );
   const nativeTurns = nativeDiffs.id === native?.id ? nativeDiffs.turns : [];
   const changeTurns = [...nativeTurns, ...localChanges];
   const changeCount = changeTurns.reduce((count, turn) => count + turn.files.length, 0);
@@ -672,21 +828,36 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     }).catch(() => { if (!canceled) setNativeDiffs({ id: native.id, turns: [], loading: false }); });
     return () => { canceled = true; };
   }, [native?.id, agent]);
+  const turnsReadKey = turns.map(t => `${t.id}:${t.state}:${t.updated || ''}`).join('|');
   useEffect(() => {
-    if (job?.updated && [...needsAttention, 'done'].includes(job.state)) {
-      try { localStorage.setItem('read/' + job.id, job.updated); } catch {}
-      remember('read', { [job.id]: job.updated });
-      if (snapshot.preferences.readMarkers?.[job.id] !== job.updated) {
-        void api.preferences({ readMarker: { id: job.id, updated: job.updated } }).catch(() => {});
+    const syncRead = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const currentRead = recalled('read');
+      const updates = {};
+      for (const turn of turns) {
+        if (turn?.id && turn.updated && FINISHED_BADGE_STATES.has(turn.state) && currentRead[turn.id] !== turn.updated) {
+          try { localStorage.setItem('read/' + turn.id, turn.updated); } catch {}
+          updates[turn.id] = turn.updated;
+        }
       }
-    }
-  }, [job?.id, job?.updated, job?.state, snapshot.preferences.readMarkers]);
+      if (Object.keys(updates).length) remember('read', updates);
+      if (job?.updated && (FINISHED_BADGE_STATES.has(job.state) || PENDING_ACTION_STATES.has(job.state))) {
+        if (currentRead[job.id] !== job.updated || snapshot.preferences.readMarkers?.[job.id] !== job.updated) {
+          markJobRead(job.id, job.updated, snapshot.preferences.readMarkers);
+        }
+      }
+    };
+    syncRead();
+    document.addEventListener('visibilitychange', syncRead);
+    return () => document.removeEventListener('visibilitychange', syncRead);
+  }, [turnsReadKey, job?.id, job?.updated, job?.state, snapshot.preferences.readMarkers]);
   useEffect(() => {
     setHandoffTarget(null);
     setHandoffWrite(false);
     setHandoffTitle('');
     setHandoffFollowUp(false);
     setDismissedChoiceKey('');
+    setDismissedSelfDelegation('');
   }, [agent, view.taskId, view.workspaceId]);
   useEffect(() => () => { resizerCleanup.current?.(); }, []);
 
@@ -766,6 +937,10 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const handoff = Boolean(target && target !== agent);
   const claudeDesktopAvailable = agent === 'claude' && Boolean(connection.desktop);
   const desktopTransfer = claudeDesktopAvailable && !connection.automatic && !handoff;
+  const selfDelegation = useMemo(() => (
+    !handoff && !desktopTransfer ? detectSelfDelegation(view.prompt, agent) : null
+  ), [view.prompt, agent, handoff, desktopTransfer]);
+  const selfDelegationActive = Boolean(selfDelegation && dismissedSelfDelegation !== view.prompt.trim());
   const desktopAutoSend = desktopTransfer && connection.desktopAutomation && native?.source !== 'claude-desktop';
   const attachments = view.attachments || [];
   const rawModelId = view.modelId ?? savedModel?.modelId ?? job?.modelId ?? '';
@@ -826,26 +1001,47 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     void api.preferences({ composerPermission: { agent, ...patch } }).catch(() => {});
   }
 
-  async function submit(event, overridePrompt) {
+  async function submit(event, overridePrompt, submitOpts = {}) {
     event?.preventDefault?.();
     const isOverride = typeof overridePrompt === 'string' && overridePrompt.trim().length > 0;
+    const includeAttachments = submitOpts.includeAttachments ?? !isOverride;
+    const clearComposer = submitOpts.clearComposer ?? !isOverride;
+    const allowHandoff = submitOpts.allowHandoff ?? !isOverride;
+    if (!isOverride && selfDelegationActive) {
+      ruiToast.warning(`当前已在 ${providers[agent]} 会话中，不能指派给自己；请点击输入框上方「由 ${providers[agent]} 直接执行」或「改派给其他引擎」。`);
+      return false;
+    }
+    if (isOverride && !submitOpts.skipSelfDelegation && detectSelfDelegation(overridePrompt, agent)) {
+      ruiToast.warning(`待发送内容包含指派给自身（${providers[agent]}）的指令，已拦截，请修改后再发送。`);
+      return false;
+    }
+    const overrideMention = isOverride
+      ? /^@(claude|antigravity|codex|opencode|codebuddy)\s+([\s\S]+)$/i.exec(overridePrompt.trim())
+      : null;
+    const overrideMentionTarget = overrideMention?.[1].toLowerCase();
+    const effectiveTarget = isOverride
+      ? (overrideMentionTarget && overrideMentionTarget !== agent ? overrideMentionTarget : (allowHandoff ? handoffTarget : null))
+      : target;
+    const effectiveHandoff = Boolean(effectiveTarget && effectiveTarget !== agent);
     const codexFollowUpReady = agent !== 'codex' || !followUp || !write || snapshot.connections.antigravity?.automatic;
-    const handoffFollowUpReady = target !== 'codex' || !handoffFollowUp || snapshot.connections.antigravity?.automatic;
+    const handoffFollowUpReady = effectiveTarget !== 'codex' || !handoffFollowUp || snapshot.connections.antigravity?.automatic;
     const canSubmitNow = isOverride
       ? Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked
-          && (handoff ? snapshot.connections[target]?.automatic && handoffFollowUpReady : (connection.automatic || desktopTransfer) && codexFollowUpReady))
+          && (effectiveHandoff ? snapshot.connections[effectiveTarget]?.automatic && handoffFollowUpReady : (connection.automatic || desktopTransfer) && codexFollowUpReady))
       : canSend;
     if (!canSubmitNow || saving) return false;
     const viewScope = { workspaceId: view.workspaceId, taskId: view.taskId };
     const files = activeWorkspace?.knowledge || [];
     const message = isOverride
-      ? overridePrompt.trim()
-      : (handoff && mention && mentionTarget === target) ? mention[2] : view.prompt.trim();
-    const knowledge = agent === 'claude' && useKnowledge && files.length && !handoff && !desktopTransfer
+      ? (effectiveHandoff && overrideMention && overrideMentionTarget === effectiveTarget ? overrideMention[2] : overridePrompt.trim())
+      : (effectiveHandoff && mention && mentionTarget === effectiveTarget) ? mention[2] : view.prompt.trim();
+    const knowledge = agent === 'claude' && useKnowledge && files.length && !effectiveHandoff && !desktopTransfer
       ? '\n\n请参考当前工程中的文件：\n' + files.join('\n') : '';
-    const attached = attachments.map(({ name, text }) => '\n\n[附件 ' + name + ']\n' + text + '\n[附件结束]').join('');
+    const attached = includeAttachments
+      ? attachments.map(({ name, text }) => '\n\n[附件 ' + name + ']\n' + text + '\n[附件结束]').join('')
+      : '';
     const prompt = message + knowledge + attached;
-    const title = (message.split(/\r?\n/)[0] || attachments[0]?.name || '新对话').slice(0, 100);
+    const title = (message.split(/\r?\n/)[0] || (includeAttachments ? attachments[0]?.name : '') || '新对话').slice(0, 100);
     setSaving(true);
     try {
       if (prompt.trim().length > 12000) {
@@ -863,31 +1059,36 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         };
         const result = await perform(() => api.prefillClaudeDesktop(prompt, native?.source === 'claude-desktop' ? native.id : undefined, desktopAutoSend),
           state => messages[state]);
-        if (result === 'submitted') change({ prompt: '', attachments: [] });
+        if (result === 'submitted' && clearComposer) change({ prompt: '', attachments: [] });
         return;
       }
-      if (handoff) {
+      if (effectiveHandoff) {
         const importedContext = attachContext && !job && native ? '\n\n导入对话：' + native.title + '\n' + (native.preview || '') : '';
         const opts = {
           title: handoffTitle.trim() || undefined,
           write: handoffWrite,
-          followUp: target === 'codex' ? handoffFollowUp : false,
+          followUp: effectiveTarget === 'codex' ? handoffFollowUp : false,
           attachContext,
         };
         const child = await perform(() => job
-          ? api.handoff(job.id, target, prompt, crypto.randomUUID(), undefined, opts)
+          ? api.handoff(job.id, effectiveTarget, prompt, crypto.randomUUID(), undefined, opts)
           : api.startHandoff({
-              agent, target, workspaceId,
+              agent, target: effectiveTarget, workspaceId,
               instruction: (prompt + importedContext).slice(0, 12000),
               requestId: crypto.randomUUID(),
               title: opts.title, write: opts.write, followUp: opts.followUp,
-            }), `已委派给 ${providers[target]}`);
+            }), `已委派给 ${providers[effectiveTarget]}`);
         if (child) {
           setHandoffTarget(null);
           setHandoffTitle('');
           setHandoffWrite(false);
           setHandoffFollowUp(false);
-          change({ prompt: '', attachments: [], taskId: job ? viewScope.taskId : child.parentId }, viewScope);
+          if (clearComposer) {
+            saveDraft(draftKey, '');
+            change({ prompt: '', attachments: [], taskId: job ? viewScope.taskId : child.parentId }, viewScope);
+          } else if (!job) {
+            change({ taskId: child.parentId }, viewScope);
+          }
           return true;
         }
         return false;
@@ -900,9 +1101,13 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       if (submitted) {
         sentTurn.current = submitted.id;
         onOptimisticJob?.(submitted);
-        saveDraft(draftKey, '');
-        change({ prompt: '', attachments: [], terminalTab: false, ...(job ? {} : { taskId: submitted.id, workspaceId: submitted.workspaceId }) }, viewScope);
-        requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+        if (clearComposer) {
+          saveDraft(draftKey, '');
+          change({ prompt: '', attachments: [], terminalTab: false, ...(job ? {} : { taskId: submitted.id, workspaceId: submitted.workspaceId }) }, viewScope);
+          requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+        } else {
+          change({ terminalTab: false, ...(job ? {} : { taskId: submitted.id, workspaceId: submitted.workspaceId }) }, viewScope);
+        }
         return true;
       }
       return false;
@@ -945,65 +1150,95 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const projectLabel = (activeWorkspace?.name || native?.workspaceName || mode) + (native ? ' · ' + sourceNames[native.source] : '');
 
   const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const vpMax = typeof window !== 'undefined' ? Math.max(RIGHT_SIDEBAR_BOUNDS.minWidth, Math.round(window.innerWidth * 0.55)) : RIGHT_SIDEBAR_BOUNDS.maxWidth;
     const saved = snapshot.preferences.layout?.changesWidth;
-    if (typeof saved === 'number' && saved >= 260) return Math.min(1000, saved);
+    if (typeof saved === 'number' && saved >= RIGHT_SIDEBAR_BOUNDS.minWidth) {
+      return clampSidebarWidth(saved, RIGHT_SIDEBAR_BOUNDS, vpMax);
+    }
     try {
       const local = localStorage.getItem('triodock:sidebar-width');
-      return local ? Math.max(260, Math.min(1000, Number(local))) : 380;
+      return local ? clampSidebarWidth(Number(local), RIGHT_SIDEBAR_BOUNDS, vpMax) : RIGHT_SIDEBAR_BOUNDS.defaultWidth;
     } catch {
-      return 380;
+      return RIGHT_SIDEBAR_BOUNDS.defaultWidth;
     }
   });
+  const [changesCollapsing, setChangesCollapsing] = useState(false);
+
+  const handleResetChangesWidth = useCallback(() => {
+    setSidebarWidth(RIGHT_SIDEBAR_BOUNDS.defaultWidth);
+    try { localStorage.setItem('triodock:sidebar-width', String(RIGHT_SIDEBAR_BOUNDS.defaultWidth)); } catch {}
+    void api.preferences({ layout: { changesWidth: RIGHT_SIDEBAR_BOUNDS.defaultWidth } }).catch(() => {});
+  }, []);
 
   const handleResizerPointerDown = useCallback((e) => {
     e.preventDefault();
+    resizerCleanup.current?.();
     const startX = e.clientX;
     const startW = sidebarWidth;
-    let latestW = startW;
+    const containerW = e.currentTarget?.closest?.('.conversation-content')?.getBoundingClientRect?.().width || window.innerWidth;
+    let lastValidW = clampSidebarWidth(startW, RIGHT_SIDEBAR_BOUNDS);
+    let latestW = lastValidW;
+    let moved = false;
+    let finished = false;
     document.body.classList.add('resizing');
+
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      document.body.classList.remove('resizing');
+      setChangesCollapsing(false);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      resizerCleanup.current = null;
+    };
 
     const onPointerMove = (ev) => {
       const delta = startX - ev.clientX;
-      const minW = 260;
-      const maxW = Math.max(minW, Math.min(window.innerWidth - 300, 1000));
-      const nextW = Math.max(minW, Math.min(maxW, startW + delta));
-      latestW = nextW;
-      setSidebarWidth(nextW);
-      try {
-        localStorage.setItem('triodock:sidebar-width', String(nextW));
-      } catch {}
+      if (!moved && Math.abs(delta) < 3) return;
+      moved = true;
+      const viewportMax = Math.max(RIGHT_SIDEBAR_BOUNDS.minWidth, Math.min(Math.round(containerW - 320), RIGHT_SIDEBAR_BOUNDS.maxWidth));
+      const res = resolveSidebarDrag(startW + delta, RIGHT_SIDEBAR_BOUNDS, viewportMax);
+      if (res.shouldCollapse) {
+        cleanup();
+        setSidebarWidth(lastValidW);
+        try { localStorage.setItem('triodock:sidebar-width', String(lastValidW)); } catch {}
+        void api.preferences({ layout: { changesWidth: Math.round(lastValidW) } }).catch(() => {});
+        change({ changesOpen: false });
+        return;
+      }
+      setChangesCollapsing(res.collapsing);
+      if (!res.collapsing) lastValidW = res.width;
+      latestW = res.width;
+      setSidebarWidth(res.width);
     };
 
     const onPointerUp = () => {
-      document.body.classList.remove('resizing');
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      resizerCleanup.current = null;
-      void api.preferences({ layout: { changesWidth: Math.round(latestW) } }).catch(() => {});
+      cleanup();
+      if (!moved) return;
+      const finalW = latestW < RIGHT_SIDEBAR_BOUNDS.minWidth ? RIGHT_SIDEBAR_BOUNDS.minWidth : latestW;
+      setSidebarWidth(finalW);
+      try { localStorage.setItem('triodock:sidebar-width', String(finalW)); } catch {}
+      void api.preferences({ layout: { changesWidth: Math.round(finalW) } }).catch(() => {});
     };
 
-    resizerCleanup.current = () => {
-      document.body.classList.remove('resizing');
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      resizerCleanup.current = null;
-    };
+    resizerCleanup.current = cleanup;
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
-  }, [sidebarWidth]);
+  }, [sidebarWidth, change]);
 
   useEffect(() => {
     const handleOpenPreview = (e) => {
       if (e.detail?.path) {
         change({
           changesOpen: true,
+          rightSidebarTab: 'review',
           changeFile: undefined,
           changeMode: 'preview',
           changePreview: {
             path: e.detail.path,
+            line: e.detail.line || null,
             content: e.detail.content,
             virtual: Boolean(e.detail.virtual),
             nonce: Date.now(),
@@ -1017,9 +1252,11 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
 
   const showChanges = (turnId, filePath, mode = 'diff') => change({
     changesOpen: true,
+    rightSidebarTab: 'review',
     changeTurn: turnId,
     changeFile: filePath,
     changeMode: mode,
+    changeNonce: Date.now(),
     changePreview: null,
   });
   const copyResponse = text => perform(() => api.copy(text), '结果已复制');
@@ -1039,7 +1276,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     const readyToSend = Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && connection.automatic
       && (agent !== 'codex' || !followUp || !write || snapshot.connections.antigravity?.automatic));
     if (readyToSend) {
-      void submit(null, composed).then(ok => {
+      void submit(null, composed, { includeAttachments: true, clearComposer: true, allowHandoff: false, skipSelfDelegation: true }).then(ok => {
         if (ok) setDismissedChoiceKey(choiceKey);
       });
     } else {
@@ -1113,11 +1350,19 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const [slashIndex, setSlashIndex] = useState(0);
   const [mentionState, setMentionState] = useState({ items: [], loading: false, index: 0 });
   const [mentionDismissed, setMentionDismissed] = useState(null);
-  const [queuedByThread, setQueuedByThread] = useState({});
+  const queuedByThread = useWorkbench(s => s.byContext['prompt-queue']) || {};
+  const setQueueForKey = useCallback((key, updater) => {
+    const prevList = recalled('prompt-queue')[key] || [];
+    const nextList = typeof updater === 'function' ? updater(prevList) : updater;
+    remember('prompt-queue', { [key]: nextList });
+  }, []);
+  const [pendingImmediateQueueKey, setPendingImmediateQueueKey] = useState(null);
   const queueKey = threadId || native?.id || workspaceId || agent;
   const queueGuardRef = useRef({ key: queueKey, blocked: sendingBlocked });
+  const immediateSendRef = useRef(null);
   const prevDraftKeyRef = useRef(null);
   const queuedPrompts = queuedByThread[queueKey] || [];
+  const isPendingImmediate = pendingImmediateQueueKey === queueKey;
   const mentionFileMatch = !handoff && activeWorkspace?.id ? /(?:^|\s)@([^\s@]*)$/.exec(view.prompt || '') : null;
   const mentionFileQuery = mentionFileMatch ? mentionFileMatch[1] : null;
   useEffect(() => {
@@ -1159,21 +1404,76 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     setMentionState({ items: [], loading: false, index: 0 });
     requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
   };
+  const cancelPendingImmediate = useCallback(() => {
+    const cur = immediateSendRef.current;
+    if (!cur) return;
+    immediateSendRef.current = null;
+    setPendingImmediateQueueKey(null);
+    setQueueForKey(cur.queueKey, prev => [cur.prompt, ...prev]);
+  }, [setQueueForKey]);
+  const sendQueuedNow = async idx => {
+    const currentList = recalled('prompt-queue')[queueKey] || [];
+    const nextPrompt = currentList[idx];
+    if (!nextPrompt || saving || isPendingImmediate) return;
+    setQueueForKey(queueKey, prev => prev.filter((_, i) => i !== idx));
+    if (!sendingBlocked) {
+      const ok = await submit(null, nextPrompt);
+      if (!ok) setQueueForKey(queueKey, prev => [nextPrompt, ...prev]);
+      return;
+    }
+    const activeTurn = [...turns].reverse().find(item => canCancel.includes(item.state)) || job;
+    if (!activeTurn?.id) {
+      setQueueForKey(queueKey, prev => [nextPrompt, ...prev]);
+      return;
+    }
+    const token = Symbol('immediate-send');
+    immediateSendRef.current = { token, queueKey, prompt: nextPrompt };
+    setPendingImmediateQueueKey(queueKey);
+    try {
+      await api.cancel(activeTurn.id);
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (immediateSendRef.current?.token !== token) return;
+      if (/已结束/.test(msg)) return;
+      immediateSendRef.current = null;
+      setPendingImmediateQueueKey(null);
+      setQueueForKey(queueKey, prev => [nextPrompt, ...prev]);
+      ruiToast.error(msg || '中断当前执行失败');
+    }
+  };
   useEffect(() => {
+    if (immediateSendRef.current && immediateSendRef.current.queueKey !== queueKey) {
+      const stale = immediateSendRef.current;
+      immediateSendRef.current = null;
+      setPendingImmediateQueueKey(null);
+      setQueueForKey(stale.queueKey, prev => [stale.prompt, ...prev]);
+    }
     if (queueGuardRef.current.key !== queueKey) {
       queueGuardRef.current = { key: queueKey, blocked: sendingBlocked };
       return;
     }
     if (saving) return;
+    if (immediateSendRef.current && immediateSendRef.current.queueKey === queueKey && !sendingBlocked) {
+      const { prompt: urgentPrompt } = immediateSendRef.current;
+      immediateSendRef.current = null;
+      setPendingImmediateQueueKey(null);
+      queueGuardRef.current.blocked = false;
+      void submit(null, urgentPrompt).then(ok => {
+        if (!ok) setQueueForKey(queueKey, prev => [urgentPrompt, ...prev]);
+      });
+      return;
+    }
     if (queueGuardRef.current.blocked && !sendingBlocked && job?.state === 'done' && queuedPrompts.length > 0) {
       queueGuardRef.current.blocked = false;
       const [nextPrompt, ...rest] = queuedPrompts;
-      setQueuedByThread(prev => ({ ...prev, [queueKey]: rest }));
-      void submit(null, nextPrompt);
+      setQueueForKey(queueKey, rest);
+      void submit(null, nextPrompt).then(ok => {
+        if (!ok) setQueueForKey(queueKey, prev => [nextPrompt, ...prev]);
+      });
       return;
     }
     queueGuardRef.current.blocked = sendingBlocked;
-  }, [sendingBlocked, job?.state, queuedPrompts, queueKey, saving]);
+  }, [sendingBlocked, job?.state, queuedPrompts, queueKey, saving, setQueueForKey]);
   const slashMatch = /^\/([^\s]*)$/.exec(view.prompt || '');
   const runningNow = Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping');
   const lastReplyText = useMemo(() => {
@@ -1206,7 +1506,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     } else if (cmd.name === 'stop' && job) {
       void perform(() => api.cancel(job.id));
     } else if (cmd.name === 'review') {
-      change({ changesOpen: !changesOpen });
+      change({ changesOpen: !(changesOpen && (view.rightSidebarTab || 'review') === 'review'), rightSidebarTab: 'review' });
     } else if (cmd.name === 'copy' && lastReplyText) {
       void perform(() => api.copy(lastReplyText), '结果已复制');
     } else if (cmd.name === 'export') {
@@ -1216,7 +1516,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     } else if (cmd.name === 'perm') {
       requestAnimationFrame(() => document.querySelector('.agent-composer .permission-trigger')?.click());
     } else if (cmd.name === 'handoff') {
-      requestAnimationFrame(() => document.querySelector('.handoff-trigger, .handoff-bar button')?.click());
+      change({ changesOpen: true, rightSidebarTab: 'handoff' });
     } else if (cmd.name === 'balance') {
       void refreshBalance?.(agent);
     } else if (cmd.name === 'theme') {
@@ -1264,22 +1564,134 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             onSelect={insertMentionFile}
           />
         )}
-        {queuedPrompts.length > 0 && (
+        {(queuedPrompts.length > 0 || isPendingImmediate) && (
           <div className="prompt-queue" aria-label="待发送队列">
-            <span className="prompt-queue-label">待发送 ({queuedPrompts.length})</span>
+            <span className="prompt-queue-label">
+              {isPendingImmediate ? '正在中断并立即发送…' : `待发送 (${queuedPrompts.length})`}
+            </span>
             <div className="prompt-queue-items">
               {queuedPrompts.map((item, idx) => (
                 <span key={`${idx}:${item.slice(0, 12)}`} className="prompt-queue-chip" title={item}>
-                  <span>{item}</span>
-                  <button type="button" aria-label="移出队列" onClick={() => setQueuedByThread(prev => ({ ...prev, [queueKey]: (prev[queueKey] || []).filter((_, i) => i !== idx) }))}>
-                    <X size={11} />
+                  <span className="prompt-queue-text">{item}</span>
+                  <button
+                    type="button"
+                    className="prompt-queue-send"
+                    disabled={saving || isPendingImmediate}
+                    title={sendingBlocked ? '中断当前任务并立即发送此消息' : '立即发送此消息'}
+                    onClick={() => void sendQueuedNow(idx)}
+                  >
+                    <ArrowUp size={11} aria-hidden="true" />
+                    <span>立即发送</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="prompt-queue-remove"
+                    aria-label="移出队列"
+                    title="移出队列"
+                    onClick={() => setQueueForKey(queueKey, prev => prev.filter((_, i) => i !== idx))}
+                  >
+                    <X size={11} aria-hidden="true" />
                   </button>
                 </span>
               ))}
             </div>
-            {queuedPrompts.length > 1 && (
-              <button type="button" className="prompt-queue-clear" onClick={() => setQueuedByThread(prev => ({ ...prev, [queueKey]: [] }))}>清空</button>
+            {isPendingImmediate && (
+              <button type="button" className="prompt-queue-clear" onClick={cancelPendingImmediate}>取消等待</button>
             )}
+            {queuedPrompts.length > 1 && !isPendingImmediate && (
+              <button type="button" className="prompt-queue-clear" onClick={() => setQueueForKey(queueKey, [])}>清空</button>
+            )}
+          </div>
+        )}
+        {handoff && (
+          <div className="composer-handoff-active" role="status" aria-live="polite">
+            <Logo agent={target} size="small" />
+            <span className="composer-handoff-summary">
+              即将接力委派给 <strong>{providers[target]}</strong>
+              <small> · {handoffWrite ? '隔离写' : '只读'}</small>
+              {handoffTitle.trim() && <small title={handoffTitle.trim()}> · {handoffTitle.trim()}</small>}
+            </span>
+            <button
+              type="button"
+              className="composer-handoff-btn"
+              onClick={() => change({ changesOpen: true, rightSidebarTab: 'handoff' })}
+            >
+              配置
+            </button>
+            <button
+              type="button"
+              className="composer-handoff-btn is-cancel"
+              onClick={() => {
+                setHandoffTarget(null);
+                if (mention && mentionTarget !== agent) {
+                  saveDraft(draftKey, mention[2]);
+                  change({ prompt: mention[2] });
+                }
+              }}
+            >
+              取消
+            </button>
+          </div>
+        )}
+        {selfDelegationActive && (
+          <div className="self-delegation-banner" role="alert">
+            <div className="self-delegation-head">
+              <AlertTriangle size={14} aria-hidden="true" />
+              <span>当前已在 <strong>{providers[agent]}</strong> 会话中，无法将任务指派给自己</span>
+              <button
+                type="button"
+                className="self-delegation-ignore"
+                onClick={() => setDismissedSelfDelegation(view.prompt.trim())}
+              >
+                仍原样发送
+              </button>
+            </div>
+            <div className="self-delegation-actions">
+              <button
+                type="button"
+                className="self-delegation-direct"
+                title={selfDelegation.strippedPrompt && selfDelegation.strippedPrompt !== view.prompt.trim()
+                  ? `去掉自指派前缀，由 ${providers[agent]} 直接执行`
+                  : `由 ${providers[agent]} 直接执行`}
+                onClick={() => {
+                  const cleaned = selfDelegation.strippedPrompt;
+                  if (cleaned && cleaned !== view.prompt.trim()) {
+                    saveDraft(draftKey, cleaned);
+                    change({ prompt: cleaned });
+                  } else {
+                    setDismissedSelfDelegation(view.prompt.trim());
+                  }
+                  requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+                }}
+              >
+                由 {providers[agent]} 直接执行
+              </button>
+              <span className="self-delegation-sep">或改派给：</span>
+              {Object.keys(providers).filter(key => key !== agent).map(other => {
+                const ready = Boolean(snapshot.connections[other]?.automatic);
+                return (
+                  <button
+                    key={other}
+                    type="button"
+                    disabled={!ready}
+                    className={`handoff-pill${!ready ? ' offline' : ''}`}
+                    title={ready ? `改派给 ${providers[other]}` : `${providers[other]} 尚未就绪`}
+                    onClick={() => {
+                      setHandoffTarget(other);
+                      setHandoffFollowUp(false);
+                      if (selfDelegation.strippedPrompt) {
+                        saveDraft(draftKey, selfDelegation.strippedPrompt);
+                        change({ prompt: selfDelegation.strippedPrompt });
+                      }
+                      requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+                    }}
+                  >
+                    <Logo agent={other} size="small" />
+                    <span>{providers[other]}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
         {statusPillLabel && <div className="composer-status-pill" role="status"><i className="trace-live-dot" aria-hidden="true" />{statusPillLabel}</div>}
@@ -1349,7 +1761,11 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               const queuedText = view.prompt.trim();
               if (queuedText) {
                 event.preventDefault();
-                setQueuedByThread(prev => ({ ...prev, [queueKey]: [...(prev[queueKey] || []), queuedText].slice(-5) }));
+                if (selfDelegationActive) {
+                  ruiToast.warning(`当前已在 ${providers[agent]} 会话中，不能指派给自己；请先点击上方「由 ${providers[agent]} 直接执行」或「改派给其他引擎」。`);
+                  return;
+                }
+                setQueueForKey(queueKey, prev => [...prev, queuedText].slice(-5));
                 saveDraft(draftKey, '');
                 change({ prompt: '' });
               }
@@ -1383,7 +1799,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           running={Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping')}
           stopping={job?.state === 'stopping'}
           onStop={() => job && perform(() => api.cancel(job.id))}
-          {...{ change, saveModel, savePermission, handoff, saving, canSend, perform, catalog, desktopTransfer, desktopAutoSend }} />
+          {...{ change, saveModel, savePermission, handoff, handoffWrite, saving, canSend, perform, catalog, desktopTransfer, desktopAutoSend }} />
       </form>
       {agent === 'codex' && hasTranscript && <div className="codex-status-strip">
         <GitStatus workspaceId={activeWorkspace?.id} job={job} />
@@ -1430,51 +1846,27 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           loading={balanceLoading}
           onRefresh={refreshBalance}
         />
-        {activeWorkspace?.path && (
-          <button type="button" className="icon-button tiny" title={`打开项目目录：${activeWorkspace.path}`} aria-label="打开项目目录"
-            onClick={() => perform(() => api.openPath(activeWorkspace.path))}>
-            <FolderOpen size={14} aria-hidden="true" />
-          </button>
-        )}
-        {turns.length > 0 && (
-          <button type="button" className="icon-button tiny" title="复制整段对话 Markdown" aria-label="导出对话 Markdown" onClick={exportMarkdown}>
-            <Download size={14} aria-hidden="true" />
-          </button>
-        )}
-        {!desktopTransfer && <HandoffBar
-          compact
-          agent={agent}
-          target={target}
-          onSelectTarget={next => {
-            setHandoffTarget(next);
-            if (next) setHandoffFollowUp(false);
-            if (!next && mention && mentionTarget !== agent) change({ prompt: mention[2] });
-          }}
-          handoffWrite={handoffWrite}
-          setHandoffWrite={setHandoffWrite}
-          handoffTitle={handoffTitle}
-          setHandoffTitle={setHandoffTitle}
-          handoffFollowUp={handoffFollowUp}
-          setHandoffFollowUp={setHandoffFollowUp}
-          attachContext={attachContext}
-          setAttachContext={setAttachContext}
-          hasContext={Boolean(job || native)}
-          availableAgents={Object.keys(providers).filter(key => key !== agent)}
-          connections={snapshot.connections}
-          providers={providers}
-          Logo={Logo}
-          disabled={saving || sendingBlocked}
-        />}
-        {(job || native) && <button ref={changesToggle} className={`native-header-btn${changesOpen ? ' active' : ''}`} type="button" aria-controls="conversation-changes-slot" aria-expanded={changesOpen} onClick={() => change({ changesOpen: !changesOpen })}>
-          <FileDiff size={14} />{agent === 'claude' ? '产物与变更' : agent === 'codex' ? '审查变更' : '审阅'}{changeCount > 0 ? ` (${changeCount})` : ''}
-        </button>}
+        <button
+          ref={changesToggle}
+          className={`native-header-btn sidebar-right-toggle${changesOpen ? ' active' : ''}${handoff ? ' has-handoff' : ''}`}
+          type="button"
+          aria-controls="conversation-changes-slot"
+          aria-expanded={changesOpen}
+          title={changesOpen ? '收起右侧边栏' : '打开右侧边栏（审阅 / 接力 / 目录）'}
+          onClick={() => change({ changesOpen: !changesOpen })}
+        >
+          <PanelRight size={14} aria-hidden="true" />
+          <span>侧边栏</span>
+          {handoff && <span className="sidebar-toggle-tag">@{providers[target]}</span>}
+          {changeCount > 0 && <span className="sidebar-toggle-count">{changeCount}</span>}
+        </button>
         {!connection.automatic && !desktopTransfer && <button type="button" className="native-header-pill" onClick={openSettings}><i />待配置</button>}
         {isDesktop && <div className="window-actions"><button aria-label="最小化" onClick={() => api.chrome('min')}><Minus size={14} /></button><button aria-label="最大化或还原" onClick={() => api.chrome('max')}><Square size={12} /></button><button aria-label="关闭窗口" className="close" onClick={() => api.chrome('close')}><X size={16} /></button></div>}
       </div>
     </header>
     <div
       className={`conversation-content${hasTranscript ? ' has-transcript' : ' is-welcome'}${changesOpen ? ' with-changes' : ''}`}
-      style={{ '--changes-width': `${sidebarWidth}px` }}
+      style={{ '--changes-width-user': `${sidebarWidth}px` }}
     >
       {hasTranscript ? <>
         <div className="agent-workspace-body" key={scrollKey} ref={scrollBody} tabIndex={0} role="region" aria-label="对话内容"
@@ -1614,25 +2006,79 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           </div>}
         </div>
       </div>}
-      <div className="conversation-changes-slot" id="conversation-changes-slot" inert={!changesOpen}>
+      <div className={`conversation-changes-slot${changesCollapsing ? ' is-collapsing' : ''}`} id="conversation-changes-slot" inert={!changesOpen}>
         {changesOpen && (
           <div
             className="changes-resizer"
             onPointerDown={handleResizerPointerDown}
+            onDoubleClick={handleResetChangesWidth}
             role="separator"
             aria-orientation="vertical"
-            title="按住拖拽调整侧边栏宽度"
+            aria-label="调整右侧边栏宽度"
+            title="按住左右拖动调整宽度，向右拖到底自动收起（双击重置）"
           />
         )}
-        {(job || native || view.changePreview?.path) && <ConversationChanges key={native?.id || threadId || 'preview'} turns={changeTurns} visible={changesOpen}
+        <ConversationChanges
+          key={native?.id || threadId || activeWorkspace?.id || agent}
+          turns={changeTurns}
+          visible={changesOpen}
           close={() => { change({ changesOpen: false }); changesToggle.current?.focus(); }}
-          selectedTurn={view.changeTurn} selectTurn={changeTurn => change({ changeTurn })}
-          initialFile={view.changeFile} initialTab={view.changeMode}
+          selectedTurn={view.changeTurn}
+          selectTurn={changeTurn => change({ changeTurn })}
+          initialFile={view.changeFile}
+          initialTab={view.changeMode}
+          changeNonce={view.changeNonce}
           previewFile={view.changePreview}
           onClearPreview={() => change({ changePreview: null })}
           onSelectFile={changeFile => change({ changeFile, changePreview: null })}
           activeWorkspace={activeWorkspace}
-          loading={nativeDiffs.id === native?.id && nativeDiffs.loading} />}
+          loading={nativeDiffs.id === native?.id && nativeDiffs.loading}
+          section={view.rightSidebarTab || 'review'}
+          onSectionChange={rightSidebarTab => change({ rightSidebarTab })}
+          changeCount={changeCount}
+          handoffProps={{
+            agent,
+            target,
+            onSelectTarget: next => {
+              setHandoffTarget(next || null);
+              if (next) setHandoffFollowUp(false);
+              if (!next && mention && mentionTarget !== agent) {
+                saveDraft(draftKey, mention[2]);
+                change({ prompt: mention[2] });
+              }
+            },
+            handoffWrite,
+            setHandoffWrite,
+            handoffTitle,
+            setHandoffTitle,
+            handoffFollowUp,
+            setHandoffFollowUp,
+            attachContext,
+            setAttachContext,
+            hasContext: Boolean(job || native),
+            availableAgents: Object.keys(providers).filter(key => key !== agent),
+            connections: snapshot.connections,
+            providers,
+            Logo,
+            disabled: saving || sendingBlocked,
+            desktopTransfer,
+            onFocusComposer: () => requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus()),
+          }}
+          directoryProps={{
+            workspace: activeWorkspace,
+            canExport: turns.length > 0,
+            onOpenFolder: () => activeWorkspace?.path && perform(() => api.openPath(activeWorkspace.path)),
+            onCopyPath: () => activeWorkspace?.path && perform(() => api.copy(activeWorkspace.path), '项目路径已复制'),
+            onExportMarkdown: exportMarkdown,
+            onOpenFile: relPath => change({
+              changesOpen: true,
+              rightSidebarTab: 'review',
+              changeFile: undefined,
+              changeMode: 'preview',
+              changePreview: { path: relPath, line: null, virtual: false, nonce: Date.now() },
+            }),
+          }}
+        />
       </div>
     </div>
   </section>;
@@ -1654,6 +2100,17 @@ function App() {
   const [selected, setSelected] = useState(null);
   const [events, setEvents] = useState([]);
   const [collapsed,setCollapsed]=useState(false);
+  const [leftSidebarWidth, setLeftSidebarWidth] = useState(() => {
+    const vpMax = typeof window !== 'undefined' ? Math.max(LEFT_SIDEBAR_BOUNDS.minWidth, Math.min(window.innerWidth - 360, LEFT_SIDEBAR_BOUNDS.maxWidth)) : LEFT_SIDEBAR_BOUNDS.maxWidth;
+    try {
+      const local = localStorage.getItem('triodock:left-sidebar-width');
+      return local ? clampSidebarWidth(Number(local), LEFT_SIDEBAR_BOUNDS, vpMax) : LEFT_SIDEBAR_BOUNDS.defaultWidth;
+    } catch {
+      return LEFT_SIDEBAR_BOUNDS.defaultWidth;
+    }
+  });
+  const [leftCollapsing, setLeftCollapsing] = useState(false);
+  const leftResizerCleanup = useRef(null);
   const hydratedPrefs = useRef(false);
   const pendingOptimisticJobs = useRef(new Map());
   const agent=Object.hasOwn(providers,page)?page:null;
@@ -1704,6 +2161,105 @@ function App() {
       return next;
     });
   }, []);
+  useEffect(() => () => {
+    leftResizerCleanup.current?.();
+  }, []);
+  const resetLeftSidebarWidth = useCallback(() => {
+    setLeftSidebarWidth(LEFT_SIDEBAR_BOUNDS.defaultWidth);
+    try { localStorage.setItem('triodock:left-sidebar-width', String(LEFT_SIDEBAR_BOUNDS.defaultWidth)); } catch {}
+    void api.preferences({ layout: { sidebarWidth: LEFT_SIDEBAR_BOUNDS.defaultWidth } }).catch(() => {});
+  }, []);
+  const handleLeftResizerPointerDown = useCallback((e) => {
+    e.preventDefault();
+    leftResizerCleanup.current?.();
+    const startX = e.clientX;
+    const startW = leftSidebarWidth;
+    let lastValidW = clampSidebarWidth(startW, LEFT_SIDEBAR_BOUNDS);
+    let latestW = lastValidW;
+    let moved = false;
+    let finished = false;
+    document.body.classList.add('resizing');
+
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      document.body.classList.remove('resizing');
+      setLeftCollapsing(false);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      leftResizerCleanup.current = null;
+    };
+
+    const onPointerMove = (ev) => {
+      const delta = ev.clientX - startX;
+      if (!moved && Math.abs(delta) < 3) return;
+      moved = true;
+      const viewportMax = Math.max(LEFT_SIDEBAR_BOUNDS.minWidth, Math.min(window.innerWidth - 360, LEFT_SIDEBAR_BOUNDS.maxWidth));
+      const res = resolveSidebarDrag(startW + delta, LEFT_SIDEBAR_BOUNDS, viewportMax);
+      if (res.shouldCollapse) {
+        cleanup();
+        setLeftSidebarWidth(lastValidW);
+        try { localStorage.setItem('triodock:left-sidebar-width', String(lastValidW)); } catch {}
+        setCollapsed(true);
+        void api.preferences({ sidebarCollapsed: true, layout: { sidebarWidth: Math.round(lastValidW) } }).catch(() => {});
+        return;
+      }
+      setLeftCollapsing(res.collapsing);
+      if (!res.collapsing) lastValidW = res.width;
+      latestW = res.width;
+      setLeftSidebarWidth(res.width);
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      if (!moved) return;
+      const finalW = latestW < LEFT_SIDEBAR_BOUNDS.minWidth ? LEFT_SIDEBAR_BOUNDS.minWidth : latestW;
+      setLeftSidebarWidth(finalW);
+      try { localStorage.setItem('triodock:left-sidebar-width', String(finalW)); } catch {}
+      void api.preferences({ layout: { sidebarWidth: Math.round(finalW) } }).catch(() => {});
+    };
+
+    leftResizerCleanup.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  }, [leftSidebarWidth]);
+  const handleLeftEdgeReopen = useCallback((e) => {
+    e.preventDefault();
+    leftResizerCleanup.current?.();
+    const startX = e.clientX;
+    let opened = false;
+    let cleaned = false;
+    document.body.classList.add('resizing');
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      document.body.classList.remove('resizing');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      leftResizerCleanup.current = null;
+    };
+    const finish = (openNow) => {
+      cleanup();
+      if (openNow && !opened) {
+        opened = true;
+        setCollapsed(false);
+        void api.preferences({ sidebarCollapsed: false }).catch(() => {});
+      }
+    };
+    const onMove = (ev) => {
+      if (ev.clientX - startX >= 28) finish(true);
+    };
+    const onUp = (ev) => {
+      finish(Math.abs(ev.clientX - startX) < 6);
+    };
+    leftResizerCleanup.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, []);
   const showNotice = useCallback((text, error = false) => {
     setNotice({ text, error });
     if (error) ruiToast.error(text, 6500);
@@ -1729,54 +2285,72 @@ function App() {
     }
   }, []);
 
+  const hydratePreferences = useCallback((p) => {
+    if (!p || hydratedPrefs.current) return;
+    hydratedPrefs.current = true;
+    if (p.lastPage && (Object.hasOwn(pages, p.lastPage) || Object.hasOwn(providers, p.lastPage))) setPage(p.lastPage);
+    if (typeof p.lastWorkspace === 'string') setWorkspace(p.lastWorkspace);
+    if (typeof p.sidebarCollapsed === 'boolean') setCollapsed(p.sidebarCollapsed);
+    if (typeof p.layout?.sidebarWidth === 'number') {
+      const vpMax = typeof window !== 'undefined' ? Math.max(LEFT_SIDEBAR_BOUNDS.minWidth, Math.min(window.innerWidth - 360, LEFT_SIDEBAR_BOUNDS.maxWidth)) : LEFT_SIDEBAR_BOUNDS.maxWidth;
+      const w = clampSidebarWidth(p.layout.sidebarWidth, LEFT_SIDEBAR_BOUNDS, vpMax);
+      setLeftSidebarWidth(w);
+      try { localStorage.setItem('triodock:left-sidebar-width', String(w)); } catch {}
+    }
+    if (p.agentProjects && typeof p.agentProjects === 'object') {
+      for (const [k, wsId] of Object.entries(p.agentProjects)) {
+        if (typeof wsId === 'string' && wsId) remember('project/' + k, { id: wsId });
+      }
+    }
+    if (p.readMarkers && typeof p.readMarkers === 'object') remember('read', p.readMarkers);
+  }, []);
+
   useEffect(() => {
-    let seq = 0;
+    let busy = false;
+    let dirty = false;
     let disposed = false;
     const onUnauthorized = () => setAuthNeeded(true);
     window.addEventListener('triodock:unauthorized', onUnauthorized);
-    const refresh = () => perform(async () => {
-      const currentSeq = ++seq;
-      const next = await api.snapshot();
-      if (disposed || currentSeq !== seq) return;
-      if (!hydratedPrefs.current && next?.preferences) {
-        hydratedPrefs.current = true;
-        const p = next.preferences;
-        if (p.lastPage && (Object.hasOwn(pages, p.lastPage) || Object.hasOwn(providers, p.lastPage))) setPage(p.lastPage);
-        if (typeof p.lastWorkspace === 'string') setWorkspace(p.lastWorkspace);
-        if (typeof p.sidebarCollapsed === 'boolean') setCollapsed(p.sidebarCollapsed);
-        if (p.agentProjects && typeof p.agentProjects === 'object') {
-          for (const [k, wsId] of Object.entries(p.agentProjects)) {
-            if (typeof wsId === 'string' && wsId) remember('project/' + k, { id: wsId });
-          }
-        }
-        if (p.readMarkers && typeof p.readMarkers === 'object') remember('read', p.readMarkers);
-      }
-      setAuthNeeded(false);
-      const pending = pendingOptimisticJobs.current;
-      if (pending.size > 0 && Array.isArray(next?.jobs)) {
-        const now = Date.now();
-        const serverMap = new Map(next.jobs.map(item => [item.id, item]));
-        const patched = [...next.jobs];
-        for (const [id, entry] of pending.entries()) {
-          const srv = serverMap.get(id);
-          if (now - entry.at > 10_000) {
-            pending.delete(id);
-            continue;
-          }
-          if (!srv) {
-            patched.unshift(entry.job);
-          } else if (entry.updated && (!srv.updated || srv.updated < entry.updated)) {
-            const idx = patched.findIndex(item => item.id === id);
-            if (idx >= 0) patched[idx] = { ...srv, ...entry.job };
+    const runRefresh = async () => {
+      if (busy) { dirty = true; return; }
+      busy = true;
+      try {
+        do {
+          dirty = false;
+          const next = await perform(() => api.snapshot());
+          if (disposed || !next) continue;
+          hydratePreferences(next.preferences);
+          setAuthNeeded(false);
+          const pending = pendingOptimisticJobs.current;
+          if (pending.size > 0 && Array.isArray(next?.jobs)) {
+            const now = Date.now();
+            const serverMap = new Map(next.jobs.map(item => [item.id, item]));
+            const patched = [...next.jobs];
+            for (const [id, entry] of pending.entries()) {
+              const srv = serverMap.get(id);
+              if (now - entry.at > 10_000) {
+                pending.delete(id);
+                continue;
+              }
+              if (!srv) {
+                patched.unshift(entry.job);
+              } else if (entry.updated && (!srv.updated || srv.updated < entry.updated)) {
+                const idx = patched.findIndex(item => item.id === id);
+                if (idx >= 0) patched[idx] = { ...srv, ...entry.job };
+              } else {
+                pending.delete(id);
+              }
+            }
+            setSnapshot({ ...next, jobs: patched });
           } else {
-            pending.delete(id);
+            setSnapshot(next);
           }
-        }
-        setSnapshot({ ...next, jobs: patched });
-      } else {
-        setSnapshot(next);
+        } while (dirty && !disposed);
+      } finally {
+        busy = false;
       }
-    });
+    };
+    const refresh = () => { void runRefresh(); };
     const detach = api.subscribe(refresh);
     refresh();
     return () => {
@@ -1784,7 +2358,7 @@ function App() {
       window.removeEventListener('triodock:unauthorized', onUnauthorized);
       detach();
     };
-  }, [perform]);
+  }, [perform, hydratePreferences]);
   useEffect(() => {
     if (!selected) return;
     let current = true;
@@ -1856,12 +2430,59 @@ function App() {
     }
   }, []);
   const hasSnapshot = Boolean(snapshot);
+  const prevJobStatesRef = useRef(new Map());
+  const balanceRefreshTimersRef = useRef(new Map());
+  const balancesRef = useRef(balances);
+  balancesRef.current = balances;
+
   useEffect(() => {
     if (!hasSnapshot) return;
     void loadBalances(false);
     const timer = setInterval(() => { void loadBalances(false); }, 300_000);
     return () => clearInterval(timer);
   }, [hasSnapshot, loadBalances]);
+
+  // Auto-refresh an agent's balance shortly after any of its jobs finishes
+  useEffect(() => {
+    const jobs = snapshot?.jobs;
+    if (!Array.isArray(jobs)) return;
+    const prevMap = prevJobStatesRef.current;
+    const terminal = new Set(['done', 'failed', 'interrupted']);
+    const agentsToRefresh = new Set();
+    const nextMap = new Map();
+    for (const job of jobs) {
+      nextMap.set(job.id, job.state);
+      const prevState = prevMap.get(job.id);
+      if (prevState && !terminal.has(prevState) && terminal.has(job.state) && job.agent) {
+        agentsToRefresh.add(job.agent);
+      }
+    }
+    prevJobStatesRef.current = nextMap;
+    for (const target of agentsToRefresh) {
+      const existing = balanceRefreshTimersRef.current.get(target);
+      if (existing) clearTimeout(existing);
+      const timer = setTimeout(() => {
+        balanceRefreshTimersRef.current.delete(target);
+        void refreshBalance(target);
+      }, 1200);
+      balanceRefreshTimersRef.current.set(target, timer);
+    }
+  }, [snapshot?.jobs, refreshBalance]);
+
+  // Refresh active agent balance when switching tabs if older than 60s
+  useEffect(() => {
+    if (!hasSnapshot || !agent) return;
+    const current = balancesRef.current?.[agent];
+    const fetchedMs = current?.fetchedAt ? Date.parse(current.fetchedAt) : 0;
+    if (!Number.isFinite(fetchedMs) || Date.now() - fetchedMs > 60_000) {
+      void refreshBalance(agent);
+    }
+  }, [hasSnapshot, agent, refreshBalance]);
+
+  useEffect(() => () => {
+    for (const timer of balanceRefreshTimersRef.current.values()) clearTimeout(timer);
+    balanceRefreshTimersRef.current.clear();
+  }, []);
 
   const currentTheme = snapshot?.preferences?.theme || 'system';
   const toggleTheme = useCallback(() => {
@@ -1883,19 +2504,7 @@ function App() {
         setAuthNeeded(false);
         setWebTokenInput('');
         const next = await api.snapshot();
-        if (!hydratedPrefs.current && next?.preferences) {
-          hydratedPrefs.current = true;
-          const p = next.preferences;
-          if (p.lastPage && (Object.hasOwn(pages, p.lastPage) || Object.hasOwn(providers, p.lastPage))) setPage(p.lastPage);
-          if (typeof p.lastWorkspace === 'string') setWorkspace(p.lastWorkspace);
-          if (typeof p.sidebarCollapsed === 'boolean') setCollapsed(p.sidebarCollapsed);
-          if (p.agentProjects && typeof p.agentProjects === 'object') {
-            for (const [k, wsId] of Object.entries(p.agentProjects)) {
-              if (typeof wsId === 'string' && wsId) remember('project/' + k, { id: wsId });
-            }
-          }
-          if (p.readMarkers && typeof p.readMarkers === 'object') remember('read', p.readMarkers);
-        }
+        hydratePreferences(next?.preferences);
         setSnapshot(next);
       } catch (error) {
         setAuthError(error.message || '令牌无效');
@@ -1928,9 +2537,13 @@ function App() {
   };
   const agentTask = snapshot.jobs.find(job => job.id === selected);
   const theme = snapshot.preferences.theme;
+  const colorTheme = snapshot.preferences.colorTheme || 'auto';
+  const wallpaperStyle = snapshot.preferences.wallpaperStyle || 'soft';
+  const activeFloral = resolveFloralTheme(colorTheme, agent);
 
-  return <NoticeContext.Provider value={notice}><div className="app-shell" data-engine={agent||"workbench"} data-collapsed={collapsed} data-theme={theme} data-motion={snapshot.preferences.motion}>
-    <Sidebar key={page} {...{ perform, snapshot, page, workspace, onNav, pick, agentView, collapsed }} changeAgentView={patch => changeAgentView(agent, patch)} />
+  return <NoticeContext.Provider value={notice}><div className="app-shell" data-engine={agent||"workbench"} data-floral={activeFloral.id} data-wallpaper={wallpaperStyle} data-collapsed={collapsed} data-theme={theme} data-motion={snapshot.preferences.motion} style={{ '--sidebar-width': `${leftSidebarWidth}px` }}>
+    <div className="floral-backdrop" aria-hidden="true" style={wallpaperStyle !== 'off' ? { backgroundImage: `url(${activeFloral.wallpaper})` } : undefined} />
+    <Sidebar key={page} {...{ perform, snapshot, page, workspace, onNav, pick, agentView, collapsed, leftCollapsing }} onStartResize={handleLeftResizerPointerDown} onResetWidth={resetLeftSidebarWidth} onEdgeReopen={handleLeftEdgeReopen} changeAgentView={patch => changeAgentView(agent, patch)} />
     <div className={`main-shell${agent ? ' is-native' : ''}`}>
       {!agent && <header className="titlebar"><div className="breadcrumbs"><button className="icon-button sidebar-toggle" aria-label="切换工程侧栏" aria-controls="workspace-sidebar" aria-expanded={!collapsed} onClick={toggleSidebar}><PanelLeft size={15}/></button><span>工作台</span><ChevronRight size={13} /><strong>{pages[page][0]}</strong></div>
         {isDesktop && <div className="window-actions"><button aria-label="最小化" onClick={() => api.chrome('min')}><Minus size={14} /></button><button aria-label="最大化或还原" onClick={() => api.chrome('max')}><Square size={12} /></button><button aria-label="关闭窗口" className="close" onClick={() => api.chrome('close')}><X size={16} /></button></div>}
@@ -1962,6 +2575,10 @@ function App() {
       }}
       onNav={onNav}
       onToggleTheme={toggleTheme}
+      onSelectFloralTheme={id => {
+        const label = id === 'auto' ? '已切换为随引擎五色花语' : `已切换至「${FLORAL_THEMES.find(item => item.id === id)?.name || id}」主题`;
+        void perform(() => api.preferences({ colorTheme: id }), label);
+      }}
       onRefreshBalances={() => void loadBalances(true)}
     />
   </div></NoticeContext.Provider>;

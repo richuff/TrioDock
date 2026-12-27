@@ -60,7 +60,7 @@ function registerIpc() {
 function createWindow() {
   win = new BrowserWindow({
     title: 'TrioDock', width: 1312, height: 850, minWidth: 900, minHeight: 620,
-    frame: false, show: false, backgroundColor: '#f8f7f4',
+    frame: false, show: false, backgroundColor: '#fbf8ff',
     icon: app.isPackaged ? join(process.resourcesPath, 'triodock.ico') : join(import.meta.dirname, '../build/icon.ico'),
     webPreferences: {
       preload: join(import.meta.dirname, 'preload.cjs'),

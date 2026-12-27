@@ -286,6 +286,7 @@ async function codebuddyHistory(root, previous) {
       if (!rawText.trim()) continue;
       if (!fallbackFirst) fallbackFirst = record;
       if (!first && !isNoiseRawMessage(rawText)) first = record;
+      if (cwd && sessionId && first) break;
     }
     const chosen = first || fallbackFirst;
     const nativeId = sessionId || chosen?.sessionId || basename(log, '.jsonl');

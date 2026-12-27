@@ -66,10 +66,13 @@ function parseHostname(hostHeader) {
   }
 }
 
-function isLocalHostHeader(hostHeader) {
+function isAllowedHostHeader(hostHeader, bindHost = '127.0.0.1') {
   if (!hostHeader) return true;
   const host = parseHostname(hostHeader);
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') return true;
+  const normalizedBind = String(bindHost || '').toLowerCase();
+  if (normalizedBind === '0.0.0.0' || normalizedBind === '::') return Boolean(host);
+  return Boolean(host && host === normalizedBind);
 }
 
 function isSameOriginOrLocal(req) {
@@ -142,8 +145,9 @@ export async function startHttpServer({
 
   const safeBroadcast = chunk => {
     for (const res of sseClients) {
-      if (res.destroyed || res.writableEnded) {
+      if (res.destroyed || res.writableEnded || res.writableLength > 65_536) {
         sseClients.delete(res);
+        try { if (!res.destroyed) res.destroy(); } catch {}
         continue;
       }
       try {
@@ -187,7 +191,7 @@ export async function startHttpServer({
       const url = new URL(req.url || '/', `http://${req.headers.host || `${host}:${port}`}`);
       const pathname = url.pathname;
 
-      if (!isLocalHostHeader(req.headers.host) || !isSameOriginOrLocal(req)) {
+      if (!isAllowedHostHeader(req.headers.host, host) || !isSameOriginOrLocal(req)) {
         sendJson(res, 403, { error: '禁止跨源访问本地 TrioDock 服务' });
         return;
       }
@@ -254,6 +258,11 @@ export async function startHttpServer({
         }
 
         if (req.method === 'GET' && pathname === '/api/events') {
+          if (sseClients.size >= 64) {
+            sendJson(res, 503, { error: '实时连接数已达上限，请关闭多余标签页' });
+            return;
+          }
+          if (req.destroyed || res.destroyed) return;
           res.writeHead(200, {
             'Content-Type': 'text/event-stream; charset=utf-8',
             'Cache-Control': 'no-cache, no-transform',
@@ -261,7 +270,10 @@ export async function startHttpServer({
           });
           res.write('event: connected\ndata: {}\n\n');
           sseClients.add(res);
-          req.on('close', () => sseClients.delete(res));
+          const drop = () => sseClients.delete(res);
+          req.on('close', drop);
+          res.on('close', drop);
+          res.on('error', drop);
           return;
         }
 
@@ -301,9 +313,17 @@ export async function startHttpServer({
           let value;
           if (action === 'readFile') {
             const targetArg = String(args[0] || '');
-            const cleanTarget = targetArg.replace(/^file:\/\//i, '').replace(/^\/([A-Za-z]:)/, '$1');
+            let cleanTarget = targetArg;
+            if (/^file:\/\//i.test(cleanTarget)) {
+              cleanTarget = cleanTarget.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/([A-Za-z]:)/, '$1');
+              try { cleanTarget = decodeURIComponent(cleanTarget); } catch {}
+            } else if (/%2e/i.test(cleanTarget) || /%2f/i.test(cleanTarget) || /%5c/i.test(cleanTarget)) {
+              sendJson(res, 403, { error: '网页端仅允许预览已添加工作区内的文件' });
+              return;
+            }
             const normTarget = normalize(cleanTarget).toLowerCase();
-            const roots = (service.snapshot?.()?.workspaces || [])
+            const wsList = service.getWorkspaces?.() || service.snapshot?.()?.workspaces || [];
+            const roots = wsList
               .map(ws => ws?.path ? normalize(ws.path).replace(/[\\/]+$/, '').toLowerCase() : '')
               .filter(Boolean);
             const inWorkspace = roots.some(root => normTarget === root || normTarget.startsWith(root + sep.toLowerCase()));
@@ -312,7 +332,7 @@ export async function startHttpServer({
               return;
             }
             if (!inWorkspace && args[1]) {
-              const ws = (service.snapshot?.()?.workspaces || []).find(w => w.id === args[1]);
+              const ws = wsList.find(w => w.id === args[1]);
               const wsRoot = ws?.path ? normalize(ws.path).replace(/[\\/]+$/, '').toLowerCase() : '';
               const relNorm = wsRoot && !/^[A-Za-z]:|^\//.test(cleanTarget) ? normalize(join(ws.path, cleanTarget)).toLowerCase() : normTarget;
               if (!wsRoot || !(relNorm === wsRoot || relNorm.startsWith(wsRoot + sep.toLowerCase()))) {

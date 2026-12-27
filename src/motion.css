@@ -1,0 +1,396 @@
+/* ============================================================================
+ * TrioDock Natural Motion & Micro-Interaction System
+ * GPU-composited (transform / opacity / filter) curves with organic
+ * spring deceleration, seamless theme crossfades, and strict reduced-motion.
+ * ============================================================================ */
+
+:root {
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1.16, 0.36, 1);
+  --ease-smooth: cubic-bezier(0.25, 0.8, 0.25, 1);
+  --dur-fast: 140ms;
+  --dur-mid: 220ms;
+  --dur-slow: 320ms;
+}
+
+/* --- Keyframes --- */
+@keyframes motion-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes motion-msg-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes motion-pop-down {
+  from { opacity: 0; transform: translateY(-6px) scale(0.965); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motion-pop-up {
+  from { opacity: 0; transform: translateY(6px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motion-modal-in {
+  from { opacity: 0; transform: translateY(-8px) scale(0.972); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motion-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes motion-slide-down {
+  from { opacity: 0; transform: translateY(-5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes motion-tab-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes motion-indicator-y {
+  from { opacity: 0.35; transform: scaleY(0.35); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+
+@keyframes motion-chip-in {
+  from { opacity: 0; transform: scale(0.92) translateY(3px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes motion-pop-subtle {
+  from { opacity: 0; transform: scale(0.8); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes motion-toast-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motion-breathe {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.16); opacity: 0.72; }
+}
+
+/* --- 1. Seamless Floral Theme & Surface Crossfades --- */
+.floral-backdrop {
+  transition:
+    opacity 360ms var(--ease-smooth),
+    filter 360ms var(--ease-smooth),
+    transform 420ms var(--ease-out-expo),
+    background-image 320ms ease;
+}
+
+body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agent-composer) {
+  transition:
+    background-color 240ms var(--ease-smooth),
+    border-color 220ms var(--ease-smooth),
+    box-shadow 240ms var(--ease-smooth);
+}
+
+/* --- 2. Global App Dock Rail & Navigation --- */
+.brand-mark {
+  transition: transform 170ms var(--ease-spring), background 160ms ease, box-shadow 180ms ease;
+}
+.brand-mark:hover { transform: scale(1.05); }
+.brand-mark:active { transform: scale(0.94); }
+
+.rail-app .provider-logo {
+  transition: transform 190ms var(--ease-spring), opacity 150ms ease, box-shadow 180ms ease;
+}
+.rail-app:hover .provider-logo {
+  transform: scale(1.06) translateY(-1px);
+}
+.rail-app:active .provider-logo {
+  transform: scale(0.94);
+}
+.rail-app.current::before,
+.rail-tool.current::before {
+  transform-origin: center;
+  animation: motion-indicator-y 220ms var(--ease-spring) backwards;
+}
+
+.rail-tool {
+  transition: background 150ms ease, color 150ms ease, transform 150ms var(--ease-spring), box-shadow 160ms ease;
+}
+.rail-tool:hover { transform: translateY(-1px); }
+.rail-tool:active { transform: scale(0.93); }
+
+.busy-dot,
+.board-agent-dot.working i {
+  animation: motion-breathe 2.2s ease-in-out infinite;
+}
+
+/* --- 3. Sidebar Fluidity (Folders, Rows, Hover Actions, Search) --- */
+.chat-project-disclosure {
+  transition:
+    grid-template-rows 240ms var(--ease-out-expo),
+    opacity 200ms var(--ease-smooth),
+    visibility 200ms var(--ease-smooth);
+}
+
+.chat-project-chevron {
+  transition: transform 190ms var(--ease-out-expo), color 140ms ease;
+}
+
+.chat-conversation-row .chat-title,
+.chat-project-heading .nav-item.project {
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    padding-right 170ms var(--ease-out-expo);
+}
+
+.chat-conversation-row .chat-title[aria-current='true']::before {
+  transform-origin: center;
+  animation: motion-indicator-y 200ms var(--ease-spring) backwards;
+}
+
+.chat-conversation-row .chat-row-actions {
+  transform: translate(5px, -50%);
+  transition:
+    opacity 150ms var(--ease-out-expo),
+    transform 170ms var(--ease-out-expo);
+}
+.chat-conversation-row:hover .chat-row-actions,
+.chat-conversation-row:focus-within .chat-row-actions {
+  transform: translate(0, -50%);
+}
+
+.chat-project-heading > .chat-row-action {
+  transform: translate(4px, -50%);
+  transition:
+    opacity 150ms var(--ease-out-expo),
+    transform 170ms var(--ease-out-expo),
+    background-color 130ms ease,
+    color 130ms ease;
+}
+.chat-project-heading:hover > .chat-row-action,
+.chat-project-heading:focus-within > .chat-row-action {
+  transform: translate(0, -50%);
+}
+
+.chat-conversation-row .chat-row-actions .chat-row-action,
+.icon-button {
+  transition: background-color 130ms ease, color 130ms ease, transform 130ms var(--ease-spring);
+}
+.chat-conversation-row .chat-row-actions .chat-row-action:active,
+.icon-button:active:not(:disabled) {
+  transform: scale(0.91);
+}
+
+.sidebar-search-always {
+  animation: motion-slide-down 180ms var(--ease-out-expo) backwards;
+}
+
+.chat-done-icon,
+.chat-status-pill.done {
+  animation: motion-pop-subtle 240ms var(--ease-spring) backwards;
+}
+
+/* --- 4. Popovers, Menus, Modals & Progress Bars --- */
+.balance-popover,
+.native-titlebar-actions .composer-popover.handoff-popover {
+  transform-origin: top right;
+  animation: motion-pop-down 190ms var(--ease-out-expo) backwards;
+}
+
+.balance-bar-item .rui-progress__bar {
+  transition: width 460ms var(--ease-out-expo), background-color 220ms ease;
+}
+
+.composer-popover,
+.slash-menu,
+.mention-menu {
+  transform-origin: bottom left;
+  animation: motion-pop-up 180ms var(--ease-out-expo) backwards;
+}
+
+.quick-switcher {
+  transform-origin: top center;
+  animation: motion-modal-in 200ms var(--ease-out-expo) backwards;
+}
+
+.modal[open] {
+  animation: motion-modal-in 210ms var(--ease-out-expo) backwards;
+}
+.modal[open]::backdrop {
+  animation: motion-fade-in 180ms ease backwards;
+}
+
+.toast {
+  animation: motion-toast-in 240ms var(--ease-spring) backwards;
+}
+
+/* --- 5. Welcome Stage, Chat Stream, Composer & Chips --- */
+.agent-workspace {
+  animation: motion-fade-in 180ms ease backwards;
+}
+
+.welcome-hero {
+  animation: motion-rise 280ms var(--ease-out-expo) backwards;
+}
+.welcome-composer-wrap {
+  animation: motion-rise 300ms var(--ease-out-expo) 45ms backwards;
+}
+
+.codex-quick-card,
+.agy-task-card {
+  animation: motion-rise 260ms var(--ease-out-expo) backwards;
+  transition:
+    transform 190ms var(--ease-out-expo),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 190ms var(--ease-out-expo);
+}
+.codex-quick-card:nth-child(2),
+.agy-task-card:nth-child(2) { animation-delay: 35ms; }
+.codex-quick-card:nth-child(3),
+.agy-task-card:nth-child(3) { animation-delay: 70ms; }
+.codex-quick-card:nth-child(4),
+.agy-task-card:nth-child(4) { animation-delay: 105ms; }
+.codex-quick-card:active,
+.agy-task-card:active {
+  transform: translateY(0) scale(0.985);
+}
+
+.chat-request,
+.chat-answer {
+  animation: motion-msg-in 210ms var(--ease-out-expo) backwards;
+}
+
+.chat-message-actions {
+  transform: translateY(3px) scale(0.96);
+  transition:
+    opacity 150ms var(--ease-out-expo),
+    transform 170ms var(--ease-out-expo);
+}
+.chat-answer:hover .chat-message-actions,
+.chat-answer:focus-within .chat-message-actions,
+.chat-request:hover .chat-message-actions,
+.chat-request:focus-within .chat-message-actions {
+  transform: translateY(0) scale(1);
+}
+
+.native-header-btn,
+.composer-send,
+.button {
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 140ms ease,
+    box-shadow 170ms ease,
+    transform 150ms var(--ease-spring);
+}
+.native-header-btn:active:not(:disabled),
+.composer-send:active:not(:disabled),
+.button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.composer-send:hover:not(:disabled) {
+  transform: translateY(-1px) scale(1.03);
+}
+
+.prompt-queue-chip,
+.attachment-chip,
+.message-attachment-chip,
+.choice-card {
+  animation: motion-chip-in 190ms var(--ease-spring) backwards;
+}
+.message-attachment-chip,
+.markdown-file-link {
+  transition: background-color 140ms ease, border-color 140ms ease, transform 150ms var(--ease-spring);
+}
+.message-attachment-chip:hover,
+.markdown-file-link:hover {
+  transform: translateY(-1px);
+}
+
+.jump-bottom-btn {
+  animation: motion-pop-up 190ms var(--ease-out-expo) backwards;
+  transition:
+    transform 170ms var(--ease-spring),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 170ms ease;
+}
+.jump-bottom-btn:hover {
+  transform: translateY(-2px);
+}
+.jump-bottom-btn:active {
+  transform: translateY(0) scale(0.96);
+}
+
+/* --- 6. Right Sidebar Tabs, Pages, Board & Theme Gallery --- */
+.page {
+  animation: motion-rise 230ms var(--ease-out-expo) backwards;
+}
+
+.right-sidebar-tab {
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms var(--ease-spring);
+}
+.right-sidebar-tab:active { transform: scale(0.95); }
+
+.conversation-changes :is(.changes-body, .handoff-sidebar-panel, .directory-tree-panel) {
+  animation: motion-tab-in 180ms var(--ease-out-expo) backwards;
+}
+
+.board-kpi,
+.board-agent-card,
+.board-task-card,
+.agent-card,
+.theme-card {
+  transition:
+    transform 190ms var(--ease-out-expo),
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 190ms var(--ease-out-expo);
+}
+.board-kpi:hover,
+.board-agent-card:hover,
+.board-task-card:hover,
+.agent-card:hover {
+  transform: translateY(-2px);
+}
+.theme-card:hover {
+  transform: translateY(-2px);
+}
+.theme-card:active {
+  transform: translateY(0) scale(0.985);
+}
+.theme-card-badge {
+  animation: motion-pop-subtle 220ms var(--ease-spring) backwards;
+}
+
+/* --- 7. Instant Drag Resize & Accessibility Reduced-Motion Guards --- */
+body.resizing *,
+body.resizing *::before,
+body.resizing *::after {
+  transition-duration: 0s !important;
+}
+
+[data-motion='false'],
+[data-motion='false'] *,
+[data-motion='false'] *::before,
+[data-motion='false'] *::after {
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+  transition-duration: 0s !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+    transition-duration: 0s !important;
+  }
+}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { Copy, Check, FolderOpen, FileText, Code2, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import { api } from '../client/api';
 import { RenderedMarkdown } from './RenderedMarkdown';
@@ -98,7 +98,7 @@ export function FilePreview({ file, activeWorkspace }) {
 
     load();
     return () => { active = false; };
-  }, [filePath, isVirtual, virtualContent, file?.patch?.text, activeWorkspace?.id]);
+  }, [filePath, isVirtual, virtualContent, file?.patch?.text, file?.nonce, activeWorkspace?.id]);
 
   const handleCopy = async () => {
     if (!data.content) return;
@@ -141,9 +141,12 @@ export function FilePreview({ file, activeWorkspace }) {
             <span className="file-source-tag from-disk" title="从本地磁盘实时读取">实时文件</span>
           ) : data.fromAttachment ? (
             <span className="file-source-tag from-attachment" title="来自发送或待发送的附件内容">附件快照</span>
-          ) : (
+          ) : file?.patch?.text ? (
             <span className="file-source-tag from-patch" title="基于本轮变更构建补丁内容">变更快照</span>
+          ) : (
+            <span className="file-source-tag from-attachment" title="未在本地磁盘定位到该文件">未找到文件</span>
           )}
+          {file?.line && <span className="file-source-tag">L{file.line}</span>}
         </div>
         <div className="file-preview-actions">
           {data.content && (
@@ -184,17 +187,13 @@ export function FilePreview({ file, activeWorkspace }) {
           </div>
         )}
 
-        {!data.loading && fileType === 'markdown' && (
+        {!data.loading && fileType === 'markdown' && data.content && (
           <div className="file-preview-markdown prose">
-            {data.content ? (
-              <RenderedMarkdown>{data.content}</RenderedMarkdown>
-            ) : (
-              <p className="muted small-text">此 Markdown 文件内容为空。</p>
-            )}
+            <RenderedMarkdown>{data.content}</RenderedMarkdown>
           </div>
         )}
 
-        {!data.loading && fileType === 'html' && (
+        {!data.loading && fileType === 'html' && data.content && (
           <div className="file-preview-html-wrap">
             <iframe
               title={`HTML 预览 - ${fileName}`}
@@ -206,13 +205,9 @@ export function FilePreview({ file, activeWorkspace }) {
           </div>
         )}
 
-        {!data.loading && fileType === 'code' && (
+        {!data.loading && fileType === 'code' && data.content && (
           <div className="file-preview-code-wrap">
-            {data.content ? (
-              <pre className="file-preview-code"><code>{data.content}</code></pre>
-            ) : (
-              <p className="muted small-text">此文件内容为空或无法提取文本。</p>
-            )}
+            <pre className="file-preview-code"><code>{data.content}</code></pre>
           </div>
         )}
 
@@ -224,7 +219,7 @@ export function FilePreview({ file, activeWorkspace }) {
 
         {!data.loading && !data.content && !data.dataUrl && fileType !== 'image' && (
           <div className="file-preview-empty muted small-text">
-            <AlertCircle size={15} /> 暂未读取到文件正文内容。
+            <AlertCircle size={15} /> {data.fromDisk ? '此文件内容为空。' : `未能在磁盘找到该文件：${filePath}`}
           </div>
         )}
       </div>

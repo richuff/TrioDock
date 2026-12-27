@@ -1,10 +1,18 @@
 import React, { useId, useMemo, useRef, useState } from 'react';
-import { Archive, ChevronDown, ChevronRight, Clock, Folder, FolderOpen, Pencil, Pin, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
+import { Archive, Check, ChevronDown, ChevronRight, Clock, Folder, FolderOpen, Pencil, Pin, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
 import { api } from '../client/api';
-import { conversationsFor, displayProjectName, groupConversations, isUtilityDirectory, projectsFor } from '../state/conversations';
+import {
+  LIVE_STATES,
+  PENDING_ACTION_STATES,
+  conversationsFor,
+  displayProjectName,
+  groupConversations,
+  isThreadUnread,
+  isUtilityDirectory,
+  projectsFor,
+} from '../state/conversations';
+import { useWorkbench } from '../state/workbench';
 
-const activeStates = new Set(['queued', 'running', 'approval', 'stopping']);
-const attentionStates = new Set(['approval', 'permission', 'gate', 'manual', 'failed', 'interrupted']);
 const MAX_VISIBLE_PER_PROJECT = 6;
 
 function shortTime(iso) {
@@ -38,7 +46,9 @@ function highlightMatch(text, term) {
   return <>{raw.slice(0, idx)}<mark className="sidebar-match">{raw.slice(idx, idx + term.length)}</mark>{raw.slice(idx + term.length)}</>;
 }
 
-export function ConversationSidebar({ agent, snapshot, projectId, selectedId, query, cloudProject, choose, pick, perform }) {
+export function ConversationSidebar({ agent, snapshot, projectId, selectedId, query, cloudProject, choose, onMarkRead, pick, perform }) {
+  const readIds = useWorkbench(s => s.byContext.read || null);
+  const savedMarkers = snapshot.preferences?.readMarkers;
   const [folds, setFolds] = useState(loadFoldState);
   const [expandedProjects, setExpandedProjects] = useState(() => new Set());
   const [showScheduled, setShowScheduled] = useState(false);
@@ -124,8 +134,11 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   }
 
   function row(thread) {
-    const isLive = activeStates.has(thread.state);
-    const isWarn = attentionStates.has(thread.state);
+    const isLive = LIVE_STATES.has(thread.state);
+    const isPending = PENDING_ACTION_STATES.has(thread.state);
+    const isUnreadFinished = isThreadUnread(thread, readIds, savedMarkers);
+    const isDoneUnread = isUnreadFinished && thread.state === 'done';
+    const isAlertUnread = isUnreadFinished && (thread.state === 'failed' || thread.state === 'interrupted');
     const isPinned = pinnedSet.has(thread.key);
     const meta = shortTime(thread.updated || thread.created);
     if (renamingKey === thread.key) {
@@ -145,14 +158,29 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
         />
       </div>;
     }
-    return <div className={'chat-conversation-row' + (isPinned ? ' is-pinned' : '')} key={thread.key}>
+    const rowClasses = 'chat-conversation-row'
+      + (isPinned ? ' is-pinned' : '')
+      + (isDoneUnread ? ' is-done-unread' : '')
+      + (isAlertUnread ? ' is-alert-unread' : '')
+      + (isPending ? ' is-pending' : '')
+      + (isLive ? ' is-live' : '');
+    return <div className={rowClasses} key={thread.key}>
       <button type="button" className="nav-item project chat-title" title={thread.rawTitle && thread.rawTitle !== thread.title ? `${thread.title}\n（原：${thread.rawTitle}）` : thread.title}
         aria-current={selectedKey === thread.key ? 'true' : undefined}
-        onClick={() => choose({ workspaceId: projectIds.has(thread.workspaceId) ? thread.workspaceId : projectId, taskId: thread.id })}>
-        {(isLive || isWarn) && <span className={`chat-status-dot ${isLive ? 'live' : 'warn'}`} aria-hidden="true" />}
+        onClick={() => {
+          if (isUnreadFinished) onMarkRead?.(thread);
+          choose({ workspaceId: projectIds.has(thread.workspaceId) ? thread.workspaceId : projectId, taskId: thread.id });
+        }}>
+        {isLive && <span className="chat-status-dot live" aria-label="执行中" />}
+        {!isLive && isPending && <span className="chat-status-dot warn" aria-label="待处理" />}
+        {!isLive && !isPending && isDoneUnread && <span className="chat-done-icon" aria-label="任务已完成"><Check size={10} strokeWidth={3} /></span>}
+        {!isLive && !isPending && isAlertUnread && <span className="chat-status-dot alert" aria-label="任务异常结束" />}
         {isPinned && <Pin size={11} className="chat-pin-icon" aria-hidden="true" />}
         <span>{highlightMatch(thread.title, term)}</span>
-        {meta && <small className="chat-row-meta">{meta}</small>}
+        {isDoneUnread && <span className="chat-status-pill done">已完成</span>}
+        {!isDoneUnread && isAlertUnread && <span className="chat-status-pill alert">{thread.state === 'interrupted' ? '已中断' : '异常'}</span>}
+        {!isDoneUnread && !isAlertUnread && isPending && <span className="chat-status-pill warn">待处理</span>}
+        {!isDoneUnread && !isAlertUnread && !isPending && meta && <small className="chat-row-meta">{meta}</small>}
       </button>
       {!thread.archived && <div className="chat-row-actions">
         <button type="button" className={'icon-button tiny chat-row-action' + (isPinned ? ' is-active' : '')}
@@ -271,7 +299,10 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
             {isOpen && count > 1 && <div className="sched-runs">
               {group.items.map(run => <button key={run.key} type="button" className="sched-run-item"
                 aria-current={selectedKey === run.key ? 'true' : undefined}
-                onClick={() => choose({ workspaceId: projectIds.has(run.workspaceId) ? run.workspaceId : projectId, taskId: run.id })}>
+                onClick={() => {
+                  if (isThreadUnread(run, readIds, savedMarkers)) onMarkRead?.(run);
+                  choose({ workspaceId: projectIds.has(run.workspaceId) ? run.workspaceId : projectId, taskId: run.id });
+                }}>
                 <span>{run.workspaceName || '未绑定项目'}</span>
                 <small>{shortTime(run.updated || run.created)}</small>
               </button>)}

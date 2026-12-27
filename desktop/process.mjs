@@ -32,7 +32,9 @@ export function worker(file, args, { cwd, env, onMessage, onDiagnostic }) {
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('无效的协议帧');
       onMessage(data);
     } catch (error) {
-      protocolError = new Error(error instanceof SyntaxError ? '执行器输出了无效 JSON' : error.message);
+      const preview = line.trim().slice(0, 160);
+      if (preview) onDiagnostic?.(`[stdout-invalid-json] ${preview}`);
+      protocolError = new Error(error instanceof SyntaxError ? `执行器输出了无效 JSON：${preview}` : error.message);
       void handle.stop().catch(() => {});
     }
   });
@@ -52,12 +54,29 @@ export function worker(file, args, { cwd, env, onMessage, onDiagnostic }) {
     stop() { return stopping ??= terminate(); },
   };
   async function terminate() {
-      if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-      if (process.platform === 'win32') {
-        try { await run(systemTool('taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'], { timeout: 5000 }); }
-        catch { child.kill(); }
-      } else child.kill();
-      await done.catch(() => {});
+      const stillAlive = child.exitCode === null && child.signalCode === null && Boolean(child.pid);
+      if (stillAlive) {
+        if (process.platform === 'win32') {
+          try { await run(systemTool('taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'], { timeout: 5000 }); }
+          catch { try { child.kill('SIGKILL'); } catch {} }
+        } else {
+          try { child.kill('SIGTERM'); } catch {}
+        }
+      }
+      const exited = await Promise.race([
+        done.then(() => true, () => true),
+        new Promise(resolve => setTimeout(() => resolve(false), 3000)),
+      ]);
+      if (!exited) {
+        if (process.platform !== 'win32' && child.exitCode === null && child.signalCode === null) {
+          try { child.kill('SIGKILL'); } catch {}
+        }
+        try { lines.close(); } catch {}
+        try { errors.close(); } catch {}
+        try { child.stdin?.destroy(); } catch {}
+        try { child.stdout?.destroy(); } catch {}
+        try { child.stderr?.destroy(); } catch {}
+      }
   }
   return handle;
 }

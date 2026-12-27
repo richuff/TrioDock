@@ -40,11 +40,17 @@ function barStatus(remainPct) {
 }
 
 function formatBarValue(bar) {
+  if (bar.mode === 'used') {
+    const unitLabel = bar.unit === '次' ? '次' : bar.unit || '';
+    const used = Number.isInteger(bar.used) ? bar.used : Math.round(bar.used * 10) / 10;
+    const total = Number.isInteger(bar.total) ? bar.total : Math.round(bar.total * 10) / 10;
+    return `已用 ${used} / ~${total} ${unitLabel}`.trim();
+  }
   if (bar.unit === '%') return `剩 ${bar.remainPct}%`;
   const unitLabel = bar.unit === 'credits' ? 'credits' : bar.unit === '次' ? '次' : bar.unit || '';
   const remain = Number.isInteger(bar.remain) ? bar.remain : Math.round(bar.remain * 10) / 10;
   const total = Number.isInteger(bar.total) ? bar.total : Math.round(bar.total * 10) / 10;
-  return `${remain} / ${total} ${unitLabel}`.trim();
+  return `剩 ${remain} / ${total} ${unitLabel}`.trim();
 }
 
 export function AgentBalanceSummary({ info }) {
@@ -91,6 +97,19 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
   const dot = dotMap[status] || 'muted';
   const label = info?.badge || (loading ? '查询中…' : '额度');
 
+  const handleToggle = () => {
+    setOpen(prev => {
+      const next = !prev;
+      if (next && !loading && onRefresh) {
+        const fetchedMs = info?.fetchedAt ? Date.parse(info.fetchedAt) : 0;
+        if (!Number.isFinite(fetchedMs) || Date.now() - fetchedMs > 15_000) {
+          onRefresh(agent);
+        }
+      }
+      return next;
+    });
+  };
+
   return (
     <div className={`balance-badge-wrap engine-${agent}`} ref={rootRef}>
       <button
@@ -102,7 +121,7 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
         title={info?.summary || info?.error || `查看 ${name} 余额与用量`}
-        onClick={() => setOpen(prev => !prev)}
+        onClick={handleToggle}
       >
         <RuiStatusDot status={dot} />
         <span className="balance-trigger-text">{label}</span>
@@ -143,14 +162,24 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
             <div className="balance-popover-bars">
               {info.bars.map(bar => {
                 const resetText = formatReset(bar.resetsAtMs);
+                const isUsedMode = bar.mode === 'used';
+                const fillPct = isUsedMode ? bar.usedPct : bar.remainPct;
+                const isOver = isUsedMode && Number(bar.used) > Number(bar.total);
+                const isDepleted = !isUsedMode && bar.remainPct <= 0;
+                const statusTone = barStatus(bar.remainPct);
                 return (
-                  <div className="balance-bar-item" key={bar.label}>
+                  <div className={`balance-bar-item${isOver ? ' is-over' : ''}${isDepleted ? ' is-depleted' : ''}`} key={bar.label}>
                     <div className="balance-bar-meta">
                       <span>{bar.label}</span>
-                      <strong>{formatBarValue(bar)}</strong>
+                      <strong className={isOver || isDepleted ? 'is-danger' : undefined}>{formatBarValue(bar)}</strong>
                     </div>
-                    <RuiProgress percent={bar.remainPct} status={barStatus(bar.remainPct)} showText={false} />
-                    {resetText && <small className="balance-bar-reset">{resetText}</small>}
+                    <RuiProgress percent={fillPct} status={statusTone} showText={false} />
+                    {(resetText || isOver) && (
+                      <div className="balance-bar-sub">
+                        {resetText && <small className="balance-bar-reset">{resetText}</small>}
+                        {isOver && <span className="balance-bar-over">超出估测 +{bar.used - bar.total}</span>}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -170,9 +199,9 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
             </dl>
           )}
           {info?.note && <p className="balance-popover-note">{info.note}</p>}
-          {info?.fetchedAt && (
+          {(info?.fetchedAt || loading) && (
             <div className="balance-popover-foot">
-              更新于 {new Date(info.fetchedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+              {loading ? '正在刷新…' : `更新于 ${new Date(info.fetchedAt).toLocaleTimeString('zh-CN', { hour12: false })}`}
             </div>
           )}
         </div>

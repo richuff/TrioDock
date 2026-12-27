@@ -20,8 +20,8 @@ body:has(.app-shell) {
   --rui-shadow-card-hover: 0 3px 10px rgba(51, 42, 33, 0.06), 0 12px 24px -10px rgba(51, 42, 33, 0.12);
   --rui-shadow-popover: var(--lift, 0 18px 70px #332a2128);
   --rui-shadow-modal: var(--lift, 0 18px 70px #332a2128);
-  --rui-font-sans: 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
-  --rui-font-mono: 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  --rui-font-sans: var(--font-sans, 'Segoe UI', 'PingFang SC', 'Noto Sans SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', system-ui, sans-serif);
+  --rui-font-mono: var(--font-mono, 'Cascadia Mono', Consolas, 'Noto Sans SC', 'Microsoft YaHei', ui-monospace, monospace);
 }
 
 /* Neutralize TrioDock global input/button outline collisions inside richuff-ui controls */
@@ -120,10 +120,10 @@ body:has(.app-shell) {
 
 /* Body-mounted overlays follow dark theme when .app-shell is dark */
 body:has(.app-shell[data-theme='dark']) {
-  --ink: #eee9df; --muted: #bbb0a1; --subtle: #a79a8b; --accent: #d28a73; --accent-ink: #291811;
-  --line: #423b34; --canvas: #252420; --surface: #2f2c27; --side: #2d2924; --hover: #38312a;
-  --selection: #443b30; --green: #a1cdae; --green-bg: #32423a; --red: #f0a6a0; --red-bg: #4e302e;
-  --gold: #edc187; --gold-bg: #453627; --lift: 0 18px 70px #100c09a0;
+  --ink: #F4F1FA; --muted: #B8B2C9; --subtle: #948EA8; --accent: #B2AAF5; --accent-ink: #161229;
+  --line: rgba(214, 206, 245, 0.11); --canvas: #1C1A26; --surface: #262433; --side: #181622; --hover: rgba(178, 170, 245, 0.11);
+  --selection: rgba(178, 170, 245, 0.18); --green: #8AD4B0; --green-bg: rgba(138, 212, 176, 0.14); --red: #F2A0A6; --red-bg: rgba(242, 160, 166, 0.14);
+  --gold: #F0C47C; --gold-bg: rgba(240, 196, 124, 0.14); --lift: 0 18px 48px -10px rgba(8, 6, 18, 0.48);
 }
 body:has(.app-shell[data-theme='dark']) .rui-toast,
 body:has(.app-shell[data-theme='dark']) .rui-tooltip,
@@ -139,10 +139,10 @@ body:has(.app-shell[data-theme='dark']) .rui-toast__msg {
 }
 @media (prefers-color-scheme: dark) {
   body:has(.app-shell[data-theme='system']) {
-    --ink: #eee9df; --muted: #bbb0a1; --subtle: #a79a8b; --accent: #d28a73; --accent-ink: #291811;
-    --line: #423b34; --canvas: #252420; --surface: #2f2c27; --side: #2d2924; --hover: #38312a;
-    --selection: #443b30; --green: #a1cdae; --green-bg: #32423a; --red: #f0a6a0; --red-bg: #4e302e;
-    --gold: #edc187; --gold-bg: #453627; --lift: 0 18px 70px #100c09a0;
+    --ink: #F4F1FA; --muted: #B8B2C9; --subtle: #948EA8; --accent: #B2AAF5; --accent-ink: #161229;
+    --line: rgba(214, 206, 245, 0.11); --canvas: #1C1A26; --surface: #262433; --side: #181622; --hover: rgba(178, 170, 245, 0.11);
+    --selection: rgba(178, 170, 245, 0.18); --green: #8AD4B0; --green-bg: rgba(138, 212, 176, 0.14); --red: #F2A0A6; --red-bg: rgba(242, 160, 166, 0.14);
+    --gold: #F0C47C; --gold-bg: rgba(240, 196, 124, 0.14); --lift: 0 18px 48px -10px rgba(8, 6, 18, 0.48);
   }
   body:has(.app-shell[data-theme='system']) .rui-toast,
   body:has(.app-shell[data-theme='system']) .rui-tooltip,

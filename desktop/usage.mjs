@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createDecipheriv, createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -67,13 +67,15 @@ function scrubText(text, secrets = []) {
 }
 
 function readTailText(filePath, maxBytes = 262_144) {
-  const stat = statSync(filePath);
-  if (stat.size <= maxBytes) return readFileSync(filePath, 'utf8');
   const fd = openSync(filePath, 'r');
   try {
-    const buf = Buffer.alloc(maxBytes);
-    readSync(fd, buf, 0, maxBytes, stat.size - maxBytes);
-    return buf.toString('utf8');
+    const stat = fstatSync(fd);
+    if (stat.size <= 0) return '';
+    const toRead = Math.min(stat.size, maxBytes);
+    const offset = stat.size - toRead;
+    const buf = Buffer.allocUnsafe(toRead);
+    const bytesRead = readSync(fd, buf, 0, toRead, offset);
+    return buf.subarray(0, bytesRead).toString('utf8');
   } finally {
     closeSync(fd);
   }
@@ -254,7 +256,8 @@ export async function fetchCodeBuddyBalance(options = {}) {
       error: 'WORKBUDDY_AT_REST_SECRET 格式无效', fetchedAt,
     };
   }
-  const authBase = path.join(home, 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth');
+  const localAppData = options.env?.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const authBase = path.join(localAppData, 'CodeBuddyExtension', 'Data', 'Public', 'auth');
   const candidates = options.authPath
     ? [{ path: options.authPath, source: 'custom' }]
     : [
@@ -424,9 +427,12 @@ export function fetchOpenCodeBalance(options = {}) {
     badge: `${used}/~${limit}`,
     status: statusFromRemainPct(remainPct),
     plan: 'Free 估测桶',
-    summary: `今日 (UTC) 已用 ${used} 次，社区估测上限 ~${limit}/天`,
+    summary: used > limit
+      ? `今日 (UTC) 已用 ${used} 次（超出社区估测 ~${limit}/天）`
+      : `今日 (UTC) 已用 ${used} 次，社区估测上限 ~${limit}/天`,
     bars: [{
       label: '今日免费请求（估测）',
+      mode: 'used',
       remain, total: limit, used,
       usedPct, remainPct,
       resetsAtMs, unit: '次',
@@ -464,9 +470,18 @@ function normalizeEpochMs(raw) {
 
 export function fetchCodexBalance(options = {}) {
   const home = options.home || os.homedir();
-  const sessionsDir = options.sessionsDir || path.join(home, '.codex', 'sessions');
+  const dirs = Array.isArray(options.sessionsDirs) && options.sessionsDirs.length
+    ? options.sessionsDirs
+    : [options.sessionsDir || path.join(home, '.codex', 'sessions')];
   const fetchedAt = new Date().toISOString();
-  const files = collectJsonlFiles(sessionsDir, 0, 8);
+  const seen = new Set();
+  const files = [];
+  for (const dir of dirs) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    files.push(...collectJsonlFiles(dir, 0, 8));
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
   let found = null;
   let foundTs = null;
   for (const file of files) {
@@ -540,17 +555,21 @@ export function fetchCodexBalance(options = {}) {
 }
 
 /* ── Claude: BigModel/Z.ai Coding Plan API + local JSONL fallback ─── */
-function readClaudeSettings(home) {
+function claudeConfigDir(home, env = process.env) {
+  return env?.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+}
+
+function readClaudeSettings(home, env = process.env) {
   try {
-    return JSON.parse(readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8'));
+    return JSON.parse(readFileSync(path.join(claudeConfigDir(home, env), 'settings.json'), 'utf8'));
   } catch {
     return {};
   }
 }
 
-function summarizeClaudeLocalJsonl(home) {
+function summarizeClaudeLocalJsonl(home, env = process.env) {
   const startMs = localMidnightMs();
-  const files = collectJsonlFiles(path.join(home, '.claude', 'projects'), startMs, 60);
+  const files = collectJsonlFiles(path.join(claudeConfigDir(home, env), 'projects'), startMs, 60);
   const byMsg = new Map();
   for (const file of files) {
     let text;
@@ -603,7 +622,7 @@ export async function fetchClaudeBalance(options = {}) {
   const env = options.env || process.env;
   const fetchImpl = options.fetchImpl || fetch;
   const fetchedAt = new Date().toISOString();
-  const settings = readClaudeSettings(home);
+  const settings = readClaudeSettings(home, env);
   const baseUrl = options.baseUrl ?? settings?.env?.ANTHROPIC_BASE_URL ?? env.ANTHROPIC_BASE_URL ?? '';
   const token = options.authToken ?? settings?.env?.ANTHROPIC_AUTH_TOKEN ?? env.ANTHROPIC_AUTH_TOKEN ?? '';
 
@@ -672,7 +691,7 @@ export async function fetchClaudeBalance(options = {}) {
     }
   }
 
-  const local = summarizeClaudeLocalJsonl(home);
+  const local = summarizeClaudeLocalJsonl(home, env);
   const billed = local.inputTokens + local.outputTokens;
   return {
     agent: 'claude', ok: true, kind: 'local-usage', source: 'claude-local-jsonl', isOfficial: false,
@@ -996,7 +1015,14 @@ export function createBalanceService(deps = {}) {
     const fetchImpl = deps.fetchImpl || fetch;
     if (agent === 'codebuddy') return fetchCodeBuddyBalance({ home, env, fetchImpl });
     if (agent === 'opencode') return fetchOpenCodeBalance({ home, ...(env.XDG_DATA_HOME ? { dbPath: path.join(env.XDG_DATA_HOME, 'opencode', 'opencode.db') } : {}) });
-    if (agent === 'codex') return fetchCodexBalance({ home, ...(env.CODEX_HOME ? { sessionsDir: path.join(env.CODEX_HOME, 'sessions') } : {}) });
+    if (agent === 'codex') {
+      const codexProfile = deps.getCodexProfile?.();
+      const dirs = [
+        ...(codexProfile ? [path.join(codexProfile, 'sessions')] : []),
+        env.CODEX_HOME ? path.join(env.CODEX_HOME, 'sessions') : path.join(home, '.codex', 'sessions'),
+      ];
+      return fetchCodexBalance({ home, sessionsDirs: dirs });
+    }
     if (agent === 'claude') return fetchClaudeBalance({ home, env, fetchImpl });
     if (agent === 'antigravity') return fetchAntigravityBalance({ home, env, fetchImpl, command: commands.antigravity, skipCli: deps.skipCli });
     throw new Error(`未知引擎: ${agent}`);

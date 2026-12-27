@@ -1,7 +1,12 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
-import { ChevronDown, FileDiff, Eye, X, FileText, Code2, Image as ImageIcon } from 'lucide-react';
+import {
+  ArrowLeftRight, ChevronDown, Code2, Copy, Download, Eye, FileDiff, FileText,
+  FolderOpen, Image as ImageIcon, Search, X,
+} from 'lucide-react';
 import { formatPatch, parsePatch } from 'diff';
+import { api } from '../client/api';
 import { FilePreview } from './FilePreview';
+import { HandoffPanel } from './HandoffPopover';
 
 const DiffViewer = lazy(() => import('./DiffViewer').then(module => ({ default: module.DiffViewer })));
 
@@ -96,6 +101,111 @@ export function ChangeSummary({ files, showChanges, onPreviewFile }) {
   </section>;
 }
 
+function WorkspaceDirectoryPane({ visible, directoryProps }) {
+  const workspace = directoryProps?.workspace;
+  const [query, setQuery] = useState('');
+  const [files, setFiles] = useState([]);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+
+  useEffect(() => {
+    setQuery('');
+    setFiles([]);
+    setLoadingFiles(false);
+  }, [workspace?.id]);
+
+  useEffect(() => {
+    if (!visible || !workspace?.id || !api.listWorkspaceFiles) {
+      setLoadingFiles(false);
+      return;
+    }
+    let alive = true;
+    setLoadingFiles(true);
+    const timer = setTimeout(() => {
+      Promise.resolve(api.listWorkspaceFiles(workspace.id, query))
+        .then(items => { if (alive) setFiles(Array.isArray(items) ? items : []); })
+        .catch(() => { if (alive) setFiles([]); })
+        .finally(() => { if (alive) setLoadingFiles(false); });
+    }, 120);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [visible, workspace?.id, query]);
+
+  return (
+    <div className="sidebar-pane-body directory-sidebar-pane" role="region" aria-label="项目目录与文件">
+      {workspace?.path ? (
+        <>
+          <div className="directory-card">
+            <div className="directory-card-head">
+              <FolderOpen size={15} aria-hidden="true" />
+              <strong>{workspace.name || '当前项目'}</strong>
+            </div>
+            <div className="directory-path-box" title={workspace.path}>{workspace.path}</div>
+            <div className="directory-quick-actions">
+              <button type="button" className="button primary" onClick={() => directoryProps.onOpenFolder?.()}>
+                <FolderOpen size={14} aria-hidden="true" />
+                <span>打开本地目录</span>
+              </button>
+              <button type="button" className="button" onClick={() => directoryProps.onCopyPath?.()}>
+                <Copy size={13} aria-hidden="true" />
+                <span>复制路径</span>
+              </button>
+              {directoryProps.canExport && (
+                <button type="button" className="button" onClick={() => directoryProps.onExportMarkdown?.()}>
+                  <Download size={13} aria-hidden="true" />
+                  <span>导出对话</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="directory-browser">
+            <div className="directory-search-wrap">
+              <Search size={13} aria-hidden="true" />
+              <input
+                type="search"
+                className="directory-search-input"
+                placeholder="筛选项目文件，点击即预览…"
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+                aria-label="筛选项目文件"
+              />
+            </div>
+            <div className="directory-file-list">
+              {loadingFiles && <p className="muted small-text directory-empty">正在读取项目文件…</p>}
+              {!loadingFiles && files.length === 0 && (
+                <p className="muted small-text directory-empty">{query ? '未找到匹配的文件。' : '当前目录暂无可预览文件。'}</p>
+              )}
+              {!loadingFiles && files.map(item => (
+                <button
+                  key={item.path}
+                  type="button"
+                  className="directory-file-row"
+                  title={`预览 ${item.path}`}
+                  onClick={() => directoryProps.onOpenFile?.(item.path)}
+                >
+                  {getFileIcon(item.path, 13)}
+                  <span className="directory-file-path">{item.path}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="sidebar-empty-hint">
+          尚未选择项目目录；请在左侧会话列表或新建对话输入框上方选择一个本地项目。
+          {directoryProps?.canExport && (
+            <div className="directory-quick-actions" style={{ marginTop: 10 }}>
+              <button type="button" className="button" onClick={() => directoryProps.onExportMarkdown?.()}>
+                <Download size={13} aria-hidden="true" />
+                <span>导出对话 Markdown</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ConversationChanges({
   turns,
   selectedTurn,
@@ -106,9 +216,15 @@ export function ConversationChanges({
   activeWorkspace,
   initialFile,
   initialTab,
+  changeNonce,
   previewFile,
   onSelectFile,
   onClearPreview,
+  section = 'review',
+  onSectionChange,
+  changeCount = 0,
+  handoffProps,
+  directoryProps,
 }) {
   const activeTurn = turns.find(turn => turn.id === selectedTurn) || turns.findLast(turn => turn.files.length) || turns.at(-1);
   const [selection, setSelection] = useState(null);
@@ -125,15 +241,18 @@ export function ConversationChanges({
     setTab('preview');
   }, [previewFile?.path, previewFile?.nonce]);
 
-  // Sync initialFile or initialTab when explicitly triggered
+  // Sync initialFile or initialTab when explicitly triggered (including 'diff' with no explicit file)
   useEffect(() => {
-    if (!initialFile || !activeTurn) return;
+    if (!activeTurn) return;
+    if (!initialFile && !initialTab && !changeNonce) return;
     setUsingExternalPreview(false);
-    setSelection({ turn: activeTurn.id, file: initialFile });
-    const lower = initialFile.toLowerCase();
+    if (initialFile) {
+      setSelection({ turn: activeTurn.id, file: initialFile });
+    }
+    const lower = (initialFile || '').toLowerCase();
     if (initialTab) setTab(initialTab);
     else if (lower.endsWith('.md') || lower.endsWith('.markdown')) setTab('preview');
-  }, [initialFile, initialTab, activeTurn?.id]);
+  }, [initialFile, initialTab, changeNonce, activeTurn?.id]);
 
   const matchedTurnFile = (selection?.turn === activeTurn?.id && activeTurn?.files.find(file => file.path === selection?.file))
     || (initialFile && activeTurn?.files.find(file => file.path === initialFile))
@@ -141,8 +260,10 @@ export function ConversationChanges({
 
   const externalEntry = previewFile?.path ? {
     path: previewFile.path,
+    line: previewFile.line || null,
     content: previewFile.content,
     virtual: Boolean(previewFile.virtual),
+    nonce: previewFile.nonce,
     patch: null,
   } : null;
 
@@ -159,33 +280,43 @@ export function ConversationChanges({
     }
   };
 
-  return <aside className="conversation-changes" aria-label="对话变更与产物预览">
+  const activeSection = section || 'review';
+  const hasArmedHandoff = Boolean(handoffProps?.target && handoffProps.target !== handoffProps.agent);
+
+  return <aside className="conversation-changes" aria-label="右侧工作侧边栏">
     <div className="changes-title">
-      <div className="changes-title-text">
-        <FileDiff size={17} />
-        <strong>变更与预览</strong>
-      </div>
-      <div className="changes-tab-switcher" role="tablist">
+      <div className="right-sidebar-tabs" role="tablist" aria-label="侧边栏功能切换">
         <button
           type="button"
           role="tab"
-          aria-selected={tab === 'diff' && Boolean(selected?.patch)}
-          disabled={Boolean(selected && !selected.patch)}
-          className={`changes-tab ${tab === 'diff' && selected?.patch ? 'active' : ''}`}
-          onClick={() => setTab('diff')}
-          title={selected && !selected.patch ? '当前外部文件或附件无代码对比' : '代码改动对比'}
+          aria-selected={activeSection === 'review'}
+          className={`right-sidebar-tab${activeSection === 'review' ? ' active' : ''}`}
+          onClick={() => onSectionChange?.('review')}
         >
-          <FileDiff size={13} /> 对比
+          <FileDiff size={13} aria-hidden="true" />
+          <span>审阅</span>
+          {changeCount > 0 && <em className="sidebar-tab-badge">{changeCount}</em>}
         </button>
         <button
           type="button"
           role="tab"
-          aria-selected={tab === 'preview'}
-          className={`changes-tab ${tab === 'preview' ? 'active' : ''}`}
-          onClick={() => setTab('preview')}
-          title="文件或产物渲染预览"
+          aria-selected={activeSection === 'handoff'}
+          className={`right-sidebar-tab${activeSection === 'handoff' ? ' active' : ''}`}
+          onClick={() => onSectionChange?.('handoff')}
         >
-          <Eye size={13} /> 预览
+          <ArrowLeftRight size={13} aria-hidden="true" />
+          <span>接力</span>
+          {hasArmedHandoff && <i className="sidebar-tab-dot" aria-hidden="true" />}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'directory'}
+          className={`right-sidebar-tab${activeSection === 'directory' ? ' active' : ''}`}
+          onClick={() => onSectionChange?.('directory')}
+        >
+          <FolderOpen size={13} aria-hidden="true" />
+          <span>目录</span>
         </button>
       </div>
       <button className="icon-button tiny" type="button" aria-label="关闭侧边栏" onClick={close}>
@@ -193,52 +324,97 @@ export function ConversationChanges({
       </button>
     </div>
 
-    {turns.length > 0 && <select aria-label="选择变更轮次" value={activeTurn?.id || ''} onChange={event => {
-      setUsingExternalPreview(false);
-      onClearPreview?.();
-      selectTurn(event.target.value);
-      setSelection(null);
-    }}>
-      {turns.map((turn, index) => <option key={turn.id} value={turn.id}>{'第 ' + (index + 1) + ' 轮 · ' + turn.files.length + ' 个文件'}</option>)}
-    </select>}
+    {activeSection === 'handoff' && handoffProps && (
+      <HandoffPanel {...handoffProps} />
+    )}
 
-    {loading && <p role="status" className="muted small-text">正在读取变更…</p>}
-    {!loading && !selected && <p className="muted small-text">这一轮没有可显示的文件变更。</p>}
+    {activeSection === 'directory' && (
+      <WorkspaceDirectoryPane visible={visible && activeSection === 'directory'} directoryProps={directoryProps} />
+    )}
 
-    {selected && <>
-      {activeTurn?.files?.length > 0 && (
-        <div className="changes-files">
-          {activeTurn.files.map(file => {
-            const counts = diffCounts(file.patch);
-            const isSelected = !usingExternalPreview && selected.path === file.path;
-            return <button
+    {activeSection === 'review' && (
+      <>
+        <div className="changes-review-bar">
+          <div className="changes-tab-switcher" role="tablist" aria-label="审阅模式">
+            <button
               type="button"
-              key={file.path}
-              aria-pressed={isSelected}
-              title={file.path}
-              className={`change-file-item ${isSelected ? 'selected' : ''}`}
-              onClick={() => handleSelectFile(file.path)}
+              role="tab"
+              aria-selected={tab === 'diff' && Boolean(selected?.patch)}
+              disabled={Boolean(selected && !selected.patch)}
+              className={`changes-tab ${tab === 'diff' && selected?.patch ? 'active' : ''}`}
+              onClick={() => setTab('diff')}
+              title={selected && !selected.patch ? '当前外部文件或附件无代码对比' : '代码改动对比'}
             >
-              {getFileIcon(file.path, 13)}
-              <span>{file.path}</span>
-              <small className="changes-add">+{counts.added}</small>
-              <small className="changes-remove">−{counts.removed}</small>
-            </button>;
-          })}
-        </div>
-      )}
-
-      <div className="changes-content-pane">
-        {tab === 'diff' && selected.patch ? (
-          <div className="changes-diff">
-            {visible && <Suspense fallback={<p className="muted small-text">正在加载补丁…</p>}><DiffViewer block={selected} /></Suspense>}
+              <FileDiff size={13} /> 对比
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'preview'}
+              className={`changes-tab ${tab === 'preview' ? 'active' : ''}`}
+              onClick={() => setTab('preview')}
+              title="文件或产物渲染预览"
+            >
+              <Eye size={13} /> 预览
+            </button>
           </div>
-        ) : (
-          <div className="changes-preview">
-            <FilePreview file={selected} activeWorkspace={activeWorkspace} />
+          {turns.length > 0 && <select className="changes-turn-select" aria-label="选择变更轮次" value={activeTurn?.id || ''} onChange={event => {
+            setUsingExternalPreview(false);
+            onClearPreview?.();
+            selectTurn(event.target.value);
+            setSelection(null);
+          }}>
+            {turns.map((turn, index) => <option key={turn.id} value={turn.id}>{'第 ' + (index + 1) + ' 轮 · ' + turn.files.length + ' 个文件'}</option>)}
+          </select>}
+        </div>
+
+        {loading && <p role="status" className="muted small-text">正在读取变更…</p>}
+        {!loading && !selected && (
+          <div className="sidebar-empty-hint">
+            <p>当前暂无可显示的文件变更或预览。</p>
+            <button type="button" className="button" style={{ marginTop: 10 }} onClick={() => onSectionChange?.('directory')}>
+              <FolderOpen size={13} aria-hidden="true" />
+              <span>前往目录浏览文件</span>
+            </button>
           </div>
         )}
-      </div>
-    </>}
+
+        {selected && <>
+          {activeTurn?.files?.length > 0 && (
+            <div className="changes-files">
+              {activeTurn.files.map(file => {
+                const counts = diffCounts(file.patch);
+                const isSelected = !usingExternalPreview && selected.path === file.path;
+                return <button
+                  type="button"
+                  key={file.path}
+                  aria-pressed={isSelected}
+                  title={file.path}
+                  className={`change-file-item ${isSelected ? 'selected' : ''}`}
+                  onClick={() => handleSelectFile(file.path)}
+                >
+                  {getFileIcon(file.path, 13)}
+                  <span>{file.path}</span>
+                  <small className="changes-add">+{counts.added}</small>
+                  <small className="changes-remove">−{counts.removed}</small>
+                </button>;
+              })}
+            </div>
+          )}
+
+          <div className="changes-content-pane">
+            {tab === 'diff' && selected.patch ? (
+              <div className="changes-diff">
+                {visible && <Suspense fallback={<p className="muted small-text">正在加载补丁…</p>}><DiffViewer block={selected} /></Suspense>}
+              </div>
+            ) : (
+              <div className="changes-preview">
+                <FilePreview file={selected} activeWorkspace={activeWorkspace} />
+              </div>
+            )}
+          </div>
+        </>}
+      </>
+    )}
   </aside>;
 }

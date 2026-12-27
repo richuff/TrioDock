@@ -26,6 +26,9 @@ export function extractClaudeTurnCost(result) {
 }
 
 export async function runClaude(file, job, context, key, mcp) {
+  if (process.platform === 'win32' && /\.(cmd|bat|ps1)$/i.test(String(file || ''))) {
+    throw new Error('Windows 下 Claude Code 请选择 claude.exe（不支持 .cmd/.bat/.ps1 包装脚本）');
+  }
   let result;
   let output = '';
   const effectiveReview = job.review ?? job.policy?.review;
@@ -135,29 +138,36 @@ export async function runClaude(file, job, context, key, mcp) {
         const cost = extractClaudeTurnCost(message);
         if (cost) context.cost?.(cost);
         try { proc.end(); } catch {}
+        resultTimer ??= setTimeout(() => { void Promise.resolve(proc.stop?.()).catch(() => {}); }, 3000);
       }
     },
     onDiagnostic: line => context.log('diagnostic', redact(line, key)),
   });
+  let resultTimer = null;
 
   context.cancel(() => proc.stop());
-  if (needsControl) {
-    proc.send({ type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize', hooks: null } });
-  }
-  proc.send({ type: 'user', message: { role: 'user', content: job.prompt }, parent_tool_use_id: null });
-  // Keep stdin open while waiting for control_response if interactive tool approvals can arrive.
-  if (!needsControl) proc.end();
-  const status = await proc.done.finally(() => {
-    try { proc.end(); } catch {}
-  });
-  if (status.code !== 0 || result?.is_error || result?.subtype !== 'success') {
-    const errList = Array.isArray(result?.errors) ? result.errors.join('\n') : (result?.errors ? String(result.errors) : '');
-    const detail = errList || result?.result || status.diagnostic || 'Claude 执行未完成';
-    if (result?.subtype === 'error_max_turns') {
-      throw new Error(redact(`已达到单轮最大工具步数上限（${detail}），点击「继续执行」可保留当前进度接着完成`, key));
+  try {
+    if (needsControl) {
+      proc.send({ type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize', hooks: null } });
     }
-    throw new Error(redact(detail, key));
+    proc.send({ type: 'user', message: { role: 'user', content: job.prompt }, parent_tool_use_id: null });
+    // Keep stdin open while waiting for control_response if interactive tool approvals can arrive.
+    if (!needsControl) proc.end();
+    const status = await proc.done;
+    const completedOk = result && !result.is_error && result.subtype === 'success';
+    if ((!completedOk && status.code !== 0) || result?.is_error || result?.subtype !== 'success') {
+      const errList = Array.isArray(result?.errors) ? result.errors.join('\n') : (result?.errors ? String(result.errors) : '');
+      const detail = errList || result?.result || status.diagnostic || 'Claude 执行未完成';
+      if (result?.subtype === 'error_max_turns') {
+        throw new Error(redact(`已达到单轮最大工具步数上限（${detail}），点击「继续执行」可保留当前进度接着完成`, key));
+      }
+      throw new Error(redact(detail, key));
+    }
+    context.resumeSupport?.(true, 'stream-json');
+    return result.result || output;
+  } finally {
+    if (resultTimer) clearTimeout(resultTimer);
+    try { proc.end(); } catch {}
+    await Promise.resolve(proc.stop?.()).catch(() => {});
   }
-  context.resumeSupport?.(true, 'stream-json');
-  return result.result || output;
 }

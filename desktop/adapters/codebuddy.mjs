@@ -109,23 +109,32 @@ export async function runCodeBuddy(file, job, context, mcp) {
         const cost = extractCodeBuddyTurnCost(message, !job.resumeSessionId);
         if (cost) context.cost?.(cost);
         try { proc.end(); } catch {}
+        resultTimer ??= setTimeout(() => { void Promise.resolve(proc.stop?.()).catch(() => {}); }, 3000);
       }
     },
     onDiagnostic: line => context.log('diagnostic', line),
   });
+  let resultTimer = null;
 
   context.cancel(() => proc.stop());
-  try { proc.send({ type: 'user', message: { role: 'user', content: job.prompt }, parent_tool_use_id: null }); } catch {}
-  try { proc.end(); } catch {}
-  const status = await proc.done;
-  if (status.code !== 0 || result?.is_error || result?.subtype !== 'success') {
-    const errList = Array.isArray(result?.errors) ? result.errors.join('\n') : (result?.errors ? String(result.errors) : '');
-    const detail = errList || result?.result || status.diagnostic || 'CodeBuddy 执行未完成（未收到完成帧）';
-    if (result?.subtype === 'error_max_turns') {
-      throw new Error(`已达到单轮最大工具步数上限（${detail}），点击「继续执行」可保留当前进度接着完成`);
+  try {
+    try { proc.send({ type: 'user', message: { role: 'user', content: job.prompt }, parent_tool_use_id: null }); } catch {}
+    try { proc.end(); } catch {}
+    const status = await proc.done;
+    const completedOk = result && !result.is_error && result.subtype === 'success';
+    if ((!completedOk && status.code !== 0) || result?.is_error || result?.subtype !== 'success') {
+      const errList = Array.isArray(result?.errors) ? result.errors.join('\n') : (result?.errors ? String(result.errors) : '');
+      const detail = errList || result?.result || status.diagnostic || 'CodeBuddy 执行未完成（未收到完成帧）';
+      if (result?.subtype === 'error_max_turns') {
+        throw new Error(`已达到单轮最大工具步数上限（${detail}），点击「继续执行」可保留当前进度接着完成`);
+      }
+      throw new Error(detail);
     }
-    throw new Error(detail);
+    context.resumeSupport?.(true, 'stream-json');
+    return result?.result || output;
+  } finally {
+    if (resultTimer) clearTimeout(resultTimer);
+    try { proc.end(); } catch {}
+    await Promise.resolve(proc.stop?.()).catch(() => {});
   }
-  context.resumeSupport?.(true, 'stream-json');
-  return result?.result || output;
 }

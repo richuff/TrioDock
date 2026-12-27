@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { activeStates, agents } from './store.mjs';
 import { run } from './process.mjs';
 import { runAntigravity, runClaude, runCodeBuddy, runCodex, runOpenCode } from './adapters.mjs';
+import { buildSelfDelegationGuardNote, detectSelfDelegation } from './delegation.mjs';
 
 const taskId = z.string().uuid();
 export const taskReview = z.enum(['request-review', 'auto', 'full-access']);
@@ -220,7 +221,7 @@ export class Scheduler {
       baseCommit: resumed.baseCommit ?? parent.baseCommit,
       workspaceWriteInPlace: resumed.workspaceWriteInPlace ?? parent.workspaceWriteInPlace,
     };
-    const priorSeed = conversation.find(item => item.importedSeed?.length)?.importedSeed || [];
+    const priorSeed = conversation.find(item => item.importedFrom && item.importedSeed?.length)?.importedSeed || [];
     const rawSeed = resumed ? undefined : [...priorSeed, ...conversation.slice(0, 12).reverse().flatMap(item => [
       item.prompt && { role: 'user', text: item.prompt.slice(-4500) },
       item.output && { role: 'assistant', text: item.output.slice(-4500) },
@@ -270,7 +271,7 @@ export class Scheduler {
     if (advancePipelines(this.store)) this.changed();
     for (const job of this.store.jobs().reverse()) {
       if (this.workers.size >= 3) break;
-      if (job.state !== 'queued') continue;
+      if (job.state !== 'queued' || this.workers.has(job.id)) continue;
       const conflicts = [...this.workers.values()].some(({ job: active }) =>
         (active.agent === 'codex' && job.agent === 'codex') ||
         (job.conversationId && active.conversationId === job.conversationId) || (active.workspaceId === job.workspaceId && (job.write || active.write)));
@@ -310,6 +311,10 @@ export class Scheduler {
     const { stdout } = await run(git, ['rev-parse', 'HEAD'], { cwd: workspace.path });
     await run(git, ['worktree', 'add', '--detach', wanted, stdout.trim()], { cwd: workspace.path, timeout: 60000 });
     const cwd = await realpath(wanted);
+    if (this.workers.get(job.id)?.canceled) {
+      await run(git, ['worktree', 'remove', '--force', wanted], { cwd: workspace.path, timeout: 15000 }).catch(() => {});
+      return job;
+    }
     return this.update(job.id, { cwd, isolated: true, baseCommit: stdout.trim() }, '已创建隔离 Git worktree，基于当前 HEAD');
   }
 
@@ -345,7 +350,10 @@ export class Scheduler {
           worker.lastOutput = Date.now();
           this.update(id, { output });
         },
-        cancel: callback => { worker.cancel = callback; },
+        cancel: callback => {
+          worker.cancel = callback;
+          if (worker.canceled) void Promise.resolve(callback?.()).catch(() => {});
+        },
         approval: (detail, reply) => {
           if (worker.canceled || this.closed) return reply(false);
           const requestId = [id, worker.job.attempt || 0, detail.requestId ?? randomUUID()].join('/');
@@ -367,12 +375,17 @@ export class Scheduler {
       const upgradeNote = job.agent === 'codebuddy' && job.write && !job.resumeSessionId && job.permissionUpgraded
         ? '系统说明：本轮已切换为可写权限并开启了新的 CodeBuddy 会话，Write / Edit / Bash / PowerShell 等工具现已可用，请直接执行，不要沿用此前只读轮次的权限限制判断。\n\n'
         : '';
+      const selfGuardNote = detectSelfDelegation(job.prompt, job.agent)
+        ? buildSelfDelegationGuardNote(job.agent)
+        : '';
+      const prefixNote = upgradeNote + selfGuardNote;
+      const codexJob = selfGuardNote ? { ...job, prompt: selfGuardNote + job.prompt } : job;
       const externalPrompt = job.agent !== 'codex' && !job.resumeSessionId && job.importedSeed?.length
-        ? { ...job, prompt: upgradeNote + '此前对话（仅供上下文）：\n' + JSON.stringify(job.importedSeed) + '\n\n用户本轮消息：\n' + job.prompt }
-        : (upgradeNote ? { ...job, prompt: upgradeNote + job.prompt } : job);
+        ? { ...job, prompt: prefixNote + '此前对话（仅供上下文）：\n' + JSON.stringify(job.importedSeed) + '\n\n用户本轮消息：\n' + job.prompt }
+        : (prefixNote ? { ...job, prompt: prefixNote + job.prompt } : job);
       worker.timer = setTimeout(() => this.cancel(id, '已达到 20 分钟运行上限').catch(() => {}), 1200000);
       let output;
-      if (job.agent === 'codex') output = await runCodex(command, job, context, this.taskMcp(job), this.codexProfile);
+      if (job.agent === 'codex') output = await runCodex(command, codexJob, context, this.taskMcp(job), this.codexProfile);
       if (job.agent === 'antigravity') output = await runAntigravity(command, externalPrompt, context, this.taskMcp(job));
       if (job.agent === 'claude') output = await runClaude(command, externalPrompt, context, this.claudeKey(), this.taskMcp(job));
       if (job.agent === 'opencode') output = await runOpenCode(command, externalPrompt, context, this.taskMcp(job));
@@ -476,6 +489,7 @@ export class Scheduler {
       this.pump();
       return next;
     }
+    if (worker.cancelPromise) return worker.cancelPromise;
     worker.canceled = true;
     worker.stopReason = reason;
     this.update(id, { state: 'stopping', approval: null }, '正在取消');
@@ -483,8 +497,19 @@ export class Scheduler {
       approval.record('expired');
       try { approval.reply(false); } catch { /* stream already closed */ }
     }
-    await worker.cancel?.();
-    return this.store.job(id);
+    worker.cancelPromise = (async () => {
+      try {
+        await worker.cancel?.();
+      } catch { /* ignore adapter cancel error */ }
+      if (worker.done) {
+        await Promise.race([
+          worker.done.catch(() => {}),
+          new Promise(resolve => setTimeout(resolve, 4000)),
+        ]);
+      }
+      return this.store.job(id);
+    })();
+    return worker.cancelPromise;
   }
 
   retry(id) {

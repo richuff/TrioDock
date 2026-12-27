@@ -209,7 +209,7 @@ function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
 }
 
 export function ComposerToolbar({
-  agent, name, view, change, saveModel, savePermission, handoff, workspace,
+  agent, name, view, change, saveModel, savePermission, handoff, handoffWrite = false, workspace,
   antigravityReady, ready, executor, catalog, saving, canSend, perform,
   desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop,
 }) {
@@ -287,8 +287,8 @@ export function ComposerToolbar({
 
   const mode = view.write ? view.review || 'request-review' : 'read-only';
   const activePermission = !handoff && permissionModes.find(option => option.id === mode);
-  const permission = handoff ? '接力 · 只读' : activePermission?.title || '只读';
-  const PermissionIcon = handoff ? Lock : (activePermission?.icon || Lock);
+  const permission = handoff ? (handoffWrite ? '接力 · 隔离写' : '接力 · 只读') : activePermission?.title || '只读';
+  const PermissionIcon = handoff ? (handoffWrite ? ShieldCheck : Lock) : (activePermission?.icon || Lock);
 
   const currentModelId = view.modelId || '';
   const defaultModel = models?.find(model => model.isDefault);
@@ -374,12 +374,12 @@ export function ComposerToolbar({
       {!desktopTransfer && <><div className="composer-control">
         <button className="composer-trigger permission-trigger" type="button" aria-label="执行权限"
           aria-expanded={open === 'permissions'} aria-controls={open === 'permissions' ? permissionMenuId : undefined}
-          data-permission={handoff ? 'read-only' : mode} onClick={event => toggle('permissions', event)}>
+          data-permission={handoff ? (handoffWrite ? 'workspace-write' : 'read-only') : mode} onClick={event => toggle('permissions', event)}>
           <PermissionIcon size={16} aria-hidden="true" /><span>{permission}</span><ChevronDown size={13} aria-hidden="true" />
         </button>
         {open === 'permissions' && <div id={permissionMenuId} className="composer-popover permission-menu" role="group" aria-label="执行权限选项">
           {handoff
-            ? <p>接力任务采用目标执行器的只读权限。</p>
+            ? <p>{handoffWrite ? '接力任务已开启隔离写入权限，可在右侧边栏「接力」页修改。' : '接力任务当前采用只读权限，可在右侧边栏「接力」页修改。'}</p>
             : <>
               <div className="permission-menu-heading">如何批准执行操作？</div>
               {permissionModes.map(({ id, title, description, icon: Icon }) =>

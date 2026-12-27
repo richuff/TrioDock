@@ -372,3 +372,181 @@ export function HandoffBar({
     </div>
   );
 }
+
+export function HandoffPanel({
+  agent,
+  target,
+  onSelectTarget,
+  handoffWrite = false,
+  setHandoffWrite,
+  handoffTitle = '',
+  setHandoffTitle,
+  handoffFollowUp = false,
+  setHandoffFollowUp,
+  attachContext = false,
+  setAttachContext,
+  hasContext = true,
+  availableAgents,
+  connections,
+  providers,
+  Logo,
+  disabled = false,
+  desktopTransfer = false,
+  onFocusComposer,
+}) {
+  const fieldId = useId();
+  const candidateIds = Array.isArray(availableAgents) && availableAgents.length > 0
+    ? availableAgents
+    : Object.keys(providers || {});
+  const targets = candidateIds.filter(key => key && key !== agent);
+  const activeTarget = target && target !== agent && targets.includes(target) ? target : '';
+  const targetName = activeTarget ? (providers?.[activeTarget] || activeTarget) : '';
+  const antigravityReady = Boolean(connections?.antigravity?.automatic);
+
+  if (desktopTransfer) {
+    return (
+      <div className="sidebar-pane-body handoff-sidebar-pane">
+        <div className="sidebar-info-card">
+          <strong>当前为 Claude Desktop 草稿模式</strong>
+          <p className="muted small-text">桌面端草稿传递模式暂不支持跨 Agent 接力；在设置中启用 Claude Code CLI 后即可委派给其他执行器。</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="sidebar-pane-body handoff-sidebar-pane" role="region" aria-label="跨 Agent 接力配置">
+      <p className="sidebar-pane-lead">
+        选择目标 Agent 后，在左侧输入框发送消息即可将任务委派给该执行器（自动屏蔽当前自身引擎，避免自己指派自己）。
+      </p>
+
+      <div className="handoff-field">
+        <span className="handoff-field-label">目标执行器</span>
+        <div className="handoff-sidebar-grid" role="group" aria-label="选择目标 Agent">
+          {targets.map(key => {
+            const label = providers?.[key] || key;
+            const ready = connections ? Boolean(connections[key]?.automatic) : true;
+            const active = activeTarget === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                disabled={disabled || (!ready && !active)}
+                className={`handoff-sidebar-card${active ? ' active' : ''}${!ready ? ' offline' : ''}`}
+                aria-pressed={active}
+                title={ready ? `选择 ${label} 作为接力目标` : `${label} 执行器尚未就绪`}
+                onClick={() => onSelectTarget?.(active ? '' : key)}
+              >
+                {Logo && <Logo agent={key} size="small" />}
+                <span className="handoff-sidebar-card-meta">
+                  <strong>{label}</strong>
+                  <small>{ready ? '已就绪' : '未配置'}</small>
+                </span>
+                {active && <Check size={14} className="handoff-sidebar-check" aria-hidden="true" />}
+                {!ready && !active && <AlertCircle size={13} className="handoff-sidebar-warn" aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {activeTarget ? (
+        <div className="handoff-sidebar-config">
+          {typeof setHandoffTitle === 'function' && (
+            <div className="handoff-field">
+              <label className="handoff-field-label" htmlFor={`${fieldId}-title`}>子任务标题（可选）</label>
+              <input
+                id={`${fieldId}-title`}
+                type="text"
+                className="handoff-title-input"
+                value={handoffTitle || ''}
+                maxLength={100}
+                autoComplete="off"
+                disabled={disabled}
+                placeholder={`例如：由 ${targetName} 复核改动`}
+                onChange={event => setHandoffTitle(event.target.value)}
+              />
+            </div>
+          )}
+
+          {typeof setHandoffWrite === 'function' && (
+            <div className="handoff-field">
+              <span className="handoff-field-label">接力权限</span>
+              <div className="handoff-permission-group" role="group" aria-label="接力权限">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  className={`handoff-permission-option${!handoffWrite ? ' active' : ''}`}
+                  aria-pressed={!handoffWrite}
+                  onClick={() => setHandoffWrite(false)}
+                >
+                  <Lock size={14} aria-hidden="true" />
+                  <span>只读</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  className={`handoff-permission-option${handoffWrite ? ' active' : ''}`}
+                  aria-pressed={Boolean(handoffWrite)}
+                  onClick={() => setHandoffWrite(true)}
+                >
+                  <ShieldCheck size={14} aria-hidden="true" />
+                  <span>隔离写</span>
+                </button>
+              </div>
+              <small className="handoff-field-hint">
+                {handoffWrite ? '在隔离环境或独立 worktree 中执行修改。' : '仅读取和分析当前工程，不修改文件。'}
+              </small>
+            </div>
+          )}
+
+          {activeTarget === 'codex' && typeof setHandoffFollowUp === 'function' && (
+            <label className="handoff-checkbox">
+              <input
+                type="checkbox"
+                checked={Boolean(handoffFollowUp)}
+                disabled={disabled || (!antigravityReady && !handoffFollowUp)}
+                onChange={event => setHandoffFollowUp(event.target.checked)}
+              />
+              <span>完成后交给 Antigravity 复核</span>
+            </label>
+          )}
+
+          {typeof setAttachContext === 'function' && (
+            <label className="handoff-checkbox">
+              <input
+                type="checkbox"
+                checked={Boolean(attachContext)}
+                disabled={disabled || (!hasContext && !attachContext)}
+                onChange={event => setAttachContext(event.target.checked)}
+              />
+              <span>{hasContext ? '携带当前对话上下文' : '当前无历史对话可携带'}</span>
+            </label>
+          )}
+
+          <div className="handoff-sidebar-actions">
+            <button
+              type="button"
+              className="button"
+              disabled={disabled}
+              onClick={() => onSelectTarget?.('')}
+            >
+              取消接力
+            </button>
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => onFocusComposer?.()}
+            >
+              去输入框发送
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="sidebar-empty-hint">
+          点击上方任意 Agent 卡片即可开启接力配置；你也可以在输入框直接输入 <code>@Agent名</code> 快捷委派。
+        </div>
+      )}
+    </div>
+  );
+}

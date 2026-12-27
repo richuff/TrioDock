@@ -3,6 +3,37 @@ import { classifyConversation, cleanChatTitle, displayProjectName, isUtilityDire
 export { displayProjectName, isUtilityDirectory };
 export const conversationId = job => job.conversationId || job.id;
 
+export const LIVE_STATES = new Set(['queued', 'running', 'stopping']);
+export const PENDING_ACTION_STATES = new Set(['approval', 'permission', 'gate', 'manual']);
+export const FINISHED_BADGE_STATES = new Set(['done', 'failed', 'interrupted']);
+
+export function getReadMarker(id, readIds, savedMarkers) {
+  if (!id) return '';
+  if (readIds && Object.hasOwn(readIds, id) && readIds[id] === '') return '';
+  let best = '';
+  const consider = val => {
+    if (typeof val === 'string' && val && (!best || val > best)) best = val;
+  };
+  if (readIds && Object.hasOwn(readIds, id)) consider(readIds[id]);
+  if (savedMarkers && Object.hasOwn(savedMarkers, id)) consider(savedMarkers[id]);
+  if (typeof localStorage !== 'undefined') {
+    try { consider(localStorage.getItem('read/' + id) || ''); } catch {}
+  }
+  return best;
+}
+
+export function isThreadUnread(thread, readIds, savedMarkers) {
+  if (!thread || !thread.managed || thread.archived || !thread.updated) return false;
+  if (!FINISHED_BADGE_STATES.has(thread.state)) return false;
+  const markerId = thread.latestId || thread.id;
+  return getReadMarker(markerId, readIds, savedMarkers) !== thread.updated;
+}
+
+export function countUnreadThreads(agent, jobs, nativeChats, archives, readIds, savedMarkers) {
+  const threads = conversationsFor(agent, jobs, nativeChats, archives);
+  return threads.filter(t => !t.archived && (PENDING_ACTION_STATES.has(t.state) || isThreadUnread(t, readIds, savedMarkers))).length;
+}
+
 export function conversationsFor(agent, jobs, nativeChats, archives) {
   const threads = new Map();
   const withContinuation = new Map();

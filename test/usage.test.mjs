@@ -61,8 +61,38 @@ test('fetchOpenCodeBalance counts today UTC free model requests from SQLite', ()
     assert.equal(res.ok, true);
     assert.equal(res.isOfficial, false);
     assert.equal(res.badge, '2/~200');
+    assert.equal(res.bars[0].mode, 'used');
     assert.equal(res.bars[0].used, 2);
+    assert.equal(res.bars[0].usedPct, 1);
     assert.equal(res.details.length, 2);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('fetchOpenCodeBalance marks bar usedPct=100 and over-limit summary when exceeding ~200', () => {
+  const home = makeTempHome();
+  try {
+    const dir = join(home, '.local', 'share', 'opencode');
+    mkdirSync(dir, { recursive: true });
+    const dbPath = join(dir, 'opencode.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)');
+    const now = Date.now();
+    const stmt = db.prepare('INSERT INTO session_message (type, data, time_created) VALUES (?, ?, ?)');
+    const payload = JSON.stringify({ model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' }, finish: 'stop' });
+    for (let i = 0; i < 215; i++) stmt.run('assistant', payload, now - i);
+    db.close();
+    const res = fetchOpenCodeBalance({ home });
+    assert.equal(res.ok, true);
+    assert.equal(res.badge, '215/~200');
+    assert.equal(res.status, 'danger');
+    assert.equal(res.bars[0].mode, 'used');
+    assert.equal(res.bars[0].used, 215);
+    assert.equal(res.bars[0].remain, 0);
+    assert.equal(res.bars[0].usedPct, 100);
+    assert.equal(res.bars[0].remainPct, 0);
+    assert.match(res.summary, /超出社区估测/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

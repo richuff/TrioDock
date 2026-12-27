@@ -9,12 +9,37 @@ export const isDesktop = Boolean(desktopBridge && (desktopBridge.mode === 'deskt
 
 let sharedSource: EventSource | null = null;
 let sourceRefCount = 0;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempts = 0;
+let hadDisconnect = false;
 const changeListeners = new Set<() => void>();
 const terminalListeners = new Set<(payload: any) => void>();
 
-function ensureEventSource() {
-  if (sharedSource || typeof EventSource === 'undefined') return;
+function closeEventSource() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  sharedSource?.close();
+  sharedSource = null;
+}
+
+function ensureEventSource(forceReconnect = false) {
+  if (typeof EventSource === 'undefined') return;
+  if (forceReconnect) closeEventSource();
+  if (sharedSource && sharedSource.readyState !== EventSource.CLOSED) return;
+  if (sharedSource && sharedSource.readyState === EventSource.CLOSED) {
+    sharedSource.close();
+    sharedSource = null;
+  }
   const source = new EventSource('/api/events', { withCredentials: true });
+  source.addEventListener('connected', () => {
+    reconnectAttempts = 0;
+    if (hadDisconnect) {
+      hadDisconnect = false;
+      for (const listener of changeListeners) listener();
+    }
+  });
   source.addEventListener('changed', () => {
     for (const listener of changeListeners) listener();
   });
@@ -27,15 +52,25 @@ function ensureEventSource() {
     }
   });
   source.onerror = () => {
-    // EventSource reconnects automatically; probe auth state if needed
+    hadDisconnect = true;
+    if (source.readyState === EventSource.CLOSED && sharedSource === source) {
+      source.close();
+      sharedSource = null;
+      if (sourceRefCount > 0 && !reconnectTimer) {
+        const delay = Math.min(15_000, 1500 * Math.pow(1.6, Math.min(reconnectAttempts++, 5)));
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (sourceRefCount > 0) ensureEventSource();
+        }, delay);
+      }
+    }
   };
   sharedSource = source;
 }
 
 function releaseEventSource() {
   if (sourceRefCount > 0) return;
-  sharedSource?.close();
-  sharedSource = null;
+  closeEventSource();
 }
 
 async function invokeWeb(action: string, ...args: any[]) {
@@ -65,6 +100,11 @@ export async function authenticateWeb(token: string) {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload?.error || '访问令牌无效');
+  if (sourceRefCount > 0) {
+    reconnectAttempts = 0;
+    hadDisconnect = false;
+    ensureEventSource(true);
+  }
   return true;
 }
 

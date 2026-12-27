@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { extractEngineAlias } from '../desktop/delegation.mjs';
 
 const agentClient = z.enum(['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'custom', 'user']);
 const agentStatus = z.enum(['working', 'idle', 'blocked', 'offline']);
@@ -181,6 +182,9 @@ export class ProgressHub {
   constructor(store, { changed = () => {} } = {}) {
     this.store = store;
     this.changed = changed;
+    try {
+      this.store.db.exec('CREATE INDEX IF NOT EXISTS idx_hub_tasks_status_updated ON hub_tasks(status, updated_at DESC)');
+    } catch { /* ignore on read-only test mocks */ }
   }
 
   resolveAgentId(principal, input) {
@@ -298,14 +302,20 @@ export class ProgressHub {
 
   listTasks(input) {
     const data = listSchema.parse(input) || {};
-    const rows = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC LIMIT 200').all();
-    const wsKey = data.workspace?.toLowerCase();
-    return rows.map(formatTask).filter(task => {
-      if (wsKey && (!task.workspace || !task.workspace.toLowerCase().includes(wsKey))) return false;
-      if (data.status && task.status !== data.status) return false;
-      if (!data.status && !data.includeDone && task.status === 'done') return false;
-      return true;
-    });
+    const where = [];
+    const params = [];
+    if (data.status) {
+      where.push('status = ?');
+      params.push(data.status);
+    } else if (!data.includeDone) {
+      where.push("status != 'done'");
+    }
+    if (data.workspace) {
+      where.push('LOWER(workspace) LIKE ?');
+      params.push(`%${data.workspace.toLowerCase()}%`);
+    }
+    const sql = `SELECT * FROM hub_tasks${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC LIMIT 200`;
+    return this.store.db.prepare(sql).all(...params).map(formatTask);
   }
 
   claimTask(principal = { agent: 'custom' }, input = {}) {
@@ -321,16 +331,20 @@ export class ProgressHub {
       if (data.taskId) {
         const row = this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(data.taskId);
         if (!row) throw new Error('任务不存在');
+        if (row.assignee_agent_id && row.assignee_agent_id !== agentId) {
+          this.store.db.prepare("UPDATE hub_agents SET current_task_id = NULL, status = CASE WHEN status = 'working' THEN 'idle' ELSE status END WHERE id = ? AND current_task_id = ?").run(row.assignee_agent_id, row.id);
+        }
         const nextFiles = data.targetFiles?.length
           ? [...new Set([...parseJsonArray(row.target_files), ...data.targetFiles])]
           : parseJsonArray(row.target_files);
         const currentAction = data.currentAction || row.current_action || `由 ${agentName} 认领处理`;
+        const nextProgress = row.status === 'done' ? 0 : row.progress;
         this.store.db.prepare(`
           UPDATE hub_tasks
-          SET status = 'in_progress', assignee_agent_id = ?, assignee_client = ?, assignee_name = ?,
+          SET status = 'in_progress', progress = ?, assignee_agent_id = ?, assignee_client = ?, assignee_name = ?,
               target_files = ?, current_action = ?, handoff_to = NULL, updated_at = ?
           WHERE id = ?
-        `).run(agentId, client, agentName, JSON.stringify(nextFiles), currentAction, now, row.id);
+        `).run(nextProgress, agentId, client, agentName, JSON.stringify(nextFiles), currentAction, now, row.id);
         task = formatTask(this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(row.id));
       } else {
         if (!data.title) throw new Error('新建任务需要提供 title');
@@ -450,6 +464,12 @@ export class ProgressHub {
     const agentId = this.resolveAgentId(principal, data);
     const existingAgent = this.store.db.prepare('SELECT * FROM hub_agents WHERE id = ?').get(agentId);
     const client = principal.agent || existingAgent?.client || 'custom';
+    if (data.status === 'handoff' && data.handoffTo) {
+      const targetEngine = extractEngineAlias(data.handoffTo);
+      if (targetEngine && targetEngine === client) {
+        throw new Error(`不能将任务交接给当前自身客户端（${client}），请选择其他 Agent`);
+      }
+    }
     const agentName = this.resolveAgentName(principal, data, existingAgent);
     const now = new Date().toISOString();
 
@@ -582,11 +602,15 @@ export class ProgressHub {
 
   deleteTask(taskId) {
     const id = z.string().uuid().parse(taskId);
-    const changes = this.store.db.prepare('DELETE FROM hub_tasks WHERE id = ?').run(id).changes;
-    if (changes) {
-      this.store.db.prepare('UPDATE hub_agents SET current_task_id = NULL WHERE current_task_id = ?').run(id);
-      this.changed();
-    }
+    const changes = this.store.transaction(() => {
+      const res = this.store.db.prepare('DELETE FROM hub_tasks WHERE id = ?').run(id).changes;
+      if (res) {
+        this.store.db.prepare('UPDATE hub_agents SET current_task_id = NULL WHERE current_task_id = ?').run(id);
+        this.store.db.prepare('DELETE FROM hub_reports WHERE task_id = ?').run(id);
+      }
+      return res;
+    });
+    if (changes) this.changed();
     return { deleted: changes > 0 };
   }
 

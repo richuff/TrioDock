@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm';
 import { Check, Code2, Copy, FileText, Image as ImageIcon } from 'lucide-react';
 import { api } from '../client/api';
 import { repairMarkdownTables } from '../state/markdown-tables';
+import { parseMarkdownFileHref, safeMarkdownUrl } from '../state/file-links';
 
 function MermaidDiagram({ source }) {
   const frame = useRef(null);
@@ -101,44 +102,41 @@ function MarkdownTable({ node, children, ...props }) {
 function fileLinkIcon(path) {
   const ext = String(path || '').split('.').at(-1)?.toLowerCase() || '';
   if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext)) return <ImageIcon size={12} aria-hidden="true" />;
-  if (['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'py', 'go', 'rs', 'json', 'css', 'scss', 'html', 'htm', 'vue', 'java', 'c', 'cpp', 'sh', 'ps1', 'sql', 'yaml', 'yml', 'toml'].includes(ext)) {
+  if ([
+    'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts',
+    'cs', 'xaml', 'csproj', 'sln', 'razor', 'cshtml',
+    'py', 'go', 'rs', 'java', 'kt', 'swift', 'dart', 'rb', 'php', 'lua',
+    'c', 'cc', 'cpp', 'cxx', 'h', 'hpp',
+    'json', 'css', 'scss', 'html', 'htm', 'xml', 'vue',
+    'sh', 'ps1', 'bat', 'cmd', 'sql', 'yaml', 'yml', 'toml', 'gradle', 'cmake',
+  ].includes(ext)) {
     return <Code2 size={12} aria-hidden="true" />;
   }
   return <FileText size={12} aria-hidden="true" />;
 }
 
 function MarkdownLink({ href, children, ...props }) {
-  const isExternal = !href || /^(?:https?|mailto):/i.test(href) || href.startsWith('#');
-  let clean = '';
-  let isFileOrDoc = false;
-  if (!isExternal) {
-    clean = href.replace(/^file:\/\/\/?/i, '');
-    if (/^file:\/\//i.test(href)) {
-      try { clean = decodeURIComponent(clean); } catch {}
-    }
-    const cleanNoHash = clean.split('#')[0];
-    isFileOrDoc = /^file:\/\//i.test(href) ||
-      /\.(md|markdown|txt|json|js|jsx|ts|tsx|mjs|cjs|py|html|htm|css|scss|vue|go|rs|java|c|cpp|sh|ps1|sql|yaml|yml|toml|png|jpg|jpeg|svg|webp)$/i.test(cleanNoHash) ||
-      /^[a-zA-Z]:[\\/]/.test(cleanNoHash);
-    if (isFileOrDoc) clean = cleanNoHash;
-  }
+  const parsed = parseMarkdownFileHref(href);
 
   const handleClick = (e) => {
-    if (!isFileOrDoc) return;
+    if (!parsed) return;
     e.preventDefault();
-    window.dispatchEvent(new CustomEvent('triodock:open-preview', { detail: { path: clean } }));
+    window.dispatchEvent(new CustomEvent('triodock:open-preview', {
+      detail: { path: parsed.path, line: parsed.line },
+    }));
   };
 
-  if (isFileOrDoc) {
+  if (parsed) {
+    const title = parsed.line ? `在侧边栏预览：${parsed.path}（第 ${parsed.line} 行）` : `在侧边栏预览：${parsed.path}`;
     return (
       <a
         href={href}
         onClick={handleClick}
         className="markdown-file-link"
-        title={`在侧边栏预览：${clean}`}
+        title={title}
         {...props}
       >
-        {fileLinkIcon(clean)}
+        {fileLinkIcon(parsed.path)}
         <span>{children}</span>
       </a>
     );
@@ -152,6 +150,6 @@ const markdownPlugins = [[remarkGfm, { singleTilde: false }], repairMarkdownTabl
 
 export function RenderedMarkdown({ children, diagrams = true }) {
   const prefix = `markdown-${useId()}-`;
-  return <Markdown skipHtml remarkPlugins={markdownPlugins} components={diagrams ? renderers : plainRenderers}
+  return <Markdown skipHtml urlTransform={safeMarkdownUrl} remarkPlugins={markdownPlugins} components={diagrams ? renderers : plainRenderers}
     remarkRehypeOptions={{ clobberPrefix: prefix, footnoteLabel: '脚注', footnoteBackLabel: '返回正文' }}>{children}</Markdown>;
 }

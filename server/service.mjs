@@ -22,7 +22,7 @@ import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
 
 const agentId = z.enum(agents);
 const id = z.string().uuid();
-const defaults = { theme: 'system', motion: true };
+const defaults = { theme: 'system', colorTheme: 'auto', wallpaperStyle: 'soft', motion: true };
 
 export function createTrioDockService({
   dataDir,
@@ -80,8 +80,10 @@ export function createTrioDockService({
     home: nativeHistoryHome,
     env,
     getCommands: () => commands,
+    getCodexProfile: () => codexProfile,
     skipCli: Boolean(env.TRIODOCK_NATIVE_HISTORY_HOME),
   });
+  const workspaceFileCache = new Map();
 
   const prefs = () => ({ ...defaults, ...store.get('preferences', {}) });
   const agyCatalogGrouped = () => {
@@ -159,7 +161,7 @@ export function createTrioDockService({
         }
         const previousChats = store.get('nativeChats', []);
         const errorSources = new Set(Object.keys(data.errors || {}).filter(k => data.errors[k]));
-        const errorMap = { claude: new Set(['claude-code', 'claude-desktop']), codex: new Set(['codex']), antigravity: new Set(['antigravity']), opencode: new Set(['opencode']), codebuddy: new Set(['codebuddy']) };
+        const errorMap = { claude: new Set(['claude-code', 'claude-desktop']), codex: new Set(['codex']), antigravity: new Set(['agy-ide', 'agy-cli']), opencode: new Set(['opencode']), codebuddy: new Set(['codebuddy']) };
         const failedSources = new Set();
         for (const key of errorSources) for (const src of errorMap[key] || []) failedSources.add(src);
         const keptChats = failedSources.size ? previousChats.filter(c => failedSources.has(c.source)) : [];
@@ -343,18 +345,84 @@ export function createTrioDockService({
   }
 
   function normalizeTargetPath(rawValue, workspaceId) {
-    const raw = z.string().min(1).max(2000).parse(rawValue);
+    const raw = z.string().min(1).max(2000).parse(rawValue).trim();
+    const isFileUri = /^file:\/\//i.test(raw);
     let cleanPath = raw;
-    if (/^file:\/\//i.test(raw)) {
-      cleanPath = raw.replace(/^file:\/\/\/?/i, '');
+    if (isFileUri) {
+      cleanPath = cleanPath.replace(/^file:\/\/(?:localhost)?/i, '');
+      if (/^\/+[a-zA-Z]:[\\/]/.test(cleanPath)) cleanPath = cleanPath.replace(/^\/+/, '');
       try { cleanPath = decodeURIComponent(cleanPath); } catch { /* leave as-is */ }
-      if (process.platform === 'win32') cleanPath = cleanPath.replace(/^\/([a-zA-Z]:)/, '$1');
-      else if (!cleanPath.startsWith('/')) cleanPath = '/' + cleanPath;
     }
-    if (process.platform === 'win32') cleanPath = cleanPath.replaceAll('/', '\\');
+    const hashIdx = cleanPath.indexOf('#');
+    if (hashIdx >= 0) cleanPath = cleanPath.slice(0, hashIdx);
+    const lineColMatch = /^(\/?[a-zA-Z]:[\\/].*?|[^:]+):(\d+)(?::\d+)?$/.exec(cleanPath);
+    if (lineColMatch && !/^\/?[a-zA-Z]$/.test(lineColMatch[1])) cleanPath = lineColMatch[1];
+    if (process.platform === 'win32') {
+      cleanPath = cleanPath.replace(/^\/([a-zA-Z]:[\\/])/, '$1').replaceAll('/', '\\');
+    } else if (!cleanPath.startsWith('/') && isFileUri) {
+      cleanPath = '/' + cleanPath;
+    }
     if (isAbsolute(cleanPath)) return cleanPath;
     const ws = workspaceId ? workspaces().find(w => w.id === workspaceId) : null;
     return ws?.path ? join(ws.path, cleanPath) : cleanPath;
+  }
+
+  async function isPathWithinAuthorizedWorkspaces(resolvedPath, workspaceId) {
+    const realTarget = await realpath(resolvedPath).catch(() => null);
+    if (!realTarget) return null;
+    const allWs = workspaces();
+    const candidates = workspaceId ? allWs.filter(w => w.id === workspaceId) : allWs;
+    const listToCheck = candidates.length ? candidates : allWs;
+    for (const ws of listToCheck) {
+      if (!ws?.path) continue;
+      const realRoot = await realpath(ws.path).catch(() => null);
+      if (!realRoot) continue;
+      const rel = relative(realRoot, realTarget);
+      if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
+        return realTarget;
+      }
+    }
+    return null;
+  }
+
+  async function findFileInWorkspace(workspaceId, targetPath) {
+    const ws = workspaceId ? workspaces().find(w => w.id === workspaceId) : null;
+    if (!ws?.path) return null;
+    let suffix = String(targetPath || '').trim();
+    if (/^file:\/\//i.test(suffix)) suffix = suffix.replace(/^file:\/\/(?:localhost)?/i, '');
+    const hashIdx = suffix.indexOf('#');
+    if (hashIdx >= 0) suffix = suffix.slice(0, hashIdx);
+    const lineColMatch = /^(\/?[a-zA-Z]:[\\/].*?|[^:]+):(\d+)(?::\d+)?$/.exec(suffix);
+    if (lineColMatch && !/^\/?[a-zA-Z]$/.test(lineColMatch[1])) suffix = lineColMatch[1];
+    if (isAbsolute(suffix)) return null;
+    const norm = s => s.replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+/, '');
+    const needleRaw = norm(suffix);
+    if (!needleRaw) return null;
+    const needle = process.platform === 'win32' ? needleRaw.toLowerCase() : needleRaw;
+    const skipDirs = new Set(['.git', 'node_modules', 'dist', 'build', 'bin', 'obj', '.vs', '.next', 'target', '__pycache__']);
+    const queue = [{ dir: ws.path, rel: '' }];
+    let head = 0;
+    let visited = 0;
+    while (head < queue.length && visited < 3500) {
+      const current = queue[head++];
+      const entries = await readdir(current.dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (visited++ >= 3500) break;
+        if (entry.isDirectory()) {
+          if (!skipDirs.has(entry.name)) {
+            queue.push({ dir: join(current.dir, entry.name), rel: current.rel ? `${current.rel}/${entry.name}` : entry.name });
+          }
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        const relPath = current.rel ? `${current.rel}/${entry.name}` : entry.name;
+        const cmp = process.platform === 'win32' ? relPath.toLowerCase() : relPath;
+        if (cmp === needle || cmp.endsWith('/' + needle)) {
+          return join(current.dir, entry.name);
+        }
+      }
+    }
+    return null;
   }
 
   async function pickWorkspaceDir(value, explicitPath) {
@@ -603,6 +671,8 @@ export function createTrioDockService({
       const { composerModel, composerPermission, agentProject, layout, readMarker, pinnedConversation, conversationTitle, ...changes } = z.object({
         motion: z.boolean(),
         theme: z.enum(['system', 'light', 'dark']),
+        colorTheme: z.enum(['auto', 'wisteria', 'sakura', 'iris', 'gardenia', 'lotus']),
+        wallpaperStyle: z.enum(['soft', 'subtle', 'off']),
         lastPage: prefPage,
         lastWorkspace: z.string().max(120),
         sidebarCollapsed: z.boolean(),
@@ -616,6 +686,7 @@ export function createTrioDockService({
         }),
         agentProject: z.object({ agent: agentId, workspaceId: z.string().max(120) }),
         layout: z.object({
+          sidebarWidth: z.number().int().min(180).max(520).optional(),
           changesWidth: z.number().int().min(260).max(1200).optional(),
           artifactWidth: z.number().int().min(320).max(1200).optional(),
         }),
@@ -805,8 +876,10 @@ export function createTrioDockService({
     savePipeline: graph => saveDefinition(store, graph),
     startPipeline: input => scheduler.startPipeline(input.definition || input.template ? input : { ...input, definition: reviewPipeline }),
     submit: input => {
-      const resolved = resolveModelForAgent(input?.agent, input?.modelId, input?.effort);
-      return scheduler.submit({ ...input, ...resolved }, undefined, { requireAutomatic: true });
+      const cleanModel = input?.modelId ? String(input.modelId).trim() : undefined;
+      const cleanEffort = input?.effort ? String(input.effort).trim() : undefined;
+      const resolved = resolveModelForAgent(input?.agent, cleanModel, cleanEffort);
+      return scheduler.submit({ ...input, modelId: resolved.modelId || undefined, effort: resolved.effort || undefined }, undefined, { requireAutomatic: true });
     },
     continueImported: async (chatId, payload) => {
       const key = z.string().max(170).parse(chatId);
@@ -892,33 +965,40 @@ export function createTrioDockService({
       if (!ws?.path) return [];
       const root = await realpath(ws.path).catch(() => null);
       if (!root) return [];
-      const ignoreDirs = new Set(['node_modules', '.git', 'dist', 'out', 'release', 'build', 'target', '__pycache__', '.next', '.cache', '.turbo', 'coverage', '.venv', 'venv']);
-      const binaryExts = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.pdf', '.zip', '.tar', '.gz', '.7z', '.exe', '.dll', '.so', '.dylib', '.woff', '.woff2', '.ttf', '.eot', '.mp3', '.mp4', '.mov', '.avi', '.sqlite', '.db', '.bin', '.lock']);
-      const found = [];
       const q = String(query || '').trim().toLocaleLowerCase();
-      const queue = [{ dir: root, depth: 0 }];
-      let head = 0;
-      let scanned = 0;
-      while (head < queue.length && scanned < 2000 && found.length < 240) {
-        const { dir, depth } = queue[head++];
-        const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-        for (const entry of entries) {
-          if (++scanned > 2000) break;
-          const name = entry.name;
-          if (name === '.DS_Store' || name === 'Thumbs.db') continue;
-          if (entry.isDirectory()) {
-            if (ignoreDirs.has(name) || depth >= 5) continue;
-            queue.push({ dir: join(dir, name), depth: depth + 1 });
-          } else if (entry.isFile()) {
-            const ext = parse(name).ext.toLowerCase();
-            if (binaryExts.has(ext) || name.endsWith('.min.js') || name.endsWith('.min.css') || name.endsWith('.map')) continue;
-            const full = join(dir, name);
-            const rel = relative(root, full).replaceAll('\\', '/');
-            if (q && !rel.toLocaleLowerCase().includes(q)) continue;
-            found.push({ path: rel, name, abs: full });
+      const cached = workspaceFileCache.get(workspaceId);
+      let allFiles;
+      if (cached && cached.root === root && Date.now() - cached.at < 12_000) {
+        allFiles = cached.files;
+      } else {
+        const ignoreDirs = new Set(['node_modules', '.git', 'dist', 'out', 'release', 'build', 'target', '__pycache__', '.next', '.cache', '.turbo', 'coverage', '.venv', 'venv']);
+        const binaryExts = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.pdf', '.zip', '.tar', '.gz', '.7z', '.exe', '.dll', '.so', '.dylib', '.woff', '.woff2', '.ttf', '.eot', '.mp3', '.mp4', '.mov', '.avi', '.sqlite', '.db', '.bin', '.lock']);
+        allFiles = [];
+        const queue = [{ dir: root, depth: 0 }];
+        let head = 0;
+        let scanned = 0;
+        while (head < queue.length && scanned < 2500 && allFiles.length < 400) {
+          const { dir, depth } = queue[head++];
+          const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+          for (const entry of entries) {
+            if (++scanned > 2500) break;
+            const name = entry.name;
+            if (name === '.DS_Store' || name === 'Thumbs.db') continue;
+            if (entry.isDirectory()) {
+              if (ignoreDirs.has(name) || depth >= 5) continue;
+              queue.push({ dir: join(dir, name), depth: depth + 1 });
+            } else if (entry.isFile()) {
+              const ext = parse(name).ext.toLowerCase();
+              if (binaryExts.has(ext) || name.endsWith('.min.js') || name.endsWith('.min.css') || name.endsWith('.map')) continue;
+              const full = join(dir, name);
+              const rel = relative(root, full).replaceAll('\\', '/');
+              allFiles.push({ path: rel, name });
+            }
           }
         }
+        workspaceFileCache.set(workspaceId, { root, at: Date.now(), files: allFiles });
       }
+      const found = q ? allFiles.filter(item => item.path.toLocaleLowerCase().includes(q)) : [...allFiles];
       found.sort((a, b) => {
         if (q) {
           const ab = a.name.toLocaleLowerCase().includes(q) ? 0 : 1;
@@ -927,13 +1007,22 @@ export function createTrioDockService({
         }
         return a.path.length - b.path.length || a.path.localeCompare(b.path);
       });
-      return found.slice(0, 32).map(({ path: p, name }) => ({ path: p, name }));
+      return found.slice(0, 32);
     },
     readFile: async (targetPath, workspaceId) => {
       try {
-        const resolved = normalizeTargetPath(targetPath, workspaceId);
-        const fileStat = await stat(resolved).catch(() => null);
-        if (!fileStat || !fileStat.isFile()) return null;
+        let resolved = normalizeTargetPath(targetPath, workspaceId);
+        let fileStat = await stat(resolved).catch(() => null);
+        if (!fileStat || !fileStat.isFile()) {
+          const fallback = await findFileInWorkspace(workspaceId, targetPath);
+          if (!fallback) return null;
+          resolved = fallback;
+          fileStat = await stat(resolved).catch(() => null);
+          if (!fileStat || !fileStat.isFile()) return null;
+        }
+        const safeReal = await isPathWithinAuthorizedWorkspaces(resolved, workspaceId);
+        if (!safeReal) return null;
+        resolved = safeReal;
 
         const ext = parse(resolved).ext.toLowerCase();
         const imageExts = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico', '.bmp'];
@@ -1002,7 +1091,16 @@ export function createTrioDockService({
     codexProfile = await realpath(codexProfile);
     const name = `triodock-${createHash('sha256').update(dataDir).digest('hex').slice(0, 20)}`;
     socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : join(tempDir, `${name}.sock`);
-    tokens = store.get('tokens', null) || store.set('tokens', Object.fromEntries(agents.map(agent => [agent, createIdentity()])));
+    const storedTokens = store.get('tokens', null);
+    tokens = storedTokens && typeof storedTokens === 'object' ? { ...storedTokens } : {};
+    let tokensChanged = !storedTokens;
+    for (const agent of agents) {
+      if (typeof tokens[agent] !== 'string' || !/^[0-9a-f]{64}$/.test(tokens[agent])) {
+        tokens[agent] = createIdentity();
+        tokensChanged = true;
+      }
+    }
+    if (tokensChanged) store.set('tokens', tokens);
     saveDefinition(store, reviewPipeline);
     const claudeProfile = join(dataDir, 'claude-runner');
     await mkdir(claudeProfile, { recursive: true });
@@ -1076,6 +1174,7 @@ export function createTrioDockService({
     refreshNativeHistory,
     getOrCreateWebToken,
     events,
+    getWorkspaces: () => workspaces(),
     get socketPath() { return socketPath; },
     get store() { return store; },
     get hub() { return hub; },

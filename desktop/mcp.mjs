@@ -2,15 +2,22 @@ import { createConnection } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { normalizeEngineAlias } from './delegation.mjs';
 
 const token = process.env.TRIODOCK_MCP_TOKEN;
 const pipe = process.env.TRIODOCK_PIPE;
+const engines = ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy'];
+const currentAgent = normalizeEngineAlias(process.env.TRIODOCK_MCP_AGENT) || process.env.TRIODOCK_MCP_AGENT;
+const targets = engines.filter(agent => agent !== currentAgent);
 const HUB_INSTRUCTIONS = [
   'TrioDock 多 Agent 进度看板协作规范（若连接不可用请静默跳过，勿阻塞主任务）：',
   '1. 开工打卡：接到新任务时调用 agent_checkin，复用本会话稳定 agentId（如 <client>-<role>），填写真实 workspace、role 和一句话 currentAction。',
   '2. 认领与防冲突：修改文件前调用 list_hub_tasks 查看是否有 handoff 或同文件进行中任务，再调用 claim_task（附 targetFiles）；若返回 conflicts，先提醒用户或协调范围避免撞车。',
   '3. 汇报进度：每完成一个阶段或切换工作内容时，调用 report_progress 更新 action、progress（0-100）及关键 artifacts 文件路径。',
-  '4. 收尾或交接：完成后调用 finish_task(status="done", summary=...)；阻塞时用 status="blocked"；需其他客户端接力时用 status="handoff" 并填 handoffTo（claude/codex/antigravity/opencode/codebuddy）。',
+  `4. 收尾或交接：完成后调用 finish_task(status="done", summary=...)；阻塞时用 status="blocked"；需其他客户端接力时用 status="handoff" 并填 handoffTo（${targets.join('/')}）。`,
+  currentAgent
+    ? `5. 严禁自我委派：当前会话本身即由 ${currentAgent} 执行。禁止通过 delegate_task、finish_task(handoff) 或在终端启动新的 ${currentAgent} CLI 子会话来“自己指派自己”；若用户误写了“指派给 ${currentAgent}”，请直接在本会话内完成任务，或简要确认用户想改派给哪个其他客户端（${targets.join('/')}）。`
+    : '5. 严禁自我委派：禁止在终端另起同类 CLI 子会话或向自身发起 handoff，委派目标必须是其他客户端。',
 ].join('\n');
 
 const mcp = new McpServer({ name: 'triodock', version: '0.1.0' }, { instructions: HUB_INSTRUCTIONS });
@@ -19,18 +26,33 @@ function bridge(action, data) {
   return new Promise((resolve, reject) => {
     if (!pipe || !token) return reject(new Error('TrioDock MCP 缺少连接配置'));
     let response = '';
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
     const socket = createConnection(pipe);
-    socket.setTimeout(15500, () => socket.destroy(new Error('TrioDock 未响应')));
-    socket.on('error', error => reject(new Error(`无法连接 TrioDock，请确认工作台或后端服务已启动（${error.code || error.message}）`)));
+    socket.setTimeout(15500, () => {
+      const err = new Error('TrioDock MCP 请求超时未响应');
+      finish(err);
+      socket.destroy();
+    });
+    socket.on('error', error => finish(new Error(`无法连接 TrioDock，请确认工作台或后端服务已启动（${error.code || error.message}）`)));
     socket.on('connect', () => socket.write(`${JSON.stringify({ token, action, data })}\n`));
     socket.setEncoding('utf8');
     socket.on('data', chunk => { response += chunk; });
     socket.on('end', () => {
+      if (!response.trim()) return finish(new Error('TrioDock MCP 连接已提前断开（空响应）'));
       try {
         const reply = JSON.parse(response);
-        if (reply.error) reject(new Error(reply.error));
-        else resolve(reply.value);
-      } catch (error) { reject(error); }
+        if (Object.hasOwn(reply, 'error') && reply.error !== undefined) finish(new Error(String(reply.error || 'TrioDock MCP 调用失败')));
+        else finish(null, reply.value);
+      } catch (error) { finish(error); }
+    });
+    socket.on('close', () => {
+      if (!settled) finish(new Error('TrioDock MCP 连接已关闭'));
     });
   });
 }
@@ -39,9 +61,9 @@ function register(name, description, inputSchema) {
   mcp.registerTool(name, { description, inputSchema }, async data => {
     try {
       const value = await bridge(name, data);
-      return { content: [{ type: 'text', text: JSON.stringify(value) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(value ?? null) }] };
     } catch (error) {
-      return { isError: true, content: [{ type: 'text', text: error.message }] };
+      return { isError: true, content: [{ type: 'text', text: error?.message || String(error || 'MCP 调用失败') }] };
     }
   });
 }
@@ -56,10 +78,10 @@ const taskFields = {
   followUp: z.boolean().optional().describe('Codex 完成后自动交给 Antigravity 复核。'),
   requestId: z.string().min(1).max(100).optional().describe('重试时复用同一编号以避免重复提交'),
 };
-const engines = ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy'];
-const targets = engines.filter(agent => agent !== process.env.TRIODOCK_MCP_AGENT);
-register('delegate_task', '派发任务并返回编号，可查询进度与结果。', { agent: z.enum(targets), ...taskFields });
-for (const agent of targets) register('delegate_to_' + agent, '在已授权的工程中委派给 ' + agent, taskFields);
+if (targets.length > 0) {
+  register('delegate_task', '派发任务并返回编号，可查询进度与结果。', { agent: z.enum(targets), ...taskFields });
+  for (const agent of targets) register('delegate_to_' + agent, '在已授权的工程中委派给 ' + agent, taskFields);
+}
 register('task_status', '查看已提交任务的当前状态。', { id: z.string().uuid() });
 register('task_result', '读取已提交任务的结果。', { id: z.string().uuid() });
 register('cancel_task', '取消此连接提交的任务。', { id: z.string().uuid() });

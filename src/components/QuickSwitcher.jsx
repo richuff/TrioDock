@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Layers3, MessageSquare, Pin, RotateCcw, Search, Settings2, SquarePen, SunMoon } from 'lucide-react';
+import { ArrowRight, Flower2, Layers3, MessageSquare, Pin, RotateCcw, Search, Settings2, SquarePen, SunMoon } from 'lucide-react';
 import { conversationsFor } from '../state/conversations';
+import { FLORAL_THEMES } from '../state/floral-themes';
 
 const ENGINES = [
   ['claude', 'Claude'],
@@ -12,7 +13,7 @@ const ENGINES = [
 
 const ENGINE_LABELS = Object.fromEntries(ENGINES);
 
-export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversation, onNewChat, onNav, onRefreshBalances, onToggleTheme }) {
+export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversation, onNewChat, onNav, onRefreshBalances, onToggleTheme, onSelectFloralTheme }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef(null);
@@ -32,6 +33,15 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
       { id: 'act:board', kind: 'action', icon: Layers3, title: '打开进度看板', meta: '工作台', run: () => onNav('board') },
       { id: 'act:balances', kind: 'action', icon: RotateCcw, title: '刷新全部余额与额度', meta: '5 引擎', run: () => onRefreshBalances() },
       { id: 'act:theme', kind: 'action', icon: SunMoon, title: '切换深色 / 浅色主题', meta: '外观', run: () => onToggleTheme?.() },
+      { id: 'floral:auto', kind: 'action', icon: Flower2, title: '主题：随引擎切换五色花语', meta: '花卉背景', run: () => onSelectFloralTheme?.('auto') },
+      ...FLORAL_THEMES.map(item => ({
+        id: `floral:${item.id}`,
+        kind: 'action',
+        icon: Flower2,
+        title: `主题：${item.name} · ${item.flower}`,
+        meta: '花卉背景',
+        run: () => onSelectFloralTheme?.(item.id),
+      })),
       { id: 'act:settings', kind: 'action', icon: Settings2, title: '打开设置', meta: '偏好与连接', run: () => onNav('settings') },
       ...ENGINES.filter(([id]) => id !== agent).map(([id, label]) => ({
         id: `eng:${id}`,
@@ -70,7 +80,7 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
     const q = query.trim().toLocaleLowerCase();
     const match = item => !q || item.title.toLocaleLowerCase().includes(q) || item.meta.toLocaleLowerCase().includes(q);
     return [...actions.filter(match), ...chats.filter(match).slice(0, 40)];
-  }, [open, snapshot, agent, query, onNewChat, onNav, onRefreshBalances, onToggleTheme, onOpenConversation]);
+  }, [open, snapshot, agent, query, onNewChat, onNav, onRefreshBalances, onToggleTheme, onSelectFloralTheme, onOpenConversation]);
 
   useEffect(() => {
     setActiveIndex(0);

@@ -72,7 +72,7 @@ test('service preferences persist permanently across server restarts', async t =
   try {
     first = createTrioDockService({ dataDir, mode: 'server', autoDiscover: false, env: { ...process.env, TRIODOCK_NATIVE_HISTORY_HOME: dataDir } });
     await first.start();
-    await first.invoke('preferences', { theme: 'dark', motion: false });
+    await first.invoke('preferences', { theme: 'dark', colorTheme: 'wisteria', wallpaperStyle: 'subtle', motion: false });
     await first.invoke('preferences', { lastPage: 'antigravity', lastWorkspace: 'ws-1', sidebarCollapsed: true });
     await first.invoke('preferences', { composerModel: { agent: 'antigravity', modelId: 'gemini-4-neon', effort: 'xhigh' } });
     await first.invoke('preferences', { composerPermission: { agent: 'antigravity', write: true, review: 'auto', followUp: false } });
@@ -86,6 +86,8 @@ test('service preferences persist permanently across server restarts', async t =
     await second.start();
     const p = second.snapshot().preferences;
     assert.equal(p.theme, 'dark');
+    assert.equal(p.colorTheme, 'wisteria');
+    assert.equal(p.wallpaperStyle, 'subtle');
     assert.equal(p.motion, false);
     assert.equal(p.lastPage, 'antigravity');
     assert.equal(p.lastWorkspace, 'ws-1');

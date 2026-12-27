@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity, AlertTriangle, ArrowRightLeft, CheckCircle2, Clock3, Copy,
-  ExternalLink, FileCode2, Plus, Radio, Trash2, Users, X,
+  FileCode2, Plus, Radio, Trash2, Users, X,
 } from 'lucide-react';
-import { api, isDesktop } from '../client/api';
+import { api } from '../client/api';
 import { RuiBadge, RuiButton, RuiCard, RuiEmpty, RuiProgress, RuiStatusDot } from '../vendor/richuff-ui/react/index.js';
 
 const clientLabels: Record<string, string> = {
@@ -29,6 +29,26 @@ const agentDotStatus: Record<string, 'live' | 'warn' | 'err' | 'muted'> = {
   blocked: 'err',
   offline: 'muted',
 };
+
+function cleanBoardText(raw: unknown, duplicateOf?: string) {
+  const stripMd = (val: unknown) => String(val || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/(^|[^\w])__([^_]+)__(?=[^\w]|$)/g, '$1$2')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleaned = stripMd(raw);
+  if (!cleaned) return '';
+  if (duplicateOf && cleaned.toLocaleLowerCase() === stripMd(duplicateOf).toLocaleLowerCase()) {
+    return '';
+  }
+  return cleaned;
+}
 
 const kindBadgeVariant: Record<string, 'neutral' | 'brand' | 'success' | 'warning' | 'danger'> = {
   done: 'success',
@@ -74,6 +94,7 @@ function relativeTime(iso?: string) {
 
 export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any; workspace: string; perform: any }) {
   const [creating, setCreating] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [handoffTo, setHandoffTo] = useState('');
@@ -127,23 +148,28 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
 
   async function handleCreate(event: React.FormEvent) {
     event.preventDefault();
-    if (!title.trim()) return;
-    const files = targetFiles.split(/[,，\n]/).map(item => item.trim()).filter(Boolean);
-    const created = await perform(() => api.hubCreateTask({
-      title: title.trim(),
-      description: description.trim() || undefined,
-      workspace: selectedWs?.path || '',
-      priority,
-      handoffTo: handoffTo.trim() || undefined,
-      targetFiles: files,
-    }), '任务已发布到看板');
-    if (created) {
-      setTitle('');
-      setDescription('');
-      setHandoffTo('');
-      setTargetFiles('');
-      setPriority('normal');
-      setCreating(false);
+    if (!title.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      const files = targetFiles.split(/[,，\n]/).map(item => item.trim()).filter(Boolean);
+      const created = await perform(() => api.hubCreateTask({
+        title: title.trim(),
+        description: description.trim() || undefined,
+        workspace: selectedWs?.path || '',
+        priority,
+        handoffTo: handoffTo.trim() || undefined,
+        targetFiles: files,
+      }), '任务已发布到看板');
+      if (created) {
+        setTitle('');
+        setDescription('');
+        setHandoffTo('');
+        setTargetFiles('');
+        setPriority('normal');
+        setCreating(false);
+      }
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -163,9 +189,6 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
         {webUrl && <RuiButton variant="secondary" size="sm" onClick={() => perform(() => api.copy(webUrl), '网页看板链接已复制（含本地访问令牌）')}>
           <Copy size={14} />复制地址
         </RuiButton>}
-        {serverDetails?.httpEnabled && isDesktop && webUrl && <a className="rui-btn rui-btn--secondary rui-btn--sm" href={webUrl} target="_blank" rel="noopener noreferrer">
-          <ExternalLink size={14} />浏览器打开
-        </a>}
         <RuiButton variant="secondary" size="sm" onClick={() => perform(() => api.hubClearOffline(), (res: any) => `已清理 ${res?.removed || 0} 个离线工位`)}>
           清理离线
         </RuiButton>
@@ -200,8 +223,8 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
       <textarea value={description} onChange={e => setDescription(e.target.value)} placeholder="补充要求、验收标准或上下文说明（可选）" rows={2} maxLength={4000} />
       <input value={targetFiles} onChange={e => setTargetFiles(e.target.value)} placeholder="预计涉及文件（可选，逗号分隔，用于冲突提醒）" />
       <div className="actions">
-        <RuiButton variant="secondary" size="sm" onClick={() => setCreating(false)}>取消</RuiButton>
-        <RuiButton type="submit" variant="primary" size="sm">发布任务</RuiButton>
+        <RuiButton variant="secondary" size="sm" onClick={() => setCreating(false)} disabled={submitting}>取消</RuiButton>
+        <RuiButton type="submit" variant="primary" size="sm" disabled={submitting}>{submitting ? '发布中…' : '发布任务'}</RuiButton>
       </div>
     </form>}
 
@@ -216,7 +239,7 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
           </span>
         </header>
         {agent.role && <small className="board-agent-role">{agent.role}</small>}
-        <p className="board-agent-action">{agent.currentAction || '暂无当前动作汇报'}</p>
+        <p className="board-agent-action">{cleanBoardText(agent.currentAction) || '暂无当前动作汇报'}</p>
         <footer>
           <span title={agent.workspace}>{agent.workspace || '未绑定目录'}</span>
           <time><Clock3 size={12} />{relativeTime(agent.lastSeenAt)}</time>
@@ -230,42 +253,48 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
     <div className="board-columns">
       {columns.map(col => {
         const items = visibleTasks.filter((task: any) => col.statuses.includes(task.status));
-        return <div className="board-column" key={col.key}>
+        return <div className={`board-column${items.length === 0 ? ' is-empty' : ''}`} key={col.key}>
           <header><strong>{col.title}</strong><span>{items.length}</span></header>
           <div className="board-column-body">
-            {items.map((task: any) => <RuiCard key={task.id} className={`board-task-card priority-${task.priority}`} interactive>
-              <div className="board-task-top">
-                <strong title={task.title}>{task.title}</strong>
-                <button type="button" className="icon-button tiny" title="删除任务" aria-label={`删除 ${task.title}`}
-                  onClick={() => perform(() => api.hubDeleteTask(task.id), '任务已删除')}><Trash2 size={13} /></button>
-              </div>
-              {task.description && <p className="board-task-desc">{task.description}</p>}
-              {task.status === 'in_progress' && task.currentAction && <p className="board-task-action">{task.currentAction}</p>}
-              <div className="board-progress-wrap" aria-label={`进度 ${task.progress || 0}%`}>
-                <RuiProgress
-                  percent={task.progress || 0}
-                  status={task.status === 'done' ? 'success' : task.status === 'blocked' || task.status === 'failed' ? 'danger' : 'default'}
-                  showText={false}
-                />
-              </div>
-              <div className="board-task-meta">
-                <span>{task.progress || 0}%</span>
-                {task.assigneeName && <span className={`board-client-pill tiny ${task.assigneeClient || 'custom'}`}>{task.assigneeName}</span>}
-                {task.handoffTo && <RuiBadge variant="warning" className="board-handoff-badge">→ {task.handoffTo}</RuiBadge>}
-              </div>
-              {task.targetFiles?.length > 0 && <div className="board-files">
-                {task.targetFiles.slice(0, 3).map((file: string, i: number) => <span key={`${file}:${i}`} title={file}><FileCode2 size={11} />{file.split(/[\\/]/).at(-1)}</span>)}
-                {task.targetFiles.length > 3 && <span>+{task.targetFiles.length - 3}</span>}
-              </div>}
-              {task.artifacts?.length > 0 && <div className="board-files artifacts">
-                {task.artifacts.slice(0, 3).map((file: string, i: number) => <button key={`${file}:${i}`} type="button" title={file} onClick={() => openArtifact(file)}>{file.split(/[\\/]/).at(-1)}</button>)}
-              </div>}
-              {task.status !== 'in_progress' && (task.summary || task.currentAction) && <p className="board-task-summary">{task.summary || task.currentAction}</p>}
-              <div className="board-task-actions">
-                <time>{relativeTime(task.updatedAt)}</time>
-              </div>
-            </RuiCard>)}
-            {items.length === 0 && <div className="board-column-empty">暂无</div>}
+            {items.map((task: any) => {
+              const descText = cleanBoardText(task.description, task.title);
+              const actionText = task.status === 'in_progress' ? cleanBoardText(task.currentAction, task.title) : '';
+              const summaryText = task.status !== 'in_progress' ? cleanBoardText(task.summary || task.currentAction, task.title) : '';
+              const showSummary = summaryText && summaryText !== descText;
+              return <RuiCard key={task.id} className={`board-task-card priority-${task.priority}`} interactive>
+                <div className="board-task-top">
+                  <strong title={task.title}>{task.title}</strong>
+                  <button type="button" className="icon-button tiny" title="删除任务" aria-label={`删除 ${task.title}`}
+                    onClick={() => perform(() => api.hubDeleteTask(task.id), '任务已删除')}><Trash2 size={13} /></button>
+                </div>
+                {descText && <p className="board-task-desc" title={descText}>{descText}</p>}
+                {actionText && <p className="board-task-action" title={actionText}>{actionText}</p>}
+                <div className="board-progress-wrap" aria-label={`进度 ${task.progress || 0}%`}>
+                  <RuiProgress
+                    percent={task.progress || 0}
+                    status={task.status === 'done' ? 'success' : task.status === 'blocked' || task.status === 'failed' ? 'danger' : 'default'}
+                    showText={false}
+                  />
+                </div>
+                <div className="board-task-meta">
+                  <span>{task.progress || 0}%</span>
+                  {task.assigneeName && <span className={`board-client-pill tiny ${task.assigneeClient || 'custom'}`}>{task.assigneeName}</span>}
+                  {task.handoffTo && <RuiBadge variant="warning" className="board-handoff-badge">→ {task.handoffTo}</RuiBadge>}
+                </div>
+                {task.targetFiles?.length > 0 && <div className="board-files">
+                  {task.targetFiles.slice(0, 3).map((file: string, i: number) => <span key={`${file}:${i}`} title={file}><FileCode2 size={11} />{file.split(/[\\/]/).at(-1)}</span>)}
+                  {task.targetFiles.length > 3 && <span>+{task.targetFiles.length - 3}</span>}
+                </div>}
+                {task.artifacts?.length > 0 && <div className="board-files artifacts">
+                  {task.artifacts.slice(0, 3).map((file: string, i: number) => <button key={`${file}:${i}`} type="button" title={file} onClick={() => openArtifact(file)}>{file.split(/[\\/]/).at(-1)}</button>)}
+                </div>}
+                {showSummary && <p className="board-task-summary" title={summaryText}>{summaryText}</p>}
+                <div className="board-task-actions">
+                  <time>{relativeTime(task.updatedAt)}</time>
+                </div>
+              </RuiCard>;
+            })}
+            {items.length === 0 && <div className="board-column-empty">暂无任务</div>}
           </div>
         </div>;
       })}
@@ -277,7 +306,7 @@ export function ProgressBoard({ snapshot, workspace, perform }: { snapshot: any;
         <time>{relativeTime(report.createdAt)}</time>
         <span className={`board-client-pill tiny ${report.client}`}>{report.agentName || clientLabels[report.client] || report.client}</span>
         <RuiBadge variant={kindBadgeVariant[report.kind] || 'neutral'}>{reportKindLabels[report.kind] || report.kind}</RuiBadge>
-        <span className="board-report-text">{report.message}</span>
+        <span className="board-report-text">{cleanBoardText(report.message)}</span>
         {typeof report.progress === 'number' && <span className="board-report-pct">{report.progress}%</span>}
       </li>)}
     </ol> : <div className="empty"><RuiEmpty icon="inbox" description="暂无进度汇报记录" /></div>}

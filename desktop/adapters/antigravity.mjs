@@ -45,6 +45,7 @@ export async function runAntigravity(file, job, context, mcp) {
       if (message.event === 'result') {
         result = message.result;
         process.end();
+        resultTimer ??= setTimeout(() => { void Promise.resolve(process.stop?.()).catch(() => {}); }, 3000);
       }
     },
     onDiagnostic(line) {
@@ -53,18 +54,21 @@ export async function runAntigravity(file, job, context, mcp) {
       context.log('diagnostic', line);
     },
   });
+  let resultTimer = null;
   context.cancel(() => process.stop());
   try {
     try { process.send({ event: 'user', message: { content: `TrioDock 只读任务\n\n${job.prompt}` } }); } catch {}
     const info = await process.done;
-    if (info.code !== 0 || result?.status !== 'SUCCESS' || blocked) {
+    const succeeded = result?.status === 'SUCCESS' && !blocked;
+    if ((!succeeded && info.code !== 0) || !succeeded) {
       throw new Error(result?.error || info.diagnostic || `Antigravity 提前退出（${result?.status || info.code || info.signal}）`);
     }
     context.session(result.conversation_id);
     context.resumeSupport?.(true, 'stream-json');
     return result.response || output;
   } finally {
+    if (resultTimer) clearTimeout(resultTimer);
     try { process.end(); } catch {}
-    await process.stop().catch(() => {});
+    await Promise.resolve(process.stop?.()).catch(() => {});
   }
 }
