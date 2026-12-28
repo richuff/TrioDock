@@ -138,12 +138,18 @@ export function computeSessionTelemetry({ agent, turns = [], nativeTelemetry = n
         const durMs = Number.isFinite(c?.durationMs) && c.durationMs >= 150
           ? c.durationMs
           : (Number.isFinite(tel?.durationMs) && tel.durationMs >= 150 ? tel.durationMs : null);
-        const genMs = streamMs || apiMs || durMs;
-        if (exactOut && genMs) {
-          throughputTps = exactOut / (genMs / 1000);
+        const totalGenMs = apiMs || durMs;
+        const rawStreamTps = exactOut && streamMs ? exactOut / (streamMs / 1000) : null;
+        if (exactOut && totalGenMs && (rawStreamTps === null || rawStreamTps > 600)) {
+          throughputTps = exactOut / (totalGenMs / 1000);
           throughputEstimated = false;
           lastTurnOutputTokens = exactOut;
-          lastTurnGenMs = genMs;
+          lastTurnGenMs = totalGenMs;
+        } else if (exactOut && streamMs && rawStreamTps !== null && rawStreamTps <= 600) {
+          throughputTps = rawStreamTps;
+          throughputEstimated = false;
+          lastTurnOutputTokens = exactOut;
+          lastTurnGenMs = streamMs;
         } else if (estOut && estOut >= 4 && streamMs) {
           throughputTps = estOut / (streamMs / 1000);
           throughputEstimated = true;

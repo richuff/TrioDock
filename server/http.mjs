@@ -22,7 +22,7 @@ const MIME_TYPES = {
 };
 
 const COOKIE_NAME = 'triodock_token';
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const ALLOWED_WEB_ACTIONS = new Set([
   'readFile', 'listWorkspaceFiles', 'openPath', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
   'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory',
@@ -30,10 +30,10 @@ const ALLOWED_WEB_ACTIONS = new Set([
   'workspaceSharing', 'removeWorkspace', 'pickExecutable', 'route', 'preferences', 'claudeKey',
   'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin',
   'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported',
-  'cancel', 'retry', 'approve', 'pickAttachments', 'pasteAttachment', 'claudeModels', 'antigravityModels',
+  'cancel', 'retry', 'approve', 'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels',
   'codexModels', 'opencodeModels', 'codebuddyModels', 'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff',
   'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy',
-  'balances', 'balance',
+  'balances', 'balance', 'contextStats',
   'hubSnapshot', 'hubCheckin', 'hubCreateTask', 'hubClaimTask', 'hubReportProgress',
   'hubFinishTask', 'hubUpdateTask', 'hubDeleteTask', 'hubClearOffline',
 ]);

@@ -521,3 +521,151 @@ test('fetchAntigravityBalance prioritizes Gemini quota over lower Claude/GPT quo
   assert.match(res.bars[0].label, /Gemini.*5小时/);
   assert.match(res.bars[1].label, /Gemini.*每周/);
 });
+
+test('collectContextStats aggregates multi-engine local logs, redacts paths, and supports full agy-context parity', async () => {
+  const { collectContextStats, getModelPrice, redactPath } = await import('../desktop/context-stats.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'triodock-ctx-stats-'));
+  try {
+    assert.equal(redactPath(`${home}\\Myscript\\app.js`, home), '~/Myscript/app.js');
+    assert.equal(getModelPrice('gemini-2.5-pro').input, 1.25);
+
+    const skillDir = join(home, '.gemini', 'config', 'plugins', 'demo-plugin', 'skills', 'demo-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), '# Demo Skill');
+
+    const now = Date.now();
+    const t0 = new Date(now - 20_000).toISOString();
+    const t1 = new Date(now - 10_000).toISOString();
+    const t2 = new Date(now - 4_000).toISOString();
+    const agyLogDir = join(home, '.gemini', 'antigravity', 'brain', 'sess-agy-1', '.system_generated', 'logs');
+    mkdirSync(agyLogDir, { recursive: true });
+    writeFileSync(join(agyLogDir, 'transcript_full.jsonl'), [
+      JSON.stringify({ type: 'USER_INPUT', step_index: 1, created_at: t0, content: '检查代码结构' }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE', source: 'MODEL', step_index: 2, created_at: t1,
+        model: 'gemini-2.5-pro', input_tokens: 1000, cache_read_tokens: 9000, output_tokens: 250,
+        content: '正在分析', thinking: '先读取入口文件',
+        tool_calls: [
+          { name: 'read_file', args: { Path: `${home}\\demo\\index.js` } },
+          { name: 'read_file', args: { Path: `${skillDir}\\SKILL.md` } },
+          { name: 'edit_file', args: { Path: `${home}\\demo\\index.js`, Target: 'const a = 1;', Replacement: 'const a = 2;', StartLine: 10 } },
+          { name: 'run_command', args: { CommandLine: 'npm test' } },
+        ],
+      }),
+      JSON.stringify({
+        type: 'GENERIC', step_index: 3, created_at: t2, status: 'OK',
+        content: `Created At: ${t1}\nCompleted At: ${t2}\nTask Description: npm test\nAll 5 tests passed\nCommand exited with code 0`,
+      }),
+      JSON.stringify({ type: 'CHECKPOINT', step_index: 4, created_at: new Date(now - 1000).toISOString(), content: 'compacted' }),
+    ].join('\n'));
+
+    const claudeDir = join(home, '.claude', 'projects', 'p1');
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(join(claudeDir, 'sess-claude-1.jsonl'), [
+      JSON.stringify({ type: 'user', cwd: `${home}\\demo`, timestamp: t0, message: { content: '修 bug' } }),
+      JSON.stringify({
+        type: 'assistant', timestamp: t1,
+        message: {
+          id: 'm1', model: 'claude-sonnet-4-6',
+          content: [
+            { type: 'text', text: '已定位' },
+            { type: 'tool_use', id: 'tu1', name: 'Edit', input: { file_path: `${home}\\demo\\fix.ts`, old_string: 'old()', new_string: 'fixed()' } },
+            { type: 'tool_use', id: 'tu2', name: 'Bash', input: { command: 'git status' } },
+          ],
+          usage: { input_tokens: 500, cache_read_input_tokens: 4500, output_tokens: 100 },
+        },
+      }),
+      JSON.stringify({
+        type: 'user', timestamp: t2,
+        message: { content: [{ type: 'tool_result', tool_use_id: 'tu2', content: 'On branch main' }] },
+      }),
+    ].join('\n'));
+
+    const cbDir = join(home, '.codebuddy', 'projects', 'd-demo');
+    mkdirSync(cbDir, { recursive: true });
+    writeFileSync(join(cbDir, 'cb-sess-1.jsonl'), [
+      JSON.stringify({ type: 'message', role: 'user', timestamp: now - 15_000, cwd: `${home}\\demo`, content: [{ type: 'input_text', text: '清理 CUDA 11.1' }] }),
+      JSON.stringify({ type: 'reasoning', timestamp: now - 12_000, rawContent: [{ type: 'reasoning_text', text: '先检查环境变量' }] }),
+      JSON.stringify({
+        type: 'function_call', name: 'PowerShell', callId: 'call-1', timestamp: now - 11_000,
+        arguments: JSON.stringify({ command: 'pwsh -Command Get-Item env:CUDA_PATH' }),
+        message: { usage: { input_tokens: 10000, output_tokens: 200, total_tokens: 10200, cache_read_input_tokens: 8000 } },
+        providerData: {
+          messageId: 'cb-m1', stepSeq: 1, model: 'hy4.1-flash-free',
+          rawUsage: { prompt_tokens: 10000, completion_tokens: 200, cache_read_input_tokens: 8000, completion_thinking_tokens: 80, credit: 0, model_calls: [{ duration_ms: 4000, time_to_first_token_ms: 1500 }] },
+        },
+      }),
+      JSON.stringify({ type: 'function_call_result', name: 'PowerShell', callId: 'call-1', status: 'completed', timestamp: now - 9_500, output: { type: 'text', text: 'CUDA_PATH=D:\\CUDA' } }),
+      JSON.stringify({
+        type: 'function_call', name: 'Edit', callId: 'call-2', timestamp: now - 8_000,
+        arguments: JSON.stringify({ file_path: `${home}\\demo\\switch.ps1`, old_string: 'v11.1', new_string: 'v12.8' }),
+        providerData: { messageId: 'cb-m2', stepSeq: 2, model: 'hy4.1-flash-free', usage: { input_tokens: 12000, output_tokens: 300, cache_read_input_tokens: 10000 } },
+      }),
+      JSON.stringify({ type: 'function_call_result', name: 'Edit', callId: 'call-2', status: 'completed', timestamp: now - 7_900, output: { type: 'text', text: 'ok' } }),
+    ].join('\n'));
+
+    const agg = collectContextStats({ home, days: 7, force: true });
+    assert.equal(agg.totals.sessions, 3);
+    assert.equal(agg.totals.inputTokens, 1500 + 4000);
+    assert.equal(agg.totals.cacheReadTokens, 13500 + 18000);
+    assert.equal(agg.totals.outputTokens, 350 + 500);
+    assert.ok(agg.totals.estCostUSD > 0);
+    assert.ok(typeof agg.dataHash === 'string' && agg.dataHash.length > 0);
+    assert.equal(agg.byEngine.antigravity.sessions, 1);
+    assert.equal(agg.byEngine.claude.sessions, 1);
+    assert.equal(agg.byEngine.codebuddy.sessions, 1);
+    assert.equal(agg.byEngine.codebuddy.tokens, 4500);
+    assert.equal(agg.byEngine.codebuddy.cache, 18000);
+    assert.equal(agg.toolUsage.read_file, 2);
+    assert.equal(agg.toolUsage.PowerShell, 1);
+    assert.equal(agg.fileTypes.JavaScript, 1);
+    assert.equal(agg.fileTypes.TypeScript, 1);
+    assert.equal(agg.fileTypes.Shell, 1);
+    assert.equal(agg.skills['demo-skill'], 1);
+    assert.ok(agg.installedSkills.some(s => s.name === 'demo-skill' && s.plugin === 'demo-plugin'));
+    assert.equal(agg.programCounts.npm, 1);
+    assert.equal(agg.programCounts.git, 1);
+    assert.equal(agg.programCounts.pwsh, 1);
+    assert.ok(agg.execSummary.total >= 3);
+    assert.ok(Array.isArray(agg.sessions[0].workspace));
+
+    const cbDetail = collectContextStats({ home, engine: 'codebuddy', sessionId: 'native-codebuddy-cb-sess-1', force: true });
+    assert.equal(cbDetail.session?.id, 'cb-sess-1');
+    assert.equal(cbDetail.session.tokens.input, 4000);
+    assert.equal(cbDetail.session.tokens.cache, 18000);
+    assert.equal(cbDetail.session.tokens.output, 500);
+    assert.equal(cbDetail.session.tokens.costUSD, 0);
+    assert.equal(cbDetail.session.stepRecords.length, 2);
+    assert.equal(cbDetail.session.stepRecords[0].ttft, 1.5);
+    assert.equal(cbDetail.session.stepRecords[0].durSec, 4);
+    assert.equal(cbDetail.session.stepRecords[0].ctxT, 10000);
+    assert.equal(cbDetail.session.stepRecords[0].cachePct, 80);
+    assert.equal(cbDetail.session.fileChanges.length, 1);
+    assert.deepEqual(cbDetail.session.fileChanges[0].changes.removed, ['v11.1']);
+    assert.deepEqual(cbDetail.session.fileChanges[0].changes.added, ['v12.8']);
+    assert.equal(cbDetail.session.execRecords.length, 1);
+    assert.equal(cbDetail.session.execRecords[0].prog, 'pwsh');
+    assert.ok(cbDetail.session.context.used === 12000);
+
+    const detail = collectContextStats({ home, engine: 'antigravity', sessionId: 'sess-agy-1', force: true });
+    assert.equal(detail.session?.id, 'sess-agy-1');
+    assert.ok(detail.session.contextEvents.length >= 2);
+    assert.equal(detail.session.fileOps[0].path, '~/demo/index.js');
+    assert.equal(detail.session.fileChanges.length, 1);
+    assert.deepEqual(detail.session.fileChanges[0].changes.removed, ['const a = 1;']);
+    assert.deepEqual(detail.session.fileChanges[0].changes.added, ['const a = 2;']);
+    assert.equal(detail.session.fileChanges[0].lineStart, 10);
+    assert.equal(detail.session.stepRecords.length, 2);
+    assert.equal(detail.session.stepRecords[1].model, 'Compact');
+
+    const nativeDetail = collectContextStats({ home, engine: 'claude', sessionId: 'native-claude-sess-claude-1', force: true });
+    assert.equal(nativeDetail.session?.id, 'sess-claude-1');
+    assert.equal(nativeDetail.session.fileChanges.length, 1);
+    assert.deepEqual(nativeDetail.session.fileChanges[0].changes.added, ['fixed()']);
+    assert.equal(nativeDetail.session.execRecords[0].prog, 'git');
+    assert.match(nativeDetail.session.execRecords[0].output, /On branch main/);
+    assert.equal(nativeDetail.session.stepRecords.length, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

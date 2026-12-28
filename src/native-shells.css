@@ -1056,11 +1056,11 @@ main,
   color: var(--subtle);
 }
 
-/* Ensure welcome-stage never clips downward-opening popovers */
+/* Ensure welcome-stage never clips top hero or downward-opening popovers */
 .conversation-content.is-welcome .welcome-stage {
-  justify-content: center;
+  justify-content: safe center;
   padding-top: 24px;
-  padding-bottom: 120px;
+  padding-bottom: 96px;
 }
 /* --- History Buckets (Scheduled Tasks / Empty Projects / System Noise) --- */
 .sidebar-bucket {

@@ -108,7 +108,7 @@ export async function authenticateWeb(token: string) {
   return true;
 }
 
-function browserPickTextFiles(): Promise<Array<{ name: string; text: string }>> {
+function browserPickTextFiles(): Promise<Array<Record<string, any>>> {
   return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -121,9 +121,21 @@ function browserPickTextFiles(): Promise<Array<{ name: string; text: string }>> 
       }
       try {
         const items = await Promise.all(files.map(async file => {
+          if (/^image\/(png|jpeg|jpg|gif|webp|bmp)$/i.test(file.type)) {
+            if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name} 图片超过 10MB 限制`);
+            const dataUrl = await new Promise<string>((res, rej) => {
+              const reader = new FileReader();
+              reader.onload = () => res(String(reader.result || ''));
+              reader.onerror = () => rej(new Error(`读取 ${file.name} 失败`));
+              reader.readAsDataURL(file);
+            });
+            const comma = dataUrl.indexOf(',');
+            const dataBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+            return invokeWeb('saveImageAttachment', { name: file.name, mimeType: file.type, dataBase64 });
+          }
           if (file.size > 49152) throw new Error(`${file.name} 超过文本附件大小限制`);
           const text = await file.text();
-          if (!text.trim() || text.includes('\0')) throw new Error(`${file.name} 不是可用的文本附件`);
+          if (!text.trim() || text.includes('\0')) throw new Error(`${file.name} 不是可用的文本或图片附件`);
           return { name: file.name, text };
         }));
         resolve(items);

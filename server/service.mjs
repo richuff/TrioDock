@@ -1,6 +1,6 @@
 import { homedir, tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join, basename, parse, relative, isAbsolute } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { z } from 'zod';
@@ -18,6 +18,7 @@ import { nativeTranscriptSeed, mergeNativeHistory, readClaudeExport, readNativeC
 import { Scheduler, taskReview } from '../desktop/scheduler.mjs';
 import { Store, activeStates, agents } from '../desktop/store.mjs';
 import { createBalanceService } from '../desktop/usage.mjs';
+import { collectContextStats } from '../desktop/context-stats.mjs';
 import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
 
 const agentId = z.enum(agents);
@@ -799,25 +800,67 @@ export function createTrioDockService({
       return JSON.stringify({ mcpServers: { triodock: data } }, null, 2);
     },
     pickAttachments: async () => {
-      if (!platform.pickFiles) throw new Error('请在浏览器中使用文件选择器添加文本附件');
-      const filePaths = await platform.pickFiles({ title: '添加文本附件', multi: true });
+      if (!platform.pickFiles) throw new Error('请在浏览器中使用文件选择器添加附件');
+      const filePaths = await platform.pickFiles({ title: '添加文件或图片附件', multi: true });
       if (!filePaths?.length) return [];
       if (filePaths.length > 8) throw new Error('一次最多选择 8 个附件');
-      return Promise.all(filePaths.map(async path => {
-        const name = basename(path);
-        if (!(await stat(path)).isFile()) throw new Error('请选择文件');
-        const file = await open(path, 'r');
+      const imgMimes = {
+        '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+        '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
+      };
+      const attachDir = join(dataDir, 'attachments');
+      return Promise.all(filePaths.map(async filePath => {
+        const name = basename(filePath);
+        const st = await stat(filePath);
+        if (!st.isFile()) throw new Error('请选择文件');
+        const ext = parse(name).ext.toLowerCase();
+        if (imgMimes[ext]) {
+          if (st.size > 10 * 1024 * 1024) throw new Error(name + ' 图片超过 10MB 限制');
+          const buffer = await readFile(filePath);
+          await mkdir(attachDir, { recursive: true });
+          const savedPath = join(attachDir, `${randomUUID()}${ext}`);
+          await writeFile(savedPath, buffer);
+          const mimeType = imgMimes[ext];
+          const dataUrl = buffer.length <= 2 * 1024 * 1024
+            ? `data:${mimeType};base64,${buffer.toString('base64')}`
+            : '';
+          return { name, kind: 'image', mimeType, path: savedPath, size: buffer.length, dataUrl };
+        }
+        const file = await open(filePath, 'r');
         try {
           const buffer = Buffer.alloc(49153);
           const { bytesRead } = await file.read(buffer);
           if (bytesRead === buffer.length) throw new Error(name + ' 超过文本附件大小限制');
           let text;
           try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead)); }
-          catch { throw new Error(name + ' 需要使用 UTF-8 文本格式'); }
+          catch { throw new Error(name + ' 需要使用 UTF-8 文本格式或常见图片格式'); }
           if (!text.trim() || text.includes('\0')) throw new Error(name + ' 不是可用的文本附件');
           return { name, text };
         } finally { await file.close(); }
       }));
+    },
+    saveImageAttachment: async payload => {
+      const data = z.object({
+        name: z.string().trim().max(180).optional(),
+        mimeType: z.string().trim().regex(/^image\/(png|jpeg|jpg|gif|webp|bmp)$/i),
+        dataBase64: z.string().min(4).max(14_000_000),
+      }).parse(payload);
+      const mime = data.mimeType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : data.mimeType.toLowerCase();
+      const extMap = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/bmp': '.bmp' };
+      const ext = extMap[mime] || '.png';
+      const rawName = (data.name || `粘贴图片-${Date.now()}${ext}`).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+      const name = parse(rawName).ext ? rawName : `${rawName}${ext}`;
+      const buffer = Buffer.from(data.dataBase64, 'base64');
+      if (!buffer.length) throw new Error('图片内容为空');
+      if (buffer.length > 10 * 1024 * 1024) throw new Error('图片超过 10MB 限制');
+      const attachDir = join(dataDir, 'attachments');
+      await mkdir(attachDir, { recursive: true });
+      const savedPath = join(attachDir, `${randomUUID()}${ext}`);
+      await writeFile(savedPath, buffer);
+      const dataUrl = buffer.length <= 2 * 1024 * 1024
+        ? `data:${mime};base64,${buffer.toString('base64')}`
+        : '';
+      return { name, kind: 'image', mimeType: mime, path: savedPath, size: buffer.length, dataUrl };
     },
     pasteAttachment: async () => {
       if (!platform.clipboardRead) throw new Error('请在浏览器中使用粘贴读取剪贴板');
@@ -1038,7 +1081,15 @@ export function createTrioDockService({
           fileStat = await stat(resolved).catch(() => null);
           if (!fileStat || !fileStat.isFile()) return null;
         }
-        const safeReal = await isPathWithinAuthorizedWorkspaces(resolved, workspaceId);
+        const attachRoot = await realpath(join(dataDir, 'attachments')).catch(() => null);
+        const safeAttach = attachRoot
+          ? await realpath(resolved).then(r => {
+              const normRoot = attachRoot.toLowerCase();
+              const normR = r.toLowerCase();
+              return (normR.startsWith(`${normRoot}\\`) || normR.startsWith(`${normRoot}/`)) ? r : null;
+            }).catch(() => null)
+          : null;
+        const safeReal = (await isPathWithinAuthorizedWorkspaces(resolved, workspaceId)) || safeAttach;
         if (!safeReal) return null;
         resolved = safeReal;
 
@@ -1087,6 +1138,7 @@ export function createTrioDockService({
     // Multi-agent balance & quota RPCs
     balances: options => balanceService.getAll({ force: Boolean(options?.force) }),
     balance: (agent, force) => balanceService.getOne(agentId.parse(agent), { force: Boolean(force) }),
+    contextStats: options => collectContextStats(options && typeof options === 'object' ? options : {}),
     // Multi-agent Progress Hub RPCs
     hubSnapshot: workspaceFilter => hub.snapshot(workspaceFilter),
     hubCheckin: input => hub.checkin({ agent: 'user' }, input),

@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeftRight, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
+  ArrowLeftRight, BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
   FolderOpen, Image as ImageIcon, Search, X,
 } from 'lucide-react';
 import { formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
 import { FilePreview } from './FilePreview';
 import { HandoffPanel } from './HandoffPopover';
+import { ContextSidebarPane } from './ContextOverview';
 
 function patchFiles(text) {
   if (!text) return [];
@@ -218,11 +219,12 @@ export function ConversationChanges({
   previewFile,
   onSelectFile,
   onClearPreview,
-  section = 'review',
+  section = 'context',
   onSectionChange,
   changeCount = 0,
   handoffProps,
   directoryProps,
+  contextProps,
 }) {
   const activeTurn = turns.find(turn => turn.id === selectedTurn) || turns.findLast(turn => turn.files.length) || turns.at(-1);
   const [selection, setSelection] = useState(null);
@@ -291,6 +293,16 @@ export function ConversationChanges({
         <button
           type="button"
           role="tab"
+          aria-selected={activeSection === 'context'}
+          className={`right-sidebar-tab${activeSection === 'context' ? ' active' : ''}`}
+          onClick={() => onSectionChange?.('context')}
+        >
+          <BarChart3 size={13} aria-hidden="true" />
+          <span>上下文</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeSection === 'handoff'}
           className={`right-sidebar-tab${activeSection === 'handoff' ? ' active' : ''}`}
           onClick={() => onSectionChange?.('handoff')}
@@ -314,6 +326,16 @@ export function ConversationChanges({
         <X size={15} />
       </button>
     </div>
+
+    {activeSection === 'context' && contextProps && (
+      <ContextSidebarPane
+        visible={visible && activeSection === 'context'}
+        engine={contextProps.engine}
+        sessionId={contextProps.sessionId}
+        onOpenOverview={contextProps.onOpenOverview}
+        onPreviewFile={contextProps.onPreviewFile}
+      />
+    )}
 
     {activeSection === 'handoff' && handoffProps && (
       <HandoffPanel {...handoffProps} />

@@ -58,7 +58,7 @@ export function FilePreview({ file, activeWorkspace }) {
       setData({
         loading: false,
         content: virtualContent,
-        dataUrl: '',
+        dataUrl: file?.dataUrl || '',
         resolvedPath: filePath,
         fromDisk: false,
         fromAttachment: true,

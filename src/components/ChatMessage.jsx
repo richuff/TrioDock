@@ -19,13 +19,16 @@ function formatAttachmentSize(text) {
 
 function parseUserAttachments(raw) {
   const source = String(raw || '');
-  const re = /\n?\n?\[附件 ([^\]]+)\]\n([\s\S]*?)\n\[附件结束\]/g;
   const attachments = [];
-  const body = source.replace(re, (_match, name, content) => {
-    attachments.push({ name: name.trim(), content });
+  let body = source.replace(/\n?\n?\[附件 ([^\]]+)\]\n([\s\S]*?)\n\[附件结束\]/g, (_match, name, content) => {
+    attachments.push({ name: name.trim(), content, kind: 'text' });
     return '';
-  }).trim();
-  return { body, attachments };
+  });
+  body = body.replace(/\n?\n?\[图片 ([^\]]+)\]\n路径:\s*([^\n]+)\n\[图片结束\]/g, (_match, name, path) => {
+    attachments.push({ name: name.trim(), path: path.trim(), content: '', kind: 'image' });
+    return '';
+  });
+  return { body: body.trim(), attachments };
 }
 
 export const ChatMessage = memo(function ChatMessage({ role, name, text, copy, onEdit, onResend, children, streaming, agent }) {
@@ -65,12 +68,14 @@ export const ChatMessage = memo(function ChatMessage({ role, name, text, copy, o
                 className="message-attachment-chip"
                 title={`在侧边栏预览附件：${item.name}`}
                 onClick={() => window.dispatchEvent(new CustomEvent('triodock:open-preview', {
-                  detail: { path: item.name, content: item.content, virtual: true },
+                  detail: item.kind === 'image'
+                    ? { path: item.path || item.name, virtual: false }
+                    : { path: item.name, content: item.content, virtual: true },
                 }))}
               >
                 {attachmentIcon(item.name)}
                 <span className="attachment-name">{item.name}</span>
-                <small className="attachment-size">{formatAttachmentSize(item.content)}</small>
+                <small className="attachment-size">{item.kind === 'image' ? '图片' : formatAttachmentSize(item.content)}</small>
                 <Eye size={12} className="attachment-preview-icon" aria-hidden="true" />
               </button>
             ))}
@@ -114,7 +119,6 @@ export const ChatMessage = memo(function ChatMessage({ role, name, text, copy, o
           <RenderedMarkdown diagrams={!streaming}>{text}</RenderedMarkdown>
         </div>
       )}
-      {streaming && <span className="chat-streaming-cursor" aria-hidden="true" />}
       {children}
       {text && copy && (
         <div className="chat-message-actions" role="toolbar" aria-label="回复操作">

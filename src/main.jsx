@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, Bell, Check, CheckCheck, ChevronRight,
+  Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, BarChart3, Bell, Check, CheckCheck, ChevronRight,
   CircleHelp, Clock3, Code2, Command, Copy, Download, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
   Layers3, Link2, ListTree, Minus, PanelRight, Plus, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
   Terminal, Workflow, X,
 } from 'lucide-react';
 import { api, authenticateWeb, isDesktop } from './client/api';
 import { ProgressBoard } from './components/ProgressBoard';
+import { AutoCompactToast, ContextHomeWidget, ContextOverview } from './components/ContextOverview';
 import { ProtocolDetails } from './components/ProtocolDetails.jsx';
 import { PanelLeft, Search, BookOpen } from 'lucide-react';
 import { ClaudeView } from './views/ClaudeView';
@@ -64,6 +65,7 @@ import './richuff-theme.css';
 import './workbench.css';
 import './chat-controls.css';
 import './board.css';
+import './context-panel/agy-context.css';
 import './native-shells.css';
 import './floral-themes.css';
 import './motion.css';
@@ -100,7 +102,7 @@ const agentHelp = {
   opencode: { mode: 'OpenCode CLI', intro: '极简终端原生编程 Agent，自动导入 ~/.local/share/opencode 历史并支持多模型切换。', setup: '在设置中扫描或选择 opencode.exe 后即可使用（复用本机 OpenCode 配置）。' },
   codebuddy: { mode: 'CodeBuddy CLI', intro: '腾讯 CodeBuddy 编程助手，兼容流式 JSON 会话与 ~/.codebuddy 历史导入。', setup: '在设置中扫描或选择 CodeBuddy CLI 后即可使用（复用本机 CodeBuddy 配置）。' },
 };
-const pages = { board: ['进度看板', LayoutGrid], flow: ['工作流', Workflow], agents: ['Agent', Activity], inbox: ['收件箱', Inbox], settings: ['设置', Settings2] };
+const pages = { board: ['进度看板', LayoutGrid], stats: ['上下文总览', BarChart3], flow: ['工作流', Workflow], agents: ['Agent', Activity], inbox: ['收件箱', Inbox], settings: ['设置', Settings2] };
 const states = {
   blocked: ['等待上游', 'neutral'], gate: ['待确认方案', 'gold'], skipped: ['已跳过', 'neutral'],
   queued: ['排队中', 'neutral'], running: ['执行中', 'green'], approval: ['待审批', 'gold'], stopping: ['正在取消', 'neutral'],
@@ -1149,7 +1151,11 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     const knowledge = agent === 'claude' && useKnowledge && files.length && !effectiveHandoff && !desktopTransfer
       ? '\n\n请参考当前工程中的文件：\n' + files.join('\n') : '';
     const attached = includeAttachments
-      ? attachments.map(({ name, text }) => '\n\n[附件 ' + name + ']\n' + text + '\n[附件结束]').join('')
+      ? attachments.map(item => (
+          item.kind === 'image' && item.path
+            ? `\n\n[图片 ${item.name}]\n路径: ${item.path}\n[图片结束]`
+            : '\n\n[附件 ' + item.name + ']\n' + item.text + '\n[附件结束]'
+        )).join('')
       : '';
     const prompt = message + knowledge + attached;
     const title = (message.split(/\r?\n/)[0] || (includeAttachments ? attachments[0]?.name : '') || '新对话').slice(0, 100);
@@ -1351,6 +1357,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             path: e.detail.path,
             line: e.detail.line || null,
             content: e.detail.content,
+            dataUrl: e.detail.dataUrl || '',
             virtual: Boolean(e.detail.virtual),
             nonce: Date.now(),
           },
@@ -1912,7 +1919,48 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               : agent === 'opencode' ? '输入命令或任务，由 OpenCode 直接分析与修改代码…'
               : agent === 'codebuddy' ? '让 CodeBuddy 帮你编写、解释或修复代码…'
               : '描述任务，由 Antigravity 规划、实现与验证…')}
-          value={view.prompt} maxLength={12000} onChange={event => { saveDraft(draftKey, event.target.value); change({ prompt: event.target.value }); }} onKeyDown={event => {
+          value={view.prompt} maxLength={12000} onChange={event => { saveDraft(draftKey, event.target.value); change({ prompt: event.target.value }); }} onPaste={event => {
+            const items = Array.from(event.clipboardData?.items || []);
+            const imgFiles = items
+              .filter(it => it.kind === 'file' && /^image\/(png|jpeg|jpg|gif|webp|bmp)$/i.test(it.type))
+              .map(it => it.getAsFile())
+              .filter(Boolean);
+            if (!imgFiles.length) return;
+            event.preventDefault();
+            if (attachments.length + imgFiles.length > 8) {
+              ruiToast.warning('一条消息最多添加 8 个附件');
+              return;
+            }
+            void (async () => {
+              const saved = [];
+              for (const file of imgFiles) {
+                if (file.size > 10 * 1024 * 1024) {
+                  ruiToast.warning(`${file.name || '图片'} 超过 10MB 限制`);
+                  continue;
+                }
+                const dataUrl = await new Promise((resolve, reject) => {
+                  const reader = new FileReader();
+                  reader.onload = () => resolve(String(reader.result || ''));
+                  reader.onerror = () => reject(new Error('读取剪贴板图片失败'));
+                  reader.readAsDataURL(file);
+                });
+                const comma = dataUrl.indexOf(',');
+                const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+                if (!base64) continue;
+                const mimeType = file.type || 'image/png';
+                const ext = mimeType.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+                const res = await api.saveImageAttachment({
+                  name: file.name && file.name !== 'image.png' ? file.name : `粘贴图片-${Date.now()}.${ext}`,
+                  mimeType,
+                  dataBase64: base64,
+                });
+                if (res) saved.push(res);
+              }
+              if (saved.length) {
+                change({ attachments: [...attachments, ...saved] });
+              }
+            })().catch(err => ruiToast.error(err?.message || '粘贴图片失败'));
+          }} onKeyDown={event => {
             if (slashMatch && slashItems.length > 0 && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               if (event.key === 'ArrowDown') { event.preventDefault(); setSlashIndex(i => (i + 1) % slashItems.length); return; }
               if (event.key === 'ArrowUp') { event.preventDefault(); setSlashIndex(i => (i - 1 + slashItems.length) % slashItems.length); return; }
@@ -1974,6 +2022,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           ready={connection.automatic} antigravityReady={snapshot.connections.antigravity.automatic}
           executor={connection.cli}
           telemetry={composerTelemetry}
+          onOpenContext={() => change({ changesOpen: true, rightSidebarTab: 'context' })}
           draftBudget={draftBudget}
           running={Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping')}
           stopping={job?.state === 'stopping'}
@@ -2168,6 +2217,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             </div>
           </div>}
         </div>
+        <ContextHomeWidget engine={agent} onOpenOverview={() => onNav('stats')} />
         <div className="welcome-composer-wrap">
           {composerElement}
           {agent === 'codex' ? <div className="codex-quick-grid">
@@ -2220,9 +2270,19 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           onSelectFile={changeFile => change({ changeFile, changePreview: null })}
           activeWorkspace={activeWorkspace}
           loading={nativeDiffs.id === native?.id && nativeDiffs.loading}
-          section={view.rightSidebarTab || 'review'}
+          section={view.rightSidebarTab || 'context'}
           onSectionChange={rightSidebarTab => change({ rightSidebarTab })}
           changeCount={changeCount}
+          contextProps={{
+            engine: agent,
+            sessionId: (native?.sessionId || native?.id || job?.sessionId || job?.id || ''),
+            onOpenOverview: () => onNav('stats'),
+            onPreviewFile: filePath => change({
+              changesOpen: true,
+              rightSidebarTab: 'review',
+              changePreview: { path: filePath, nonce: Date.now() },
+            }),
+          }}
           handoffProps={{
             agent,
             target,
@@ -2268,6 +2328,14 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         />
       </div>
     </div>
+    <AutoCompactToast
+      agent={agent}
+      sessionId={native?.sessionId || native?.id || job?.sessionId || job?.id || ''}
+      modelLabel={[catalogModel?.label || modelId || '', effectiveEffort || ''].filter(Boolean).join(' ')}
+      busy={Boolean(job && inProgress.includes(job.state))}
+      hasDraft={Boolean((view.prompt || '').trim())}
+      onRunCompact={() => submit(null, '/compact', { allowHandoff: false, includeAttachments: false, clearComposer: false })}
+    />
   </section>;
 }
 
@@ -2758,6 +2826,7 @@ function App() {
       <main key={page}>
         {agent && <AgentWorkspace agent={agent} snapshot={snapshot} view={agentView} change={(patch, scope) => changeAgentView(agent, patch, scope)} perform={perform} openSettings={() => onNav('settings')} onNav={onNav} onToggleTheme={toggleTheme} onSelect={select} collapsed={collapsed} toggleSidebar={toggleSidebar} balance={balances[agent]} balanceLoading={Boolean(balanceLoading[agent] || balanceLoading.all)} refreshBalance={refreshBalance} onOptimisticJob={upsertJob} />}
         {page === 'board' && <ProgressBoard snapshot={snapshot} workspace={workspace} perform={perform} onClearWorkspace={() => onNav('board', '')} />}
+        {page === 'stats' && <ContextOverview snapshot={snapshot} onOpenConversation={openConversation} />}
         {page === 'flow' && <WorkflowPage {...{ snapshot, workspace, perform, balances }} onCreate={initial => setForm({ initial })} onSelect={select} open={onNav} settings={() => onNav('settings')} />}
         {page === 'agents' && <section className="page"><div className="page-heading"><div><h1>Agent</h1><p>查看各 Agent 的连接、余额额度与当前执行情况。</p></div><Button icon={RotateCcw} disabled={Boolean(balanceLoading.all)} onClick={() => loadBalances(true)}>{balanceLoading.all ? '刷新中…' : '刷新全部余额'}</Button></div><AgentCards snapshot={snapshot} open={onNav} connect={connect} openSettings={() => onNav('settings')} balances={balances} />
           <div className="section-heading"><h2><Clock3 size={17} /> 最近任务</h2></div>{snapshot.jobs.length > 0 ? <Rows jobs={snapshot.jobs.slice(0, 30)} onSelect={select} /> : <div className="empty">暂无运行记录</div>}</section>}

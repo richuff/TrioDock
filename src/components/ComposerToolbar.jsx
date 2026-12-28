@@ -212,7 +212,7 @@ function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
 export function ComposerToolbar({
   agent, name, view, change, saveModel, savePermission, handoff, handoffWrite = false, workspace,
   antigravityReady, ready, executor, catalog, saving, canSend, perform,
-  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop, telemetry, draftBudget,
+  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop, telemetry, onOpenContext, draftBudget,
 }) {
   const [open, setOpen] = useState('');
   const [attaching, setAttaching] = useState(false);
@@ -280,7 +280,8 @@ export function ComposerToolbar({
         const picked = await getItems();
         const combined = [...attachments, ...(Array.isArray(picked) ? picked.filter(Boolean) : [])];
         if (combined.length > 8) throw new Error('一条消息最多添加 8 个附件');
-        if (combined.reduce((count, item) => count + String(item.text || '').length, 0) > 11000) throw new Error('附件文本过长，请缩短内容或分条发送');
+        const textLen = combined.reduce((count, item) => count + (item.kind === 'image' ? 0 : String(item.text || '').length), 0);
+        if (textLen > 11000) throw new Error('附件文本过长，请缩短内容或分条发送');
         change({ attachments: combined });
       });
     } finally { setAttaching(false); }
@@ -325,11 +326,12 @@ export function ComposerToolbar({
     {attachments.length > 0 && <div className="composer-attachments">
       {attachments.map((item, index) => {
         const ext = String(item.name || '').split('.').at(-1)?.toLowerCase() || '';
-        const isImg = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext);
+        const isImg = item.kind === 'image' || ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext);
         const isCode = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'py', 'go', 'rs', 'json', 'css', 'scss', 'html', 'htm', 'vue', 'java', 'c', 'cpp', 'sh', 'ps1', 'sql', 'yaml', 'yml', 'toml'].includes(ext);
-        const sizeLabel = String(item.text || '').length >= 1024
-          ? `${(String(item.text || '').length / 1024).toFixed(1)} KB`
-          : `${String(item.text || '').length} 字`;
+        const rawSize = item.kind === 'image' ? Number(item.size || 0) : String(item.text || '').length;
+        const sizeLabel = item.kind === 'image'
+          ? (rawSize >= 1024 * 1024 ? `${(rawSize / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(rawSize / 1024))} KB`)
+          : (rawSize >= 1024 ? `${(rawSize / 1024).toFixed(1)} KB` : `${rawSize} 字`);
         return (
           <span className="attachment-chip" key={`${item.name}:${index}`}>
             <button
@@ -337,10 +339,16 @@ export function ComposerToolbar({
               className="attachment-chip-open"
               title={`在侧边栏预览：${item.name}`}
               onClick={() => window.dispatchEvent(new CustomEvent('triodock:open-preview', {
-                detail: { path: item.name, content: item.text || '', virtual: true },
+                detail: item.kind === 'image'
+                  ? { path: item.path || item.name, dataUrl: item.dataUrl || '', virtual: !item.path || Boolean(item.dataUrl) }
+                  : { path: item.name, content: item.text || '', virtual: true },
               }))}
             >
-              {isImg ? <ImageIcon size={13} aria-hidden="true" /> : isCode ? <Code2 size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
+              {isImg && item.dataUrl
+                ? <img src={item.dataUrl} alt="" className="attachment-thumb" />
+                : isImg ? <ImageIcon size={13} aria-hidden="true" />
+                  : isCode ? <Code2 size={13} aria-hidden="true" />
+                    : <FileText size={13} aria-hidden="true" />}
               <span className="attachment-name">{item.name}</span>
               <small className="attachment-size">{sizeLabel}</small>
             </button>
@@ -363,7 +371,7 @@ export function ComposerToolbar({
           aria-expanded={open === 'attach'} aria-controls={open === 'attach' ? attachMenuId : undefined}
           disabled={saving || attaching} onClick={event => toggle('attach', event)}><Plus size={20} /></button>
         {open === 'attach' && <div id={attachMenuId} className="composer-popover" role="group" aria-label="附件操作">
-          <button type="button" onClick={() => attach(api.pickAttachments)}><FilePlus2 size={16} />添加文本文件</button>
+          <button type="button" onClick={() => attach(api.pickAttachments)}><FilePlus2 size={16} />添加文件 / 图片</button>
           <button type="button" onClick={() => attach(async () => [await api.pasteAttachment()])}><Clipboard size={16} />粘贴剪贴板文本</button>
           {knowledgeAvailable && <label><input type="checkbox" checked={!!view.useKnowledge} onChange={event => {
             const next = { useKnowledge: event.target.checked };
@@ -422,7 +430,15 @@ export function ComposerToolbar({
           tips.push(`累计缓存读：${cacheText}${detail}`);
         }
         return (
-          <div className="composer-telemetry" role="status" aria-live="off" title={tips.join(' · ')}>
+          <button
+            type="button"
+            className="composer-telemetry"
+            role="status"
+            aria-live="off"
+            title={`${tips.join(' · ')}（点击查看实时上下文详情）`}
+            onClick={() => onOpenContext?.()}
+            style={{ background: 'transparent', border: 0, padding: 0, cursor: onOpenContext ? 'pointer' : 'default' }}
+          >
             {ttftText && (
               <span className={`composer-tel-item is-ttft${telemetry.ttftLive ? ' is-live' : ''}`}>
                 <span className="composer-tel-label">首字</span>
@@ -441,7 +457,7 @@ export function ComposerToolbar({
                 <strong className="composer-tel-val">{cacheText}</strong>
               </span>
             )}
-          </div>
+          </button>
         );
       })()}
       <div className="composer-control composer-model">
