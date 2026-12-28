@@ -117,7 +117,8 @@ test('MCP transport enforces project sharing, deduplicates dispatch, and returns
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), [
     'agent_checkin', 'cancel_task', 'claim_task', 'delegate_task', 'delegate_to_antigravity',
     'delegate_to_claude', 'delegate_to_codebuddy', 'delegate_to_opencode', 'finish_task',
-    'list_hub_tasks', 'list_workspaces', 'report_progress', 'task_result', 'task_status',
+    'get_link_open_mode', 'list_hub_tasks', 'list_workspaces', 'open_browser_url',
+    'report_progress', 'task_result', 'task_status',
   ].sort());
   const call = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
   assert.deepEqual(JSON.parse(await call('list_workspaces', {})), [{ id: workspaceId, name: 'triodock-test' }]);

@@ -2,6 +2,7 @@ export type TrioDockApi = Record<string, any> & {
   mode: 'desktop' | 'web';
   subscribe: (callback: () => void) => () => void;
   onClaudeTerminal: (callback: (payload: any) => void) => () => void;
+  onOpenBrowser: (callback: (payload: any) => void) => () => void;
 };
 
 const desktopBridge = typeof window !== 'undefined' ? (window as any).triodock : undefined;
@@ -14,6 +15,7 @@ let reconnectAttempts = 0;
 let hadDisconnect = false;
 const changeListeners = new Set<() => void>();
 const terminalListeners = new Set<(payload: any) => void>();
+const browserListeners = new Set<(payload: any) => void>();
 
 function closeEventSource() {
   if (reconnectTimer) {
@@ -49,6 +51,14 @@ function ensureEventSource(forceReconnect = false) {
       for (const listener of terminalListeners) listener(payload);
     } catch {
       // Ignore malformed terminal chunk
+    }
+  });
+  source.addEventListener('open-browser', event => {
+    try {
+      const payload = JSON.parse((event as MessageEvent).data);
+      for (const listener of browserListeners) listener(payload);
+    } catch {
+      // Ignore malformed browser event
     }
   });
   source.onerror = () => {
@@ -206,6 +216,16 @@ function createWebApi(): TrioDockApi {
       ensureEventSource();
       return () => {
         terminalListeners.delete(callback);
+        sourceRefCount = Math.max(0, sourceRefCount - 1);
+        releaseEventSource();
+      };
+    },
+    onOpenBrowser(callback: (payload: any) => void) {
+      browserListeners.add(callback);
+      sourceRefCount += 1;
+      ensureEventSource();
+      return () => {
+        browserListeners.delete(callback);
         sourceRefCount = Math.max(0, sourceRefCount - 1);
         releaseEventSource();
       };

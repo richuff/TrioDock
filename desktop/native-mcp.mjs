@@ -46,14 +46,14 @@ function isOwnedByTrioDock(existing, format = 'standard') {
     const pointsToMcpScript = command.some(arg => typeof arg === 'string' && /[\\/]desktop[\\/]mcp\.mjs$/i.test(arg));
     const hasTrioEnv = object(existing.environment)
       && typeof existing.environment.TRIODOCK_PIPE === 'string'
-      && typeof existing.environment.TRIODOCK_MCP_TOKEN === 'string';
+      && (typeof existing.environment.TRIODOCK_MCP_TOKEN === 'string' || /triodock/i.test(existing.environment.TRIODOCK_PIPE));
     return pointsToMcpScript && hasTrioEnv;
   }
   const args = Array.isArray(existing.args) ? existing.args : [];
   const pointsToMcpScript = args.some(arg => typeof arg === 'string' && /[\\/]desktop[\\/]mcp\.mjs$/i.test(arg));
   const hasTrioEnv = object(existing.env)
     && typeof existing.env.TRIODOCK_PIPE === 'string'
-    && typeof existing.env.TRIODOCK_MCP_TOKEN === 'string';
+    && (typeof existing.env.TRIODOCK_MCP_TOKEN === 'string' || /triodock/i.test(existing.env.TRIODOCK_PIPE));
   return pointsToMcpScript && hasTrioEnv;
 }
 

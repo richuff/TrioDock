@@ -1,0 +1,314 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, X } from 'lucide-react';
+import { api, isDesktop } from '../client/api';
+
+const QUICK_LINKS = [
+  { label: 'localhost:3000', url: 'http://localhost:3000' },
+  { label: 'localhost:5173', url: 'http://localhost:5173' },
+  { label: 'localhost:8080', url: 'http://localhost:8080' },
+  { label: 'GitHub', url: 'https://github.com' },
+];
+
+export function normalizeBrowserUrl(raw) {
+  const input = String(raw || '').trim();
+  if (!input) return '';
+  if (/^https?:\/\//i.test(input)) {
+    try {
+      const u = new URL(input);
+      return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : '';
+    } catch {
+      return '';
+    }
+  }
+  if (/^(?:javascript|data|file|vbscript):/i.test(input)) return '';
+  if (/^(?:localhost|127\.0\.0\.1|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/|$)/i.test(input)) {
+    try { return new URL(`http://${input}`).href; } catch { return ''; }
+  }
+  if (/^[^\s]+\.[^\s]+/.test(input)) {
+    try { return new URL(`https://${input}`).href; } catch { return ''; }
+  }
+  return '';
+}
+
+export function SidebarBrowser({ visible, initialUrl, nonce }) {
+  const [url, setUrl] = useState(() => normalizeBrowserUrl(initialUrl) || '');
+  const [inputVal, setInputVal] = useState(() => normalizeBrowserUrl(initialUrl) || '');
+  const [loading, setLoading] = useState(false);
+  const [errorText, setErrorText] = useState('');
+  const [canBack, setCanBack] = useState(false);
+  const [canForward, setCanForward] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [zoomMode, setZoomMode] = useState(() => {
+    try { return localStorage.getItem('triodock:browser-zoom-mode') || 'fit'; } catch { return 'fit'; }
+  });
+  const [manualZoom, setManualZoom] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('triodock:browser-zoom'));
+      return Number.isFinite(n) && n >= 0.4 && n <= 1.5 ? n : 1;
+    } catch { return 1; }
+  });
+  const [stageWidth, setStageWidth] = useState(460);
+  const webviewRef = useRef(null);
+  const iframeRef = useRef(null);
+  const stageRef = useRef(null);
+  const lastNonceRef = useRef(null);
+  const lastUrlRef = useRef('');
+
+  const fitZoom = stageWidth >= 900 ? 1 : Math.max(0.55, Math.min(1, Math.round((stageWidth / 820) * 20) / 20));
+  const activeZoom = zoomMode === 'fit' ? fitZoom : manualZoom;
+
+  const setZoomPref = useCallback((mode, value) => {
+    setZoomMode(mode);
+    if (typeof value === 'number') setManualZoom(value);
+    try {
+      localStorage.setItem('triodock:browser-zoom-mode', mode);
+      if (typeof value === 'number') localStorage.setItem('triodock:browser-zoom', String(value));
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(entries => {
+      const w = entries[0]?.contentRect?.width;
+      if (w && w > 80) setStageWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [url, visible]);
+
+  useEffect(() => {
+    if (!isDesktop || !url) return;
+    const wv = webviewRef.current;
+    if (!wv || typeof wv.setZoomFactor !== 'function') return;
+    try { wv.setZoomFactor(activeZoom); } catch {}
+  }, [url, activeZoom]);
+
+  const navigate = useCallback((raw) => {
+    const next = normalizeBrowserUrl(raw);
+    if (!next) {
+      setErrorText('请输入有效的 http:// 或 https:// 网址');
+      return;
+    }
+    setErrorText('');
+    setInputVal(next);
+    if (next === url) {
+      if (isDesktop && webviewRef.current) {
+        try { webviewRef.current.reload(); } catch {}
+      } else {
+        setReloadTick(t => t + 1);
+      }
+      return;
+    }
+    setUrl(next);
+  }, [url]);
+
+  useEffect(() => {
+    if (!initialUrl) return;
+    if (nonce !== undefined ? nonce === lastNonceRef.current : initialUrl === lastUrlRef.current) return;
+    lastNonceRef.current = nonce;
+    lastUrlRef.current = initialUrl;
+    const next = normalizeBrowserUrl(initialUrl);
+    if (next) {
+      setErrorText('');
+      setInputVal(next);
+      setUrl(next);
+    }
+  }, [initialUrl, nonce]);
+
+  useEffect(() => {
+    if (!isDesktop || !url) return undefined;
+    const wv = webviewRef.current;
+    if (!wv) return undefined;
+
+    const syncNav = () => {
+      try {
+        setCanBack(Boolean(wv.canGoBack?.()));
+        setCanForward(Boolean(wv.canGoForward?.()));
+      } catch {}
+    };
+    const onStart = () => { setLoading(true); setErrorText(''); };
+    const onStop = () => { setLoading(false); syncNav(); };
+    const onNav = e => {
+      if (e?.isMainFrame === false) return;
+      if (e?.url) setInputVal(e.url);
+      syncNav();
+    };
+    const onFail = e => {
+      if (e?.isMainFrame === false || e?.errorCode === -3) return; // Ignore subframes & ERR_ABORTED
+      setLoading(false);
+      syncNav();
+      setErrorText(`加载失败：${e?.errorDescription || '无法访问该网页'}`);
+    };
+
+    const onDomReady = () => {
+      try { wv.setZoomFactor?.(activeZoom); } catch {}
+    };
+    wv.addEventListener('dom-ready', onDomReady);
+    wv.addEventListener('did-start-loading', onStart);
+    wv.addEventListener('did-stop-loading', onStop);
+    wv.addEventListener('did-navigate', onNav);
+    wv.addEventListener('did-navigate-in-page', onNav);
+    wv.addEventListener('did-fail-load', onFail);
+    return () => {
+      wv.removeEventListener('dom-ready', onDomReady);
+      wv.removeEventListener('did-start-loading', onStart);
+      wv.removeEventListener('did-stop-loading', onStop);
+      wv.removeEventListener('did-navigate', onNav);
+      wv.removeEventListener('did-navigate-in-page', onNav);
+      wv.removeEventListener('did-fail-load', onFail);
+    };
+  }, [url, activeZoom]);
+
+  const handleOpenExternal = () => {
+    const target = normalizeBrowserUrl(inputVal || url);
+    if (!target) return;
+    if (api.openExternal) {
+      void Promise.resolve(api.openExternal(target)).catch(() => window.open(target, '_blank', 'noopener,noreferrer'));
+    } else {
+      window.open(target, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleBack = () => {
+    if (isDesktop && webviewRef.current) {
+      try { webviewRef.current.goBack(); } catch {}
+    }
+  };
+
+  const handleForward = () => {
+    if (isDesktop && webviewRef.current) {
+      try { webviewRef.current.goForward(); } catch {}
+    }
+  };
+
+  const handleReload = () => {
+    setErrorText('');
+    if (isDesktop && webviewRef.current) {
+      try { webviewRef.current.reload(); } catch {}
+    } else {
+      setReloadTick(t => t + 1);
+    }
+  };
+
+  return (
+    <div
+      className="sidebar-browser"
+      style={{ display: visible ? 'flex' : 'none' }}
+      aria-label="侧边栏网页浏览器"
+    >
+      <form
+        className="sidebar-browser-bar"
+        onSubmit={e => { e.preventDefault(); navigate(inputVal); }}
+      >
+        {isDesktop && (
+          <>
+            <button type="button" className="icon-button tiny" title="后退" aria-label="后退" disabled={!canBack} onClick={handleBack}>
+              <ArrowLeft size={14} />
+            </button>
+            <button type="button" className="icon-button tiny" title="前进" aria-label="前进" disabled={!canForward} onClick={handleForward}>
+              <ArrowRight size={14} />
+            </button>
+          </>
+        )}
+        <button type="button" className="icon-button tiny" title="刷新" aria-label="刷新" disabled={!url} onClick={handleReload}>
+          <RotateCw size={13} className={loading ? 'is-spinning' : undefined} />
+        </button>
+        <input
+          type="text"
+          className="sidebar-browser-url"
+          value={inputVal}
+          onChange={e => setInputVal(e.target.value)}
+          placeholder="输入网址或 localhost:端口 后回车…"
+          aria-label="网页地址"
+          spellCheck={false}
+        />
+        {url && (
+          <div className="sidebar-browser-zoom" role="group" aria-label="网页缩放">
+            <button
+              type="button"
+              className="sidebar-zoom-btn"
+              title="缩小"
+              aria-label="缩小网页"
+              onClick={() => setZoomPref('manual', Math.max(0.4, Math.round((activeZoom - 0.1) * 10) / 10))}
+            >−</button>
+            <button
+              type="button"
+              className={`sidebar-zoom-val${zoomMode === 'fit' ? ' is-fit' : ''}`}
+              title={zoomMode === 'fit' ? '当前为自适应宽度缩放，点击切到 100%' : '点击切回自适应宽度缩放'}
+              onClick={() => (zoomMode === 'fit' ? setZoomPref('manual', 1) : setZoomPref('fit'))}
+            >{Math.round(activeZoom * 100)}%</button>
+            <button
+              type="button"
+              className="sidebar-zoom-btn"
+              title="放大"
+              aria-label="放大网页"
+              onClick={() => setZoomPref('manual', Math.min(1.5, Math.round((activeZoom + 0.1) * 10) / 10))}
+            >+</button>
+          </div>
+        )}
+        {url && (
+          <button type="button" className="icon-button tiny" title="在系统浏览器中打开" aria-label="外部打开" onClick={handleOpenExternal}>
+            <ExternalLink size={13} />
+          </button>
+        )}
+      </form>
+
+      {errorText && (
+        <div className="sidebar-browser-error" role="alert">
+          <span>{errorText}</span>
+          <button type="button" className="icon-button tiny" aria-label="关闭提示" onClick={() => setErrorText('')}>
+            <X size={12} />
+          </button>
+        </div>
+      )}
+
+      {!url ? (
+        <div className="sidebar-browser-empty">
+          <Globe size={28} strokeWidth={1.6} aria-hidden="true" />
+          <p>在侧边栏直接打开本地服务或任意网页</p>
+          <small>点击对话中的 http/https 链接也会在这里自动打开</small>
+          <div className="sidebar-browser-quick">
+            {QUICK_LINKS.map(item => (
+              <button key={item.url} type="button" className="button" onClick={() => navigate(item.url)}>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : isDesktop ? (
+        <div className="sidebar-browser-stage" ref={stageRef}>
+          <webview
+            ref={webviewRef}
+            src={url}
+            partition="persist:triodock-browser"
+            className="sidebar-browser-frame"
+          />
+        </div>
+      ) : (
+        <div className="sidebar-browser-iframe-wrap">
+          <div className="sidebar-browser-stage" ref={stageRef}>
+            <iframe
+              key={`${url}:${reloadTick}`}
+              ref={iframeRef}
+              src={url}
+              className="sidebar-browser-frame is-iframe"
+              style={activeZoom !== 1 ? {
+                width: `${100 / activeZoom}%`,
+                height: `${100 / activeZoom}%`,
+                transform: `scale(${activeZoom})`,
+                transformOrigin: '0 0',
+              } : undefined}
+              title="侧边栏网页预览"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+              referrerPolicy="no-referrer-when-downgrade"
+            />
+          </div>
+          <div className="sidebar-browser-hint">
+            若目标站点拒绝内嵌（X-Frame-Options），可点击右上角 <ExternalLink size={11} /> 在新标签打开（桌面端支持完整网页内嵌）。
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

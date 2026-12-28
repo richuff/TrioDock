@@ -67,13 +67,36 @@ function createWindow() {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: true,
     },
+  });
+  win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    delete params.allowpopups;
+    params.partition = 'persist:triodock-browser';
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    const src = String(params.src || '');
+    if (src && !/^https?:\/\//i.test(src)) event.preventDefault();
   });
   win.webContents.on('will-frame-navigate', event => {
     if (!event.isMainFrame && !event.url.startsWith('triodock-artifact://')) event.preventDefault();
   });
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', event => event.preventDefault());
+  win.webContents.on('did-attach-webview', (_event, contents) => {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    contents.on('will-navigate', (ev, url) => {
+      if (!/^https?:\/\//i.test(url)) ev.preventDefault();
+    });
+  });
   win.on('focus', () => {
     if (win && !win.isDestroyed()) win.flashFrame(false);
   });
@@ -111,6 +134,11 @@ else {
     service.events.on('claude-terminal', payload => {
       if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
         win.webContents.send('triodock:claude-terminal', payload);
+      }
+    });
+    service.events.on('open-browser', payload => {
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('triodock:open-browser', payload);
       }
     });
     const attentionAgentNames = {

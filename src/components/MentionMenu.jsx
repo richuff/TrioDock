@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileCode2, FileText } from 'lucide-react';
+import { ArrowLeftRight, FileCode2, FileText } from 'lucide-react';
 
 function fileIcon(name) {
   const ext = String(name || '').split('.').at(-1)?.toLowerCase() || '';
@@ -10,10 +10,27 @@ function fileIcon(name) {
 export function MentionMenu({ items, loading, activeIndex, onHover, onSelect }) {
   if (!loading && !items.length) return null;
   return (
-    <div className="mention-menu" role="listbox" aria-label="引用项目文件">
+    <div className="mention-menu" role="listbox" aria-label="委派 Agent 或引用项目文件">
       {loading && !items.length ? (
-        <div className="mention-menu-empty">正在搜索项目文件…</div>
+        <div className="mention-menu-empty">正在搜索…</div>
       ) : items.map((item, idx) => {
+        if (item.kind === 'agent') {
+          return (
+            <button
+              key={`agent:${item.id}`}
+              type="button"
+              role="option"
+              aria-selected={idx === activeIndex}
+              className={`mention-menu-item is-agent${idx === activeIndex ? ' is-active' : ''}`}
+              onMouseEnter={() => onHover(idx)}
+              onMouseDown={e => { e.preventDefault(); onSelect(item); }}
+            >
+              <ArrowLeftRight size={13} aria-hidden="true" />
+              <span className="mention-file-name">@{item.id}</span>
+              <small className="mention-file-dir">委派给 {item.label}</small>
+            </button>
+          );
+        }
         const Icon = fileIcon(item.name);
         const dir = item.path.includes('/') ? item.path.slice(0, item.path.lastIndexOf('/')) : '';
         return (

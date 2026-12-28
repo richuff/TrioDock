@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { join, extname, normalize, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
 import { HUB_ACTIONS } from './hub.mjs';
 
@@ -24,7 +25,7 @@ const MIME_TYPES = {
 const COOKIE_NAME = 'triodock_token';
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const ALLOWED_WEB_ACTIONS = new Set([
-  'readFile', 'listWorkspaceFiles', 'openPath', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
+  'readFile', 'listWorkspaceFiles', 'openPath', 'openExternal', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
   'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory',
   'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState',
   'workspaceSharing', 'removeWorkspace', 'pickExecutable', 'route', 'preferences', 'claudeKey',
@@ -159,8 +160,10 @@ export async function startHttpServer({
   };
   const onChanged = () => safeBroadcast('event: changed\ndata: {}\n\n');
   const onClaudeTerminal = payload => safeBroadcast(`event: claude-terminal\ndata: ${JSON.stringify(payload)}\n\n`);
+  const onOpenBrowser = payload => safeBroadcast(`event: open-browser\ndata: ${JSON.stringify(payload)}\n\n`);
   service.events.on('changed', onChanged);
   service.events.on('claude-terminal', onClaudeTerminal);
+  service.events.on('open-browser', onOpenBrowser);
 
   const keepalive = setInterval(() => safeBroadcast(': ping\n\n'), 20_000);
   keepalive.unref?.();
@@ -326,7 +329,16 @@ export async function startHttpServer({
             const roots = wsList
               .map(ws => ws?.path ? normalize(ws.path).replace(/[\\/]+$/, '').toLowerCase() : '')
               .filter(Boolean);
-            const inWorkspace = roots.some(root => normTarget === root || normTarget.startsWith(root + sep.toLowerCase()));
+            const isImgExt = /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(cleanTarget);
+            const agyBrainRoot = normalize(join(homedir(), '.gemini', 'antigravity', 'brain')).replace(/[\\/]+$/, '').toLowerCase();
+            const attachRoot = service.dataDir
+              ? normalize(join(service.dataDir, 'attachments')).replace(/[\\/]+$/, '').toLowerCase()
+              : normalize(join(homedir(), 'AppData', 'Roaming', 'TrioDock', 'attachments')).replace(/[\\/]+$/, '').toLowerCase();
+            const inSafeImageRoot = isImgExt && (
+              normTarget.startsWith(agyBrainRoot + sep.toLowerCase())
+              || normTarget.startsWith(attachRoot + sep.toLowerCase())
+            );
+            const inWorkspace = inSafeImageRoot || roots.some(root => normTarget === root || normTarget.startsWith(root + sep.toLowerCase()));
             if (!inWorkspace && !args[1]) {
               sendJson(res, 403, { error: '网页端仅允许预览已添加工作区内的文件' });
               return;
@@ -409,6 +421,7 @@ export async function startHttpServer({
       clearInterval(keepalive);
       service.events.off('changed', onChanged);
       service.events.off('claude-terminal', onClaudeTerminal);
+      service.events.off('open-browser', onOpenBrowser);
       for (const res of sseClients) {
         try { res.end(); } catch { /* ignore */ }
       }

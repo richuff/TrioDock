@@ -706,6 +706,7 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
           })}
         </div>
       </div>
+      <div className="settings-row"><strong>网页打开方式</strong><select aria-label="网页打开方式" value={preferences.linkOpenMode || 'sidebar'} onChange={event => save({ linkOpenMode: event.target.value })}><option value="sidebar">在侧边栏内置浏览器打开（CLI 默认）</option><option value="external">在系统外部浏览器打开</option></select></div>
       <div className="settings-row"><strong>花卉背景浓度</strong><select aria-label="花卉背景浓度" value={preferences.wallpaperStyle || 'soft'} onChange={event => save({ wallpaperStyle: event.target.value })}><option value="soft">标准（通透画意）</option><option value="subtle">轻柔（淡雅留白）</option><option value="off">关闭背景图</option></select></div>
       <label className="settings-row"><strong>界面动画</strong><input type="checkbox" checked={preferences.motion} onChange={event => save({ motion: event.target.checked })} /></label>
       <div className="settings-row"><strong>键盘快捷键</strong><Button onClick={onOpenShortcuts}>查看全部快捷键（Ctrl+/）</Button></div>
@@ -1368,6 +1369,21 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     return () => window.removeEventListener('triodock:open-preview', handleOpenPreview);
   }, [change]);
 
+  useEffect(() => {
+    const handleOpenBrowser = (e) => {
+      if (e.detail?.url) {
+        change({
+          changesOpen: true,
+          rightSidebarTab: 'browser',
+          browserUrl: e.detail.url,
+          browserNonce: e.detail.nonce || Date.now(),
+        });
+      }
+    };
+    window.addEventListener('triodock:open-browser', handleOpenBrowser);
+    return () => window.removeEventListener('triodock:open-browser', handleOpenBrowser);
+  }, [change]);
+
   const showChanges = (turnId, filePath, mode = 'diff') => change({
     changesOpen: true,
     rightSidebarTab: 'review',
@@ -1521,8 +1537,16 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const prevDraftKeyRef = useRef(null);
   const queuedPrompts = queuedByThread[queueKey] || [];
   const isPendingImmediate = pendingImmediateQueueKey === queueKey;
-  const mentionFileMatch = !handoff && activeWorkspace?.id ? /(?:^|\s)@([^\s@]*)$/.exec(view.prompt || '') : null;
+  const mentionFileMatch = !handoff ? /(?:^|\s)@([^\s@]*)$/.exec(view.prompt || '') : null;
   const mentionFileQuery = mentionFileMatch ? mentionFileMatch[1] : null;
+  const mentionIsStart = Boolean(mentionFileMatch && /^\s*@([^\s@]*)$/.test(view.prompt || ''));
+  const mentionAgentItems = useMemo(() => {
+    if (!mentionIsStart || mentionFileQuery === null) return [];
+    const q = mentionFileQuery.toLowerCase();
+    return Object.entries(providers)
+      .filter(([id, label]) => id !== agent && (!q || id.toLowerCase().includes(q) || label.toLowerCase().includes(q)))
+      .map(([id, label]) => ({ kind: 'agent', id, label, name: `@${id}`, path: `@${id}` }));
+  }, [mentionIsStart, mentionFileQuery, agent]);
   useEffect(() => {
     if (prevDraftKeyRef.current === draftKey) return;
     const isInitial = prevDraftKeyRef.current === null;
@@ -1539,24 +1563,31 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   }, [mentionFileQuery, mentionDismissed]);
   useEffect(() => {
     if (mentionFileQuery === null || mentionFileQuery === mentionDismissed || !activeWorkspace?.id || !api.listWorkspaceFiles) {
-      setMentionState({ items: [], loading: false, index: 0 });
+      setMentionState({ items: mentionAgentItems, loading: false, index: 0 });
       return;
     }
     let alive = true;
-    setMentionState(prev => ({ ...prev, loading: true, index: 0 }));
+    setMentionState({ items: mentionAgentItems, loading: true, index: 0 });
     const timer = setTimeout(() => {
       Promise.resolve(api.listWorkspaceFiles(activeWorkspace.id, mentionFileQuery))
-        .then(items => { if (alive) setMentionState({ items: Array.isArray(items) ? items : [], loading: false, index: 0 }); })
-        .catch(() => { if (alive) setMentionState({ items: [], loading: false, index: 0 }); });
+        .then(items => {
+          if (alive) {
+            const files = Array.isArray(items) ? items : [];
+            setMentionState({ items: [...mentionAgentItems, ...files], loading: false, index: 0 });
+          }
+        })
+        .catch(() => { if (alive) setMentionState({ items: mentionAgentItems, loading: false, index: 0 }); });
     }, 110);
     return () => { alive = false; clearTimeout(timer); };
-  }, [mentionFileQuery, mentionDismissed, activeWorkspace?.id]);
+  }, [mentionFileQuery, mentionDismissed, activeWorkspace?.id, mentionAgentItems]);
   const insertMentionFile = item => {
     const prompt = String(view.prompt || '');
     const m = /(?:^|\s)(@[^\s@]*)$/.exec(prompt);
     if (!m) return;
     const prefixEnd = prompt.length - m[1].length;
-    const next = `${prompt.slice(0, prefixEnd)}@${item.path} `;
+    const next = item.kind === 'agent'
+      ? `${prompt.slice(0, prefixEnd)}@${item.id} `
+      : `${prompt.slice(0, prefixEnd)}@${item.path} `;
     saveDraft(draftKey, next);
     change({ prompt: next });
     setMentionState({ items: [], loading: false, index: 0 });
@@ -2284,6 +2315,10 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               changePreview: { path: filePath, nonce: Date.now() },
             }),
           }}
+          browserProps={{
+            url: view.browserUrl || '',
+            nonce: view.browserNonce || 0,
+          }}
           handoffProps={{
             agent,
             target,
@@ -2634,6 +2669,16 @@ function App() {
     const timeout = setTimeout(() => setNotice(null), notice.error ? 6500 : 3500);
     return () => clearTimeout(timeout);
   }, [notice]);
+  useEffect(() => {
+    if (!api.onOpenBrowser) return undefined;
+    return api.onOpenBrowser(payload => {
+      if (payload?.url) {
+        window.dispatchEvent(new CustomEvent('triodock:open-browser', {
+          detail: { url: payload.url, nonce: payload.nonce || Date.now() },
+        }));
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const shortcut = event => {
@@ -2814,6 +2859,8 @@ function App() {
   const theme = snapshot.preferences.theme;
   const colorTheme = snapshot.preferences.colorTheme || 'auto';
   const wallpaperStyle = snapshot.preferences.wallpaperStyle || 'soft';
+  const linkOpenMode = snapshot.preferences.linkOpenMode === 'external' ? 'external' : 'sidebar';
+  if (typeof window !== 'undefined') window.__triodockLinkOpenMode = linkOpenMode;
   const activeFloral = resolveFloralTheme(colorTheme, agent);
   const selectedBoardWorkspace = workspace ? snapshot.workspaces.find(item => item.id === workspace) : null;
 

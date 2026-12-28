@@ -141,7 +141,38 @@ function MarkdownLink({ href, children, ...props }) {
       </a>
     );
   }
-  return <a href={href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a>;
+  const safeHref = safeMarkdownUrl(href);
+  const isWeb = Boolean(safeHref && /^https?:\/\//i.test(safeHref));
+  if (isWeb) {
+    return (
+      <a
+        href={safeHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={`在侧边栏打开：${safeHref}（Ctrl/中键在新浏览器打开）`}
+        onClick={e => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+          e.preventDefault();
+          const openMode = typeof window !== 'undefined' ? window.__triodockLinkOpenMode : 'sidebar';
+          if (openMode === 'external') {
+            if (api.openExternal) {
+              void Promise.resolve(api.openExternal(safeHref)).catch(() => window.open(safeHref, '_blank', 'noopener,noreferrer'));
+            } else {
+              window.open(safeHref, '_blank', 'noopener,noreferrer');
+            }
+            return;
+          }
+          window.dispatchEvent(new CustomEvent('triodock:open-browser', {
+            detail: { url: safeHref, nonce: Date.now() },
+          }));
+        }}
+        {...props}
+      >
+        {children}
+      </a>
+    );
+  }
+  return <a href={safeHref || href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a>;
 }
 
 const renderers = { pre: MarkdownPre, table: MarkdownTable, a: MarkdownLink };

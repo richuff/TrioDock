@@ -32,7 +32,7 @@ function getWorker() {
     });
     w.on('error', err => resetWorker(err));
     w.on('exit', code => {
-      if (code !== 0) resetWorker(new Error(`contextStats worker exited (${code})`));
+      if (code !== 0 || pending.size > 0) resetWorker(new Error(`contextStats worker exited (${code})`));
       else worker = null;
     });
     worker = w;
@@ -69,7 +69,7 @@ export function collectContextStatsAsync(options = {}) {
       try { resolve(collectContextStats(safeOpts)); } catch (syncErr) { reject(syncErr || err); }
     }
   }).finally(() => {
-    inFlight.delete(dedupKey);
+    if (inFlight.get(dedupKey) === run) inFlight.delete(dedupKey);
   });
 
   inFlight.set(dedupKey, run);

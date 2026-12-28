@@ -23,7 +23,7 @@ import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
 
 const agentId = z.enum(agents);
 const id = z.string().uuid();
-const defaults = { theme: 'system', colorTheme: 'auto', wallpaperStyle: 'soft', motion: true };
+const defaults = { theme: 'system', colorTheme: 'auto', wallpaperStyle: 'soft', motion: true, linkOpenMode: 'sidebar' };
 
 export function createTrioDockService({
   dataDir,
@@ -690,6 +690,7 @@ export function createTrioDockService({
         theme: z.enum(['system', 'light', 'dark']),
         colorTheme: z.enum(['auto', 'wisteria', 'sakura', 'iris', 'gardenia', 'lotus']),
         wallpaperStyle: z.enum(['soft', 'subtle', 'off']),
+        linkOpenMode: z.enum(['sidebar', 'external']),
         lastPage: prefPage,
         lastWorkspace: z.string().max(120),
         sidebarCollapsed: z.boolean(),
@@ -1082,14 +1083,19 @@ export function createTrioDockService({
           if (!fileStat || !fileStat.isFile()) return null;
         }
         const attachRoot = await realpath(join(dataDir, 'attachments')).catch(() => null);
-        const safeAttach = attachRoot
-          ? await realpath(resolved).then(r => {
-              const normRoot = attachRoot.toLowerCase();
-              const normR = r.toLowerCase();
-              return (normR.startsWith(`${normRoot}\\`) || normR.startsWith(`${normRoot}/`)) ? r : null;
-            }).catch(() => null)
-          : null;
-        const safeReal = (await isPathWithinAuthorizedWorkspaces(resolved, workspaceId)) || safeAttach;
+        const agyBrainRoot = await realpath(join(nativeHistoryHome, '.gemini', 'antigravity', 'brain')).catch(() => null);
+        const isImgExt = /\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i.test(resolved);
+        const withinDir = async (dir) => {
+          if (!dir) return null;
+          return realpath(resolved).then(r => {
+            const normRoot = dir.toLowerCase();
+            const normR = r.toLowerCase();
+            return (normR.startsWith(`${normRoot}\\`) || normR.startsWith(`${normRoot}/`)) ? r : null;
+          }).catch(() => null);
+        };
+        const safeReal = (await isPathWithinAuthorizedWorkspaces(resolved, workspaceId))
+          || (await withinDir(attachRoot))
+          || (isImgExt ? await withinDir(agyBrainRoot) : null);
         if (!safeReal) return null;
         resolved = safeReal;
 
@@ -1100,7 +1106,7 @@ export function createTrioDockService({
             return { kind: 'text', content: '图片体积超过 10MB，暂不加载完整预览。', path: resolved, size: fileStat.size, name: basename(resolved), truncated: true };
           }
           const buffer = await readFile(resolved);
-          const mime = ext === '.svg' ? 'image/svg+xml' : ext === '.png' ? 'image/png' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.gif' ? 'image/gif' : ext === '.webp' ? 'image/webp' : 'application/octet-stream';
+          const mime = ext === '.svg' ? 'image/svg+xml' : ext === '.png' ? 'image/png' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.gif' ? 'image/gif' : ext === '.webp' ? 'image/webp' : ext === '.bmp' ? 'image/bmp' : ext === '.ico' ? 'image/x-icon' : 'application/octet-stream';
           return { kind: 'image', dataUrl: `data:${mime};base64,${buffer.toString('base64')}`, path: resolved, size: fileStat.size, name: basename(resolved) };
         }
         if (fileStat.size > 8 * 1024 * 1024) {
@@ -1111,6 +1117,14 @@ export function createTrioDockService({
       } catch {
         return null;
       }
+    },
+    openExternal: async rawUrl => {
+      let parsed;
+      try { parsed = new URL(String(rawUrl || '')); } catch { return false; }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      if (!platform.openExternal) return false;
+      await platform.openExternal(parsed.href);
+      return true;
     },
     openPath: async targetPath => {
       try {
@@ -1198,7 +1212,7 @@ export function createTrioDockService({
         if (!closed) events.emit('claude-terminal', payload);
       },
     });
-    stopBridge = await listenBridge(socketPath, authorize, (...params) => scheduler.dispatch(...params));
+    stopBridge = await listenBridge(socketPath, authorize, (...params) => dispatchMcp(...params));
     void refreshNativeHistory();
     if (autoDiscover) {
       void discover().then(() => {
@@ -1217,7 +1231,31 @@ export function createTrioDockService({
     return handlers[action](...args);
   }
 
-  function dispatchMcp(principal, action, input) {
+  async function dispatchMcp(principal, action, input) {
+    if (action === 'get_link_open_mode') {
+      return { mode: prefs().linkOpenMode === 'external' ? 'external' : 'sidebar' };
+    }
+    if (action === 'open_browser_url') {
+      const data = z.object({
+        url: z.string().trim().min(1).max(2048),
+        reason: z.string().trim().max(200).optional(),
+      }).parse(input);
+      let parsed;
+      try { parsed = new URL(data.url); } catch { throw new Error('请输入有效的 http:// 或 https:// 网址'); }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('仅支持打开 http:// 或 https:// 网页');
+      }
+      const mode = prefs().linkOpenMode === 'external' ? 'external' : 'sidebar';
+      if (mode === 'external') {
+        if (!platform.openExternal) throw new Error('当前运行模式不支持打开外部浏览器');
+        await platform.openExternal(parsed.href);
+        return { opened: true, mode: 'external', url: parsed.href };
+      }
+      if (!closed) {
+        events.emit('open-browser', { url: parsed.href, reason: data.reason || '', nonce: Date.now() });
+      }
+      return { opened: true, mode: 'sidebar', url: parsed.href, hint: '已在 TrioDock 右侧边栏「网页」中打开' };
+    }
     if (HUB_ACTIONS.has(action)) return hub.dispatch(principal, action, input);
     return scheduler.dispatch(principal, action, input);
   }

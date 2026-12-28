@@ -455,8 +455,17 @@ export class Scheduler {
       const selfGuardNote = detectSelfDelegation(job.prompt, job.agent)
         ? buildSelfDelegationGuardNote(job.agent)
         : '';
-      const prefixNote = upgradeNote + selfGuardNote;
-      const codexJob = selfGuardNote ? { ...job, prompt: selfGuardNote + job.prompt } : job;
+      const browserIntent = /(?:打开|访问|浏览|前往|跳转|打开网页|打开网站|open|visit|browse|navigate|launch)/i.test(job.prompt || '')
+        || /https?:\/\/|localhost:\d+/i.test(job.prompt || '');
+      const linkOpenMode = this.store.get?.('preferences')?.linkOpenMode === 'external' ? 'external' : 'sidebar';
+      const browserNote = browserIntent
+        ? (linkOpenMode === 'external'
+          ? '系统偏好：用户已设置默认在系统外部浏览器打开网页。若需打开网页，可调用 open_browser_url 或系统浏览器打开。\n\n'
+          : '系统偏好：用户已设置默认在 TrioDock 右侧边栏内置浏览器打开网页。当用户要打开或查看网站/网页时，请先确定目标 http(s):// 网址，然后必须优先调用 MCP 工具 mcp__triodock__open_browser_url（或 open_browser_url，参数 {"url":"https://..."}）在侧边栏打开。禁止用 PowerShell/Bash/Start-Process 启动外部 Chrome 或 Edge，除非用户明确要求外部浏览器或该工具报错不可用。\n\n')
+        : '';
+      const prefixNote = upgradeNote + selfGuardNote + browserNote;
+      const codexPrefix = selfGuardNote + browserNote;
+      const codexJob = codexPrefix ? { ...job, prompt: codexPrefix + job.prompt } : job;
       const externalPrompt = job.agent !== 'codex' && !job.resumeSessionId && job.importedSeed?.length
         ? { ...job, prompt: prefixNote + '此前对话（仅供上下文）：\n' + JSON.stringify(job.importedSeed) + '\n\n用户本轮消息：\n' + job.prompt }
         : (prefixNote ? { ...job, prompt: prefixNote + job.prompt } : job);

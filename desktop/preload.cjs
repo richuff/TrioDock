@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const allowed = [
-  'readFile', 'listWorkspaceFiles', 'openPath', 'serverInfo',
+  'readFile', 'listWorkspaceFiles', 'openPath', 'openExternal', 'serverInfo',
   'preview', 'releasePreview', 'snapshot', 'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory', 'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'workspaceSharing', 'removeWorkspace', 'pickExecutable',
   'route', 'preferences', 'claudeKey', 'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin', 'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported', 'cancel', 'retry', 'approve',
   'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels', 'codexModels', 'opencodeModels', 'codebuddyModels', 'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff', 'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy', 'chrome',
@@ -21,5 +21,10 @@ contextBridge.exposeInMainWorld('triodock', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('triodock:claude-terminal', listener);
     return () => ipcRenderer.removeListener('triodock:claude-terminal', listener);
+  },
+  onOpenBrowser(callback) {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('triodock:open-browser', listener);
+    return () => ipcRenderer.removeListener('triodock:open-browser', listener);
   },
 });

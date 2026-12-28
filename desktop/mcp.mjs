@@ -18,6 +18,7 @@ const HUB_INSTRUCTIONS = [
   currentAgent
     ? `5. 严禁自我委派：当前会话本身即由 ${currentAgent} 执行。禁止通过 delegate_task、finish_task(handoff) 或在终端启动新的 ${currentAgent} CLI 子会话来“自己指派自己”；若用户误写了“指派给 ${currentAgent}”，请直接在本会话内完成任务，或简要确认用户想改派给哪个其他客户端（${targets.join('/')}）。`
     : '5. 严禁自我委派：禁止在终端另起同类 CLI 子会话或向自身发起 handoff，委派目标必须是其他客户端。',
+  '6. 打开网页规范：当用户要求打开某个网站/网页时，优先调用 open_browser_url({ url })（默认遵循用户设置，在 TrioDock 右侧边栏内置浏览器打开，方便用户边看边操作；不要擅自启动外部 Chrome/Edge），除非用户明确要求用外部浏览器。',
 ].join('\n');
 
 const mcp = new McpServer({ name: 'triodock', version: '0.1.0' }, { instructions: HUB_INSTRUCTIONS });
@@ -70,6 +71,11 @@ function register(name, description, inputSchema) {
 
 // 1. 跨 Agent 任务派发工具（兼容原有接口）
 register('list_workspaces', '列出授权给此连接的项目及可派发的 Agent。', {});
+register('get_link_open_mode', '查询用户在 TrioDock 设置的网页打开偏好（sidebar 表示侧边栏内置浏览器，external 表示系统外部浏览器）。', {});
+register('open_browser_url', '遵循用户设置打开 http/https 网页（默认在 TrioDock 右侧边栏「网页」标签中打开，便于用户直接操作；若用户设置为 external 则打开系统浏览器）。用户说“打开某网站”时优先使用此工具。', {
+  url: z.string().trim().min(1).max(2048).describe('要打开的 http:// 或 https:// 网址'),
+  reason: z.string().trim().max(200).optional().describe('简要说明打开该网页的目的'),
+});
 const taskFields = {
   workspaceId: z.string().uuid(),
   title: z.string().trim().min(1).max(100),

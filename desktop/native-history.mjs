@@ -410,12 +410,12 @@ export async function scanNativeHistory({ home, codexRoot, claudeRoot, opencodeR
   ]);
 }
 
-async function nativeProject(path, home) {
+async function nativeProject(path, home, { allowDriveRoot = false } = {}) {
   if (typeof path !== 'string' || !isAbsolute(path)) return null;
   try {
     const normalized = await realpath(path);
     const key = item => process.platform === 'win32' ? item.toLowerCase() : item;
-    if (normalized === parse(normalized).root || key(normalized) === key(home)) return null;
+    if ((!allowDriveRoot && key(normalized) === key(parse(normalized).root)) || key(normalized) === key(home)) return null;
     if (!(await stat(normalized)).isDirectory()) return null;
     return normalized;
   } catch { return null; }
@@ -425,16 +425,18 @@ export async function mergeNativeHistory(results, { home, workspaces, previous, 
   const agents = ['codex', 'claude', 'antigravity', 'opencode', 'codebuddy'];
   const entries = new Map(workspaces.map(entry => [entry.path.toLowerCase(), { ...entry, nativeAgents: [] }]));
   const resolved = new Map();
-  async function canonical(path) {
-    if (!resolved.has(path)) resolved.set(path, await nativeProject(path, home));
-    return resolved.get(path);
+  async function canonical(path, allowDriveRoot = false) {
+    const cacheKey = `${allowDriveRoot ? 'r:' : ''}${path}`;
+    if (!resolved.has(cacheKey)) resolved.set(cacheKey, await nativeProject(path, home, { allowDriveRoot }));
+    return resolved.get(cacheKey);
   }
 
-  async function register(path, name, agent) {
-    const fullPath = await canonical(path);
+  async function register(path, name, agent, allowDriveRoot = false) {
+    const fullPath = await canonical(path, allowDriveRoot);
     if (!fullPath) return null;
     const key = fullPath.toLowerCase();
-    if (!entries.has(key)) entries.set(key, { id: uuid(), path: fullPath, name: titleFor(name, basename(fullPath)), shared: [], nativeAgents: [] });
+    const fallbackName = basename(fullPath) || fullPath.replace(/[\\/]+$/, '') || fullPath;
+    if (!entries.has(key)) entries.set(key, { id: uuid(), path: fullPath, name: titleFor(name, fallbackName), shared: [], nativeAgents: [] });
     const workspace = entries.get(key);
     if (!workspace.nativeAgents.includes(agent)) workspace.nativeAgents.push(agent);
     return workspace;
@@ -467,16 +469,17 @@ export async function mergeNativeHistory(results, { home, workspaces, previous, 
     for (const chat of result.value.chats) {
       if (seen.has(chat.nativeId)) continue;
       seen.add(chat.nativeId);
-      const cwd = await canonical(chat.path);
+      const allowDriveRoot = agent === 'antigravity';
+      const cwd = await canonical(chat.path, allowDriveRoot);
       let workspace = null;
       if (cwd) {
         if (chat.exactProject) {
-          workspace = await register(cwd, undefined, agent);
+          workspace = await register(cwd, undefined, agent, allowDriveRoot);
         } else if (agent === 'codex' && result.value.projects.length) {
           // The official project list is authoritative. A standalone CLI cwd is not a new sidebar project.
           workspace = declaredProjects.find(item => bounds(item.path, cwd)) || null;
         } else {
-          workspace = await register(cwd, undefined, agent);
+          workspace = await register(cwd, undefined, agent, allowDriveRoot);
         }
       }
       chats.push({ ...chat, id: 'native-' + agent + '-' + chat.nativeId, agent, workspaceId: workspace?.id || null,
@@ -601,6 +604,34 @@ export function extractAntigravityUserText(raw) {
   return '';
 }
 
+function extractAntigravityImages(record) {
+  const seen = new Set();
+  const list = [];
+  const push = (rawPath) => {
+    const clean = String(rawPath || '').trim().replace(/^file:\/\/\/?/i, '').replace(/^\/([a-z]):/i, '$1:');
+    if (!clean || !/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(clean)) return;
+    const key = clean.replaceAll('\\', '/').toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const name = clean.split(/[\\/]/).pop() || 'image.png';
+    list.push({ name, path: clean });
+  };
+  if (Array.isArray(record?.media)) {
+    for (const item of record.media) {
+      if (item && (!item.mime_type || /^image\//i.test(item.mime_type)) && item.uri) push(item.uri);
+    }
+  }
+  const content = String(record?.content || '');
+  const metaMatch = /The user has uploaded \d+ image\(s\):([\s\S]*?)(?:You can embed|<\/ADDITIONAL_METADATA>|$)/i.exec(content);
+  if (metaMatch) {
+    for (const ln of metaMatch[1].split(/\r?\n/)) {
+      const m = /^\s*-\s+(.+?)\s*$/.exec(ln);
+      if (m) push(m[1]);
+    }
+  }
+  return list;
+}
+
 async function findAntigravityTranscriptFile(chat, home) {
   if (!validId(chat.nativeId)) return null;
   for (const baseDir of agyBaseDirs(chat, home)) {
@@ -685,7 +716,10 @@ async function readAntigravityLocalTranscript(chat, home) {
     if (!record || typeof record !== 'object') continue;
     const ts = record.created_at ? Date.parse(record.created_at) : NaN;
     if (record.type === 'USER_INPUT' && typeof record.content === 'string') {
-      const text = extractAntigravityUserText(record.content);
+      const body = extractAntigravityUserText(record.content);
+      const imgs = extractAntigravityImages(record);
+      const imgSuffix = imgs.map(img => `\n\n[图片 ${img.name}]\n路径: ${img.path}\n[图片结束]`).join('');
+      const text = (body + imgSuffix).trim();
       if (text) {
         messages.push({ role: 'user', text });
         if (Number.isFinite(ts)) { pendingUserTs = ts; prevStepTs = ts; }

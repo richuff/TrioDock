@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight, BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
-  FolderOpen, Image as ImageIcon, Search, X,
+  FolderOpen, Globe, Image as ImageIcon, Search,
 } from 'lucide-react';
 import { formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
 import { FilePreview } from './FilePreview';
 import { HandoffPanel } from './HandoffPopover';
 import { ContextSidebarPane } from './ContextOverview';
+import { SidebarBrowser } from './SidebarBrowser';
 
 function patchFiles(text) {
   if (!text) return [];
@@ -225,9 +226,11 @@ export function ConversationChanges({
   handoffProps,
   directoryProps,
   contextProps,
+  browserProps,
 }) {
   const activeTurn = turns.find(turn => turn.id === selectedTurn) || turns.findLast(turn => turn.files.length) || turns.at(-1);
   const [selection, setSelection] = useState(null);
+  const [browserMounted, setBrowserMounted] = useState(false);
   const [usingExternalPreview, setUsingExternalPreview] = useState(Boolean(previewFile?.path));
   const lastHandledNonceRef = useRef(0);
 
@@ -259,6 +262,7 @@ export function ConversationChanges({
     path: previewFile.path,
     line: previewFile.line || null,
     content: previewFile.content,
+    dataUrl: previewFile.dataUrl || '',
     virtual: Boolean(previewFile.virtual),
     nonce: previewFile.nonce,
     patch: null,
@@ -274,6 +278,9 @@ export function ConversationChanges({
   };
 
   const activeSection = section || 'review';
+  useEffect(() => {
+    if (activeSection === 'browser' || browserProps?.url) setBrowserMounted(true);
+  }, [activeSection, browserProps?.url]);
   const hasArmedHandoff = Boolean(handoffProps?.target && handoffProps.target !== handoffProps.agent);
 
   return <aside className="conversation-changes" aria-label="右侧工作侧边栏">
@@ -321,11 +328,26 @@ export function ConversationChanges({
           <FolderOpen size={13} aria-hidden="true" />
           <span>目录</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'browser'}
+          className={`right-sidebar-tab${activeSection === 'browser' ? ' active' : ''}`}
+          onClick={() => onSectionChange?.('browser')}
+        >
+          <Globe size={13} aria-hidden="true" />
+          <span>网页</span>
+        </button>
       </div>
-      <button className="icon-button tiny" type="button" aria-label="关闭侧边栏" onClick={close}>
-        <X size={15} />
-      </button>
     </div>
+
+    {browserMounted && (
+      <SidebarBrowser
+        visible={visible && activeSection === 'browser'}
+        initialUrl={browserProps?.url}
+        nonce={browserProps?.nonce}
+      />
+    )}
 
     {activeSection === 'context' && contextProps && (
       <ContextSidebarPane
