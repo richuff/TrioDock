@@ -1,14 +1,12 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeftRight, ChevronDown, Code2, Copy, Download, Eye, FileDiff, FileText,
+  ArrowLeftRight, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
   FolderOpen, Image as ImageIcon, Search, X,
 } from 'lucide-react';
 import { formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
 import { FilePreview } from './FilePreview';
 import { HandoffPanel } from './HandoffPopover';
-
-const DiffViewer = lazy(() => import('./DiffViewer').then(module => ({ default: module.DiffViewer })));
 
 function patchFiles(text) {
   if (!text) return [];
@@ -80,10 +78,10 @@ export function ChangeSummary({ files, showChanges, onPreviewFile }) {
           <button
             type="button"
             className="chat-change-file-btn"
-            title={isDoc ? `在侧边栏中预览: ${file.path}` : `在侧边栏中查看对比: ${file.path}`}
+            title={`在侧边栏中预览: ${file.path}`}
             onClick={() => {
               if (onPreviewFile) {
-                onPreviewFile(file.path, isDoc ? 'preview' : 'diff');
+                onPreviewFile(file.path, 'preview');
               } else if (showChanges) {
                 showChanges(file.path);
               }
@@ -228,7 +226,6 @@ export function ConversationChanges({
 }) {
   const activeTurn = turns.find(turn => turn.id === selectedTurn) || turns.findLast(turn => turn.files.length) || turns.at(-1);
   const [selection, setSelection] = useState(null);
-  const [tab, setTab] = useState(initialTab || 'diff');
   const [usingExternalPreview, setUsingExternalPreview] = useState(Boolean(previewFile?.path));
   const lastHandledNonceRef = useRef(0);
 
@@ -239,10 +236,9 @@ export function ConversationChanges({
       return;
     }
     setUsingExternalPreview(true);
-    setTab('preview');
   }, [previewFile?.path, previewFile?.nonce]);
 
-  // Sync initialFile or initialTab ONLY when a fresh explicit review request arrives (changeNonce changes)
+  // Sync initialFile when a fresh explicit review request arrives (changeNonce changes)
   useEffect(() => {
     if (!activeTurn) return;
     if (!changeNonce || changeNonce === lastHandledNonceRef.current) return;
@@ -251,10 +247,7 @@ export function ConversationChanges({
     if (initialFile) {
       setSelection({ turn: activeTurn.id, file: initialFile });
     }
-    const lower = (initialFile || '').toLowerCase();
-    if (initialTab) setTab(initialTab);
-    else if (lower.endsWith('.md') || lower.endsWith('.markdown')) setTab('preview');
-  }, [initialFile, initialTab, changeNonce, activeTurn?.id]);
+  }, [initialFile, changeNonce, activeTurn?.id]);
 
   const matchedTurnFile = (selection?.turn === activeTurn?.id && activeTurn?.files.find(file => file.path === selection?.file))
     || (initialFile && activeTurn?.files.find(file => file.path === initialFile))
@@ -270,17 +263,12 @@ export function ConversationChanges({
   } : null;
 
   const selected = usingExternalPreview && externalEntry ? externalEntry : matchedTurnFile;
-  const effectiveTab = tab === 'diff' && Boolean(selected?.patch) ? 'diff' : 'preview';
 
   const handleSelectFile = (filePath) => {
     setUsingExternalPreview(false);
     onClearPreview?.();
     setSelection({ turn: activeTurn?.id, file: filePath });
     if (onSelectFile) onSelectFile(filePath);
-    const ext = filePath.split('.').at(-1)?.toLowerCase();
-    if (['md', 'markdown', 'png', 'jpg', 'jpeg', 'svg', 'webp'].includes(ext)) {
-      setTab('preview');
-    }
   };
 
   const activeSection = section || 'review';
@@ -337,39 +325,18 @@ export function ConversationChanges({
 
     {activeSection === 'review' && (
       <>
-        <div className="changes-review-bar">
-          <div className="changes-tab-switcher" role="tablist" aria-label="审阅模式">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveTab === 'diff'}
-              disabled={Boolean(selected && !selected.patch)}
-              className={`changes-tab ${effectiveTab === 'diff' ? 'active' : ''}`}
-              onClick={() => setTab('diff')}
-              title={selected && !selected.patch ? '当前外部文件或附件无代码对比' : '代码改动对比'}
-            >
-              <FileDiff size={13} /> 对比
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveTab === 'preview'}
-              className={`changes-tab ${effectiveTab === 'preview' ? 'active' : ''}`}
-              onClick={() => setTab('preview')}
-              title="文件或产物渲染预览"
-            >
-              <Eye size={13} /> 预览
-            </button>
+        {turns.length > 0 && (
+          <div className="changes-review-bar">
+            <select className="changes-turn-select" aria-label="选择变更轮次" value={activeTurn?.id || ''} onChange={event => {
+              setUsingExternalPreview(false);
+              onClearPreview?.();
+              selectTurn(event.target.value);
+              setSelection(null);
+            }}>
+              {turns.map((turn, index) => <option key={turn.id} value={turn.id}>{'第 ' + (index + 1) + ' 轮 · ' + turn.files.length + ' 个文件'}</option>)}
+            </select>
           </div>
-          {turns.length > 0 && <select className="changes-turn-select" aria-label="选择变更轮次" value={activeTurn?.id || ''} onChange={event => {
-            setUsingExternalPreview(false);
-            onClearPreview?.();
-            selectTurn(event.target.value);
-            setSelection(null);
-          }}>
-            {turns.map((turn, index) => <option key={turn.id} value={turn.id}>{'第 ' + (index + 1) + ' 轮 · ' + turn.files.length + ' 个文件'}</option>)}
-          </select>}
-        </div>
+        )}
 
         {loading && <p role="status" className="muted small-text">正在读取变更…</p>}
         {!loading && !selected && (
@@ -406,15 +373,9 @@ export function ConversationChanges({
           )}
 
           <div className="changes-content-pane">
-            {tab === 'diff' && selected.patch ? (
-              <div className="changes-diff">
-                {visible && <Suspense fallback={<p className="muted small-text">正在加载补丁…</p>}><DiffViewer block={selected} /></Suspense>}
-              </div>
-            ) : (
-              <div className="changes-preview">
-                <FilePreview file={selected} activeWorkspace={activeWorkspace} />
-              </div>
-            )}
+            <div className="changes-preview">
+              <FilePreview file={selected} activeWorkspace={activeWorkspace} />
+            </div>
           </div>
         </>}
       </>

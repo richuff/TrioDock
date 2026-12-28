@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { Copy, Check, FolderOpen, FileText, Code2, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import { api } from '../client/api';
 import { RenderedMarkdown } from './RenderedMarkdown';
+import { highlightCodeLines, languageFor } from '../state/syntax-highlight';
 
 function extractContentFromPatch(patchText) {
   if (!patchText) return '';
@@ -38,9 +39,12 @@ export function FilePreview({ file, activeWorkspace }) {
   const isVirtual = Boolean(file?.virtual);
   const virtualContent = typeof file?.content === 'string' ? file.content : '';
   const fileType = useMemo(() => getFileType(filePath), [filePath]);
+  const language = useMemo(() => languageFor(filePath), [filePath]);
   const [data, setData] = useState({ loading: true, content: '', dataUrl: '', resolvedPath: '', fromDisk: false, fromAttachment: false });
+  const [highlighted, setHighlighted] = useState(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef(null);
+  const codeWrapRef = useRef(null);
   useEffect(() => () => { if (copyTimerRef.current) clearTimeout(copyTimerRef.current); }, []);
 
   useEffect(() => {
@@ -100,6 +104,30 @@ export function FilePreview({ file, activeWorkspace }) {
     return () => { active = false; };
   }, [filePath, isVirtual, virtualContent, file?.patch?.text, file?.nonce, activeWorkspace?.id]);
 
+  // Lazy Shiki syntax highlighting (falls back to plain text while loading or for huge files).
+  useEffect(() => {
+    if (data.loading || fileType !== 'code' || !data.content || !language) {
+      setHighlighted(null);
+      return;
+    }
+    let active = true;
+    const source = data.content;
+    highlightCodeLines(source, language).then(tokens => {
+      if (active && tokens) setHighlighted({ source, language, tokens });
+    }).catch(() => { /* Keep plain readable code if grammar loading fails. */ });
+    return () => { active = false; };
+  }, [data.loading, data.content, fileType, language]);
+
+  const targetLine = Number(file?.line) || 0;
+  useEffect(() => {
+    if (data.loading || fileType !== 'code' || !targetLine || !codeWrapRef.current) return;
+    const raf = requestAnimationFrame(() => {
+      const row = codeWrapRef.current?.querySelector(`[data-line="${targetLine}"]`);
+      row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [data.loading, data.content, fileType, targetLine]);
+
   const handleCopy = async () => {
     if (!data.content) return;
     try {
@@ -147,6 +175,7 @@ export function FilePreview({ file, activeWorkspace }) {
             <span className="file-source-tag from-attachment" title="未在本地磁盘定位到该文件">未找到文件</span>
           )}
           {file?.line && <span className="file-source-tag">L{file.line}</span>}
+          {fileType === 'code' && language && <span className="file-source-tag file-lang-tag">{language}</span>}
         </div>
         <div className="file-preview-actions">
           {data.content && (
@@ -206,28 +235,27 @@ export function FilePreview({ file, activeWorkspace }) {
         )}
 
         {!data.loading && fileType === 'code' && data.content && (() => {
-          const targetLine = Number(file?.line) || 0;
           const codeLines = data.content.split(/\r?\n/);
+          const activeTokens = highlighted?.source === data.content && highlighted?.language === language
+            ? highlighted.tokens
+            : null;
           return (
-            <div
-              className="file-preview-code-wrap"
-              ref={el => {
-                if (el && targetLine > 0) {
-                  requestAnimationFrame(() => {
-                    const row = el.querySelector(`[data-line="${targetLine}"]`);
-                    row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-                  });
-                }
-              }}
-            >
+            <div className="file-preview-code-wrap" ref={codeWrapRef}>
               <div className="file-preview-code-lines" role="region" aria-label={fileName}>
                 {codeLines.map((lineText, idx) => {
                   const lineNo = idx + 1;
                   const isTarget = targetLine > 0 && lineNo === targetLine;
+                  const lineTokens = activeTokens?.[idx];
                   return (
                     <div key={lineNo} data-line={lineNo} className={`file-code-line${isTarget ? ' is-target' : ''}`}>
                       <span className="file-code-gutter" aria-hidden="true">{lineNo}</span>
-                      <span className="file-code-text">{lineText || ' '}</span>
+                      <span className="file-code-text">
+                        {lineTokens?.length
+                          ? lineTokens.map((token, ti) => (
+                            <span key={ti} className="diff-token" style={{ color: token.htmlStyle?.color }}>{token.content}</span>
+                          ))
+                          : (lineText || ' ')}
+                      </span>
                     </div>
                   );
                 })}

@@ -2115,18 +2115,9 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             })}
             {job && (() => {
               const needsApprovalBtn = job.state === 'approval' || job.state === 'permission';
-              const showRetryBtn = canRetry.includes(job.state);
-              if (!needsApprovalBtn && !canContinueFailed && !showRetryBtn) return null;
+              if (!needsApprovalBtn) return null;
               return <div className="actions chat-actions">
-                {needsApprovalBtn && (
-                  <Button icon={ListTree} onClick={() => onSelect(job.id)}>查看审批</Button>
-                )}
-                {canContinueFailed && (
-                  <Button variant="primary" icon={ArrowRight} disabled={saving} title={`保留当前会话进度（${job.sessionId.slice(0, 8)}）并继续执行`} onClick={continueFailedTurn}>继续执行</Button>
-                )}
-                {showRetryBtn && (
-                  <Button icon={RotateCcw} disabled={saving} title={job.sessionId ? '重新从头发起该轮请求（不复用旧会话）' : '重试该轮请求'} onClick={retryTurn}>{retryWithNewPermission ? '按新权限重试' : '重试'}</Button>
-                )}
+                <Button icon={ListTree} onClick={() => onSelect(job.id)}>查看审批</Button>
               </div>;
             })()}
           </EngineView>

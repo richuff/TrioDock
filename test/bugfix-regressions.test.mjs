@@ -403,3 +403,121 @@ test('partitionInboxJobs splits actionable items from unread latest issues and h
   assert.deepEqual(res.issues.map(j => j.id), ['err-unread']);
   assert.equal(res.total, 2);
 });
+
+test('board-table filters, sorts, merges duplicates, collapses done rows, and exports Excel-safe CSV', async () => {
+  const {
+    computeBoardCounts,
+    filterAndSortBoardTasks,
+    formatBoardCsv,
+    mergeDuplicateBoardTasks,
+    splitBoardTasks,
+    cleanBoardText,
+    BOARD_STATUS_LABELS,
+  } = await import('../src/state/board-table.js');
+
+  assert.equal(cleanBoardText('A | B | --- | C'), 'A B C');
+  assert.equal(BOARD_STATUS_LABELS.failed, '待继续');
+
+  const tasks = [
+    { id: 't1', title: '修复登录', status: 'in_progress', priority: 'high', progress: 60, assigneeName: 'Codex', handoffTo: '补单测', workspace: 'D:\\Mygit\\app', updatedAt: '2026-12-28T01:00:00Z' },
+    { id: 't2', title: '接口超时', status: 'failed', priority: 'normal', progress: 30, assigneeName: 'OpenCode', workspace: 'D:\\Mygit\\api', updatedAt: '2026-12-28T02:00:00Z' },
+    { id: 'dup-a', title: '帮我卸载一下本机的comfyUI', status: 'done', priority: 'normal', progress: 100, assigneeName: 'CodeBuddy', workspace: 'D:\\Mygit', updatedAt: '2026-12-27T06:00:00Z' },
+    { id: 'dup-b', title: '帮我卸载一下本机的comfyUI', status: 'done', priority: 'normal', progress: 100, assigneeName: 'OpenCode', workspace: 'D:\\Myscript', updatedAt: '2026-12-28T01:00:00Z' },
+    ...Array.from({ length: 7 }, (_, i) => ({
+      id: `d${i}`,
+      title: `已完成任务 ${i}`,
+      status: 'done',
+      priority: 'normal',
+      progress: 100,
+      assigneeName: 'CodeBuddy',
+      workspace: 'D:\\Mygit\\app',
+      updatedAt: `2026-12-27T0${i}:00:00Z`,
+    })),
+  ];
+  const reports = [
+    { id: 'r1', taskId: 'dup-a', message: 'CodeBuddy 卸载完成', progress: 100, createdAt: '2026-12-27T06:00:00Z' },
+    { id: 'r2', taskId: 'dup-b', message: 'OpenCode 复核完成', progress: 100, createdAt: '2026-12-28T01:00:00Z' },
+  ];
+
+  const merged = mergeDuplicateBoardTasks(tasks, reports);
+  assert.equal(merged.length, 10);
+  const comfy = merged.find(t => t.title === '帮我卸载一下本机的comfyUI');
+  assert.equal(comfy.mergedCount, 2);
+  assert.equal(comfy.reportCount, 2);
+
+  const counts = computeBoardCounts(merged);
+  assert.equal(counts.all, 10);
+  assert.equal(counts.active, 1);
+  assert.equal(counts.pending, 1);
+  assert.equal(counts.followup, 1);
+  assert.equal(counts.done, 8);
+  assert.equal(counts.avgProgress, 89);
+
+  const sorted = filterAndSortBoardTasks(merged, { filter: 'all' });
+  assert.equal(sorted[0].id, 't1');
+  assert.equal(sorted[1].id, 't2');
+
+  // Auto-collapse done when non-done tasks exist
+  const folded = splitBoardTasks(sorted, { filter: 'all', doneOpen: null });
+  assert.equal(folded.activeRows.length, 2);
+  assert.equal(folded.visibleDoneRows.length, 0);
+  assert.equal(folded.hiddenDoneCount, 8);
+  assert.equal(folded.isDoneExpanded, false);
+
+  // Auto-preview recent 5 when only done tasks exist
+  const doneOnly = merged.filter(t => t.status === 'done');
+  const preview = splitBoardTasks(doneOnly, { filter: 'all', doneOpen: null });
+  assert.equal(preview.visibleDoneRows.length, 5);
+  assert.equal(preview.hiddenDoneCount, 3);
+  assert.equal(preview.autoPreviewOnly, true);
+
+  // CSV includes UTF-8 BOM, headers, follow-up column, and escaped quotes
+  const csv = formatBoardCsv([{ ...tasks[0], title: '含"引号",标题' }]);
+  assert.ok(csv.startsWith('\uFEFF目标,执行进度(%)'));
+  assert.ok(csv.includes('后续任务/下一步'));
+  assert.ok(csv.includes('"含""引号"",标题"'));
+});
+
+test('ProgressHub.deduplicateTasks merges duplicate goals and preserves reports; syncJob records progress changes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'triodock-hub-dedup-'));
+  const store = new Store(join(dir, 'triodock.sqlite'));
+  try {
+    const hub = new ProgressHub(store);
+    hub.syncJob({ id: 'job-1', agent: 'codebuddy', title: '清理本机无用缓存文件并释放空间', prompt: 'p1', cwd: 'D:\\Mygit', state: 'running', created: '2026-12-27T01:00:00Z' }, '开始扫描');
+    hub.syncJob({ id: 'job-1', agent: 'codebuddy', title: '清理本机无用缓存文件并释放空间', prompt: 'p1', cwd: 'D:\\Mygit', state: 'running', created: '2026-12-27T01:00:00Z' }, '已扫描 12 GB');
+    hub.syncJob({ id: 'job-2', agent: 'opencode', title: '清理本机无用缓存文件并释放空间', prompt: 'p2', cwd: 'D:\\Myscript', state: 'done', output: '共释放 12 GB', created: '2026-12-27T02:00:00Z' }, '完成');
+    // Retry that fails must NOT downgrade an already-done task from 100%
+    hub.syncJob({ id: 'job-3', agent: 'opencode', title: '清理本机无用缓存文件并释放空间', prompt: 'p3', cwd: 'D:\\Myscript', state: 'failed', error: '额度不足', created: '2026-12-27T03:00:00Z' }, '重试中断');
+
+    const snap = hub.snapshot();
+    assert.equal(snap.tasks.length, 1);
+    assert.equal(snap.tasks[0].status, 'done');
+    assert.equal(snap.tasks[0].progress, 100);
+    assert.ok(snap.reports.length >= 4);
+  } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fetchAntigravityBalance prioritizes Gemini quota over lower Claude/GPT quota', async () => {
+  const { fetchAntigravityBalance } = await import('../desktop/usage.mjs');
+  const payload = {
+    groups: [
+      { displayName: 'Claude and GPT models', buckets: [{ displayName: 'Weekly Limit Remaining', remainingFraction: 0.5 }] },
+      { displayName: 'Gemini Models', buckets: [
+        { displayName: 'Weekly Limit Remaining', remainingFraction: 0.95 },
+        { displayName: 'Five Hour Limit Remaining', remainingFraction: 0.83 },
+      ] },
+    ],
+  };
+  const res = await fetchAntigravityBalance({
+    skipCli: true,
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41999', ANTIGRAVITY_CSRF_TOKEN: 'test-token' },
+    fetchImpl: async () => ({ ok: true, json: async () => payload }),
+  });
+  assert.equal(res.badge, 'Gemini 83%');
+  assert.match(res.summary, /Gemini/);
+  assert.match(res.bars[0].label, /Gemini.*5小时/);
+  assert.match(res.bars[1].label, /Gemini.*每周/);
+});

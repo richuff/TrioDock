@@ -952,13 +952,23 @@ function parseAgyUsageJson(payload, fetchedAt, source = 'agy-cli') {
       bars: [], details: rows, note: null, error: null, hint: null, fetchedAt,
     };
   }
-  const minRemain = Math.min(...bars.map(b => b.remainPct));
+  bars.sort((a, b) => {
+    const rank = item => (/gemini/i.test(item.label) ? 0 : /claude|gpt/i.test(item.label) ? 1 : 2);
+    const rDiff = rank(a) - rank(b);
+    if (rDiff !== 0) return rDiff;
+    const winRank = item => (/5小时|five/i.test(item.label) ? 0 : /每周|week/i.test(item.label) ? 1 : 2);
+    return winRank(a) - winRank(b);
+  });
+  const geminiBars = bars.filter(b => /gemini/i.test(b.label));
+  const primaryBars = geminiBars.length > 0 ? geminiBars : bars;
+  const minRemain = Math.min(...primaryBars.map(b => b.remainPct));
+  const isGeminiPrimary = geminiBars.length > 0;
   return {
     agent: 'antigravity', ok: true, kind: 'quota', source, isOfficial: true,
-    badge: `配额 ${minRemain}%`,
+    badge: isGeminiPrimary ? `Gemini ${minRemain}%` : `配额 ${minRemain}%`,
     status: statusFromRemainPct(minRemain),
     plan: root.plan || root.tier || payload?.userStatus?.planStatus?.planInfo?.planName || 'Antigravity',
-    summary: `最低剩余配额 ${minRemain}%`,
+    summary: isGeminiPrimary ? `Gemini 最低剩余配额 ${minRemain}%` : `最低剩余配额 ${minRemain}%`,
     bars,
     details: [],
     note: null, error: null, hint: null, fetchedAt,

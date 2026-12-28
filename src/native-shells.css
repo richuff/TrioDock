@@ -2086,6 +2086,10 @@ main,
   overflow-wrap: anywhere;
   color: var(--ink);
 }
+.file-source-tag.file-lang-tag {
+  text-transform: lowercase;
+  opacity: 0.82;
+}
 @media (max-width: 960px) {
   .native-titlebar-actions :is(.session-usage-pill, .session-credit-pill) {
     display: none;

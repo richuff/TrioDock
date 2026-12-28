@@ -234,7 +234,7 @@ test('fetchAntigravityBalance parses RetrieveUserQuotaSummary from explicitly in
     assert.equal(res.ok, true);
     assert.equal(res.isOfficial, true);
     assert.equal(res.source, 'agy-ls');
-    assert.equal(res.badge, '配额 19%');
+    assert.equal(res.badge, 'Gemini 19%');
     assert.equal(res.status, 'warn');
     assert.equal(res.bars.length, 2);
     assert.equal(res.bars[0].label, 'Gemini · 5小时');

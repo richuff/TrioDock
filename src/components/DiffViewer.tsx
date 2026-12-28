@@ -1,64 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createTwoFilesPatch } from 'diff';
 import type { ThemedToken } from '@shikijs/core';
-
-const grammars = {
-  javascript: () => import('@shikijs/langs/javascript'),
-  jsx: () => import('@shikijs/langs/jsx'),
-  typescript: () => import('@shikijs/langs/typescript'),
-  tsx: () => import('@shikijs/langs/tsx'),
-  jsonc: () => import('@shikijs/langs/jsonc'),
-  css: () => import('@shikijs/langs/css'),
-  scss: () => import('@shikijs/langs/scss'),
-  html: () => import('@shikijs/langs/html'),
-  vue: () => import('@shikijs/langs/vue'),
-  xml: () => import('@shikijs/langs/xml'),
-  python: () => import('@shikijs/langs/python'),
-  shellscript: () => import('@shikijs/langs/shellscript'),
-  powershell: () => import('@shikijs/langs/powershell'),
-  batch: () => import('@shikijs/langs/batch'),
-  yaml: () => import('@shikijs/langs/yaml'),
-  toml: () => import('@shikijs/langs/toml'),
-  sql: () => import('@shikijs/langs/sql'),
-  c: () => import('@shikijs/langs/c'),
-  cpp: () => import('@shikijs/langs/cpp'),
-  csharp: () => import('@shikijs/langs/csharp'),
-  java: () => import('@shikijs/langs/java'),
-  rust: () => import('@shikijs/langs/rust'),
-  go: () => import('@shikijs/langs/go'),
-  dockerfile: () => import('@shikijs/langs/dockerfile'),
-};
-
-type Language = keyof typeof grammars;
-const byExtension = new Map<string, Language>([
-  ['js', 'javascript'], ['mjs', 'javascript'], ['cjs', 'javascript'], ['jsx', 'jsx'],
-  ['ts', 'typescript'], ['mts', 'typescript'], ['cts', 'typescript'], ['tsx', 'tsx'],
-  ['json', 'jsonc'], ['jsonc', 'jsonc'], ['css', 'css'], ['scss', 'scss'], ['html', 'html'],
-  ['htm', 'html'], ['vue', 'vue'], ['xml', 'xml'], ['svg', 'xml'], ['py', 'python'], ['pyi', 'python'],
-  ['sh', 'shellscript'], ['bash', 'shellscript'], ['zsh', 'shellscript'], ['ps1', 'powershell'],
-  ['bat', 'batch'], ['cmd', 'batch'], ['yaml', 'yaml'], ['yml', 'yaml'], ['toml', 'toml'],
-  ['sql', 'sql'], ['c', 'c'], ['h', 'c'], ['cpp', 'cpp'], ['cc', 'cpp'], ['hpp', 'cpp'],
-  ['cs', 'csharp'], ['java', 'java'], ['rs', 'rust'], ['go', 'go'], ['dockerfile', 'dockerfile'],
-]);
-
-function languageFor(path: string) {
-  const file = path.split(/[/\\]/).at(-1)?.toLowerCase() || '';
-  if (file === 'dockerfile' || file.startsWith('dockerfile.')) return 'dockerfile';
-  return byExtension.get(file.split('.').at(-1) || '');
-}
-
-const themes = { light: 'github-light-default', dark: 'github-dark-default' };
-
-async function createDiffHighlighter() {
-  const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, light, dark] = await Promise.all([
-    import('@shikijs/core'), import('@shikijs/engine-javascript'),
-    import('@shikijs/themes/github-light-default'), import('@shikijs/themes/github-dark-default'),
-  ]);
-  return createHighlighterCore({ langs: [], themes: [light.default, dark.default], engine: createJavaScriptRegexEngine() });
-}
-
-let highlighter: ReturnType<typeof createDiffHighlighter> | undefined;
-const loadedGrammars = new Map<Language, Promise<void>>();
+import { SHIKI_THEMES, ensureLanguage, languageFor, type Language } from '../state/syntax-highlight';
 
 type DiffLine = { text: string; kind: 'plain' | 'hunk' | 'meta' | 'ins' | 'del' };
 type Hunk = { before: DiffLine[]; after: DiffLine[] };
@@ -94,27 +37,17 @@ function readDiff(patch: string) {
 }
 
 async function highlightDiff(hunks: Hunk[], lang: Language) {
-  const syntax = await (highlighter ??= createDiffHighlighter());
-  if (!loadedGrammars.has(lang)) {
-    const loading = grammars[lang]().then(module => syntax.loadLanguage(module.default)).catch(error => {
-      loadedGrammars.delete(lang);
-      throw error;
-    });
-    loadedGrammars.set(lang, loading);
-  }
-  await loadedGrammars.get(lang);
-
+  const syntax = await ensureLanguage(lang);
   const tokensByLine = new Map<DiffLine, ThemedToken[]>();
   function tokenize(lines: DiffLine[], removedOnly = false) {
     const source = lines.map(line => line.text.slice(1)).join('\n');
-    const { tokens } = syntax.codeToTokens(source, { lang, themes, defaultColor: 'light-dark()' });
+    const { tokens } = syntax.codeToTokens(source, { lang, themes: SHIKI_THEMES, defaultColor: 'light-dark()' });
     lines.forEach((line, index) => {
       if (!removedOnly || line.kind === 'del') tokensByLine.set(line, tokens[index] || []);
     });
   }
 
   for (const hunk of hunks) {
-    // Tokenize the two versions independently so edits to comments and strings don't leak across the diff.
     if (hunk.before.some(line => line.kind === 'del')) tokenize(hunk.before, true);
     if (hunk.after.length) tokenize(hunk.after);
   }
