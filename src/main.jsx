@@ -19,7 +19,7 @@ import { CodeBuddyView } from './views/CodeBuddyView';
 import { useTimeline } from './components/useTimeline';
 import { PipelineMap } from './components/PipelineMap';
 import { PipelineEditor } from './components/PipelineEditor';
-import { ComposerToolbar } from './components/ComposerToolbar';
+import { ComposerAttachments, ComposerToolbar } from './components/ComposerToolbar';
 import { ComposerProjectPicker } from './components/ComposerProjectPicker';
 import { computeSessionTelemetry, estimateTokenCount } from './state/telemetry';
 import { AgentBalanceBadge, AgentBalanceSummary } from './components/AgentBalanceBadge';
@@ -1473,7 +1473,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   useEffect(() => {
     if (!waitingFirstToken) return;
     setLiveNow(Date.now());
-    const timer = setInterval(() => setLiveNow(Date.now()), 120);
+    const timer = setInterval(() => setLiveNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [waitingFirstToken, job?.id]);
   const composerTelemetry = useMemo(
@@ -1907,6 +1907,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             {projectList.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
           </select>
         </label> : hasTranscript && !activeWorkspace && !desktopTransfer && <div className="continuing-label">请先在左侧选择或添加项目。</div>}
+        <ComposerAttachments attachments={attachments} change={change} saving={saving} />
         <textarea rows={hasTranscript ? 1 : 2} aria-label={providers[agent] + ' 任务说明'}
           placeholder={hasTranscript
             ? (agent === 'claude' ? '回复 Claude…'

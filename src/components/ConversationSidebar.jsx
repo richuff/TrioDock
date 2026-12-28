@@ -71,24 +71,27 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
     [agent, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives, titleMap],
   );
   const term = query.trim().toLocaleLowerCase();
-  const visible = threads.filter(thread =>
-    (!cloudProject || thread.workspaceName === cloudProject) &&
-    (!term || thread.title.toLocaleLowerCase().includes(term) || thread.workspaceName?.toLocaleLowerCase().includes(term)));
+  const visible = useMemo(
+    () => threads.filter(thread =>
+      (!cloudProject || thread.workspaceName === cloudProject) &&
+      (!term || thread.title.toLocaleLowerCase().includes(term) || thread.workspaceName?.toLocaleLowerCase().includes(term))),
+    [threads, cloudProject, term],
+  );
 
-  const unarchivedAll = visible.filter(thread => !thread.archived);
-  const archived = visible.filter(thread => thread.archived);
+  const unarchivedAll = useMemo(() => visible.filter(thread => !thread.archived), [visible]);
+  const archived = useMemo(() => visible.filter(thread => thread.archived), [visible]);
   const { normal: unarchived, scheduled, noise } = useMemo(
     () => groupConversations(unarchivedAll),
     [unarchivedAll],
   );
 
-  const rawProjects = projectsFor(snapshot, agent);
-  const projectIds = new Set(rawProjects.map(item => item.id));
+  const rawProjects = useMemo(() => projectsFor(snapshot, agent), [snapshot, agent]);
+  const projectIds = useMemo(() => new Set(rawProjects.map(item => item.id)), [rawProjects]);
   const unassigned = useMemo(
     () => unarchived
       .filter(thread => !projectIds.has(thread.workspaceId))
       .sort((a, b) => (pinnedSet.has(b.key) ? 1 : 0) - (pinnedSet.has(a.key) ? 1 : 0) || (b.updated || '').localeCompare(a.updated || '')),
-    [unarchived, rawProjects, pinnedSet],
+    [unarchived, projectIds, pinnedSet],
   );
   const selectedKey = threads.find(thread => thread.id === selectedId || thread.latestId === selectedId)?.key
     || snapshot.jobs.find(job => job.id === selectedId)?.conversationId;

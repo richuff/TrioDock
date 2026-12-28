@@ -196,17 +196,16 @@
     light-dark(color-mix(in srgb, var(--canvas) 14%, transparent), color-mix(in srgb, var(--canvas) 18%, transparent)) 100%
   );
 }
-/* Adaptive reading veil: crisp contrast over petals/leaves while edges breathe */
+/* Adaptive reading veil: crisp contrast over petals/leaves without double-blurring scroll panes */
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .conversation-content.has-transcript,
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .main-shell > main:has(> .page) {
   background: linear-gradient(
     90deg,
-    light-dark(color-mix(in srgb, var(--canvas) 48%, transparent), color-mix(in srgb, var(--canvas) 52%, transparent)) 0%,
-    light-dark(color-mix(in srgb, var(--canvas) 84%, transparent), color-mix(in srgb, var(--canvas) 76%, transparent)) 14%,
-    light-dark(color-mix(in srgb, var(--canvas) 86%, transparent), color-mix(in srgb, var(--canvas) 78%, transparent)) 86%,
-    light-dark(color-mix(in srgb, var(--canvas) 48%, transparent), color-mix(in srgb, var(--canvas) 52%, transparent)) 100%
+    light-dark(color-mix(in srgb, var(--canvas) 54%, transparent), color-mix(in srgb, var(--canvas) 58%, transparent)) 0%,
+    light-dark(color-mix(in srgb, var(--canvas) 88%, transparent), color-mix(in srgb, var(--canvas) 82%, transparent)) 14%,
+    light-dark(color-mix(in srgb, var(--canvas) 90%, transparent), color-mix(in srgb, var(--canvas) 84%, transparent)) 86%,
+    light-dark(color-mix(in srgb, var(--canvas) 54%, transparent), color-mix(in srgb, var(--canvas) 58%, transparent)) 100%
   );
-  backdrop-filter: blur(6px);
 }
 /* Tier 1 Glass Containers */
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) :is(
@@ -222,10 +221,10 @@
   .handoff-sidebar-config
 ) {
   background: light-dark(
-    color-mix(in srgb, var(--surface) 76%, transparent),
-    color-mix(in srgb, var(--surface) 62%, transparent)
+    color-mix(in srgb, var(--surface) 82%, transparent),
+    color-mix(in srgb, var(--surface) 70%, transparent)
   );
-  backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(130%);
   border-color: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.08));
   box-shadow:
     inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.09)),
@@ -234,10 +233,10 @@
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .board-column.is-empty,
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .board-empty {
   background: light-dark(
-    color-mix(in srgb, var(--surface) 48%, transparent),
-    color-mix(in srgb, var(--surface) 34%, transparent)
+    color-mix(in srgb, var(--surface) 56%, transparent),
+    color-mix(in srgb, var(--surface) 40%, transparent)
   );
-  backdrop-filter: blur(14px) saturate(135%);
+  backdrop-filter: blur(8px) saturate(125%);
   border-color: light-dark(rgba(40, 32, 72, 0.13), rgba(255, 255, 255, 0.11));
   box-shadow: none;
 }
@@ -254,10 +253,10 @@
   .feature-card
 ) {
   background: light-dark(
-    color-mix(in srgb, var(--surface) 84%, transparent),
-    color-mix(in srgb, var(--surface) 70%, transparent)
+    color-mix(in srgb, var(--surface) 88%, transparent),
+    color-mix(in srgb, var(--surface) 76%, transparent)
   );
-  backdrop-filter: blur(16px) saturate(145%);
+  backdrop-filter: blur(8px) saturate(125%);
   border-color: light-dark(rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.10));
   box-shadow:
     inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.13)),
@@ -280,7 +279,7 @@
     color-mix(in srgb, var(--surface) 90%, transparent),
     color-mix(in srgb, var(--surface) 76%, transparent)
   );
-  backdrop-filter: blur(26px) saturate(155%);
+  backdrop-filter: blur(14px) saturate(135%);
   border-color: light-dark(
     color-mix(in srgb, var(--accent) 16%, rgba(255, 255, 255, 0.85)),
     rgba(255, 255, 255, 0.12)

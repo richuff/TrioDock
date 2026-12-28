@@ -283,7 +283,7 @@ export class ProgressHub {
   resolveAgentName(principal, input, existing) {
     if (input?.name || input?.agentName) return input.name || input.agentName;
     if (existing?.name) return existing.name;
-    const labels = { claude: 'Claude Desktop', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy', user: '用户', custom: 'Agent' };
+    const labels = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy', user: '用户', custom: 'Agent' };
     return labels[principal?.agent] || principal?.agent || 'Agent';
   }
 

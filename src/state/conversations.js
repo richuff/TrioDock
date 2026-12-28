@@ -66,6 +66,7 @@ export function partitionInboxJobs(jobs, archives = {}, readIds = null, savedMar
 export function conversationsFor(agent, jobs, nativeChats, archives) {
   const threads = new Map();
   const withContinuation = new Map();
+  const withSessionId = new Map();
   for (const job of jobs.filter(job => job.agent === agent).reverse()) {
     const key = conversationId(job);
     const root = threads.get(key);
@@ -77,10 +78,16 @@ export function conversationsFor(agent, jobs, nativeChats, archives) {
       threads.set(key, { ...job, key, latestId: job.id, archived: archives[key] === true, managed: true });
     }
     if (job.importedFrom) withContinuation.set(job.importedFrom, key);
+    if (job.sessionId) withSessionId.set(String(job.sessionId).trim(), key);
   }
   for (const item of nativeChats.filter(chat => chat.agent === agent)) {
     const archived = archives[item.id] ?? !!item.archived;
-    const continuation = threads.get(withContinuation.get(item.id));
+    const rawNativeId = String(item.nativeId || item.sessionId || '').trim();
+    const strippedId = String(item.id || '').replace(/^native-[a-z]+-/i, '').trim();
+    const matchedKey = withContinuation.get(item.id)
+      || (rawNativeId && withSessionId.get(rawNativeId))
+      || (strippedId && withSessionId.get(strippedId));
+    const continuation = matchedKey ? threads.get(matchedKey) : null;
     if (continuation) continuation.archived = archives[continuation.key] ?? archived;
     else {
       const cleanedTitle = cleanChatTitle(item.title, item.preview, item.title || '对话');

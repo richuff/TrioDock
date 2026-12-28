@@ -298,7 +298,12 @@ function sortObj(o) {
   return Object.fromEntries(Object.entries(o || {}).sort((a, b) => b[1] - a[1]));
 }
 
+const skillsCache = new Map();
+const SKILLS_TTL_MS = 180_000;
+
 export function scanInstalledSkills(homeDir = HOME) {
+  const cached = skillsCache.get(homeDir);
+  if (cached && Date.now() - cached.at < SKILLS_TTL_MS) return cached.list;
   const list = [];
   const seen = new Set();
   const scanDir = (dir, source, pluginName = '') => {
@@ -334,7 +339,9 @@ export function scanInstalledSkills(homeDir = HOME) {
   scanDir(path.join(homeDir, '.agents', 'skills'), 'global', 'Agents');
   scanDir(path.join(homeDir, '.config', 'opencode', 'skills'), 'opencode', 'OpenCode');
   scanDir(path.join(homeDir, '.codebuddy', 'skills'), 'codebuddy', 'CodeBuddy');
-  return list.sort((a, b) => a.name.localeCompare(b.name));
+  const sorted = list.sort((a, b) => a.name.localeCompare(b.name));
+  skillsCache.set(homeDir, { at: Date.now(), list: sorted });
+  return sorted;
 }
 
 /* ── Caches ── */
@@ -2005,10 +2012,14 @@ export function collectContextStats(options = {}) {
   const rawSessionId = String(options.sessionId || '').trim();
   const sessionId = rawSessionId.split(':').at(-1)?.replace(/^native-[a-z]+-/i, '') || '';
   const force = Boolean(options.force);
+  const compact = Boolean(options.compact);
 
   const cacheKey = `${homeDir}:${days}:${engineFilter}:${sessionId}`;
   const cached = aggregateCache.get(cacheKey);
-  if (!force && cached && Date.now() - cached.at < 8_000) {
+  if (!force && cached && Date.now() - cached.at < 60_000) {
+    if (compact && !sessionId && cached.data?.execRecords?.length) {
+      return { ...cached.data, execRecords: [] };
+    }
     return cached.data;
   }
 
@@ -2219,5 +2230,8 @@ export function collectContextStats(options = {}) {
   };
 
   aggregateCache.set(cacheKey, { at: Date.now(), data: payload });
+  if (compact && payload.execRecords?.length) {
+    return { ...payload, execRecords: [] };
+  }
   return payload;
 }

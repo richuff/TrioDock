@@ -128,10 +128,10 @@ button svg { flex-shrink: 0; }
 .titlebar { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding-left: 32px; -webkit-app-region: drag; user-select: none; }
 .breadcrumbs { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--subtle); }
 .breadcrumbs strong { color: var(--ink); font-weight: 600; }
-.window-actions { height: 100%; display: flex; -webkit-app-region: no-drag; }
-.window-actions button { width: 42px; display: grid; place-items: center; background: transparent; border: 0; color: var(--muted); }
-.window-actions button:hover { background: var(--hover); }
-.window-actions button.close:hover { background: #b03f40; color: white; }
+.window-actions { height: 100%; display: flex; align-items: stretch; flex-shrink: 0; position: relative; z-index: 40; -webkit-app-region: no-drag; }
+.window-actions button { width: 46px; height: 100%; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: transparent; border: 0; color: var(--muted); -webkit-app-region: no-drag; pointer-events: auto; cursor: pointer; }
+.window-actions button:hover { background: var(--hover); color: var(--ink); }
+.window-actions button.close:hover { background: #c42b1c; color: white; }
 main { overflow-y: auto; min-width: 0; min-height: 0; }
 .page { width: min(100%, 1230px); padding: 33px 38px 35px; margin: 0 auto; animation: enter 210ms ease-out both; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 15px; margin-bottom: 26px; }

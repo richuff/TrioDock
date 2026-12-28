@@ -369,17 +369,18 @@ export function ContextOverview({ snapshot, onOpenConversation, onPreviewFile })
     void fetchOverview(false, false);
   }, [fetchOverview]);
 
-  // Auto-refresh without interrupting hover or active typing
+  // Auto-refresh without interrupting hover, active typing, or hidden window
   useEffect(() => {
     if (!prefs.autoRefresh) return undefined;
     const timer = setInterval(() => {
+      if (document.hidden) return;
       const body = bodyRef.current;
       const busy = body && (
         body.querySelector('.hot') ||
         (document.activeElement && body.contains(document.activeElement) && document.activeElement.matches('input,select'))
       );
       if (!busy) void fetchOverview(false, true);
-    }, 30_000);
+    }, 45_000);
     return () => clearInterval(timer);
   }, [prefs.autoRefresh, fetchOverview]);
 
@@ -711,13 +712,10 @@ export function ContextSidebarPane({ visible, engine, sessionId, onOpenOverview,
     if (!visible) return;
     if (!silent) setLoading(true);
     try {
-      const [detailRes, ovRes] = await Promise.all([
-        sessionId
-          ? api.contextStats({ engine: engine || 'all', sessionId, force }).catch(() => null)
-          : Promise.resolve(null),
-        api.contextStats({ days: 0, engine: engine || 'all', force }).catch(() => null),
-      ]);
-      let nextSess = detailRes?.session || null;
+      const detailRes = sessionId
+        ? await api.contextStats({ engine: engine || 'all', sessionId, force }).catch(() => null)
+        : null;
+      const nextSess = detailRes?.session || null;
       if (nextSess && sessionId) {
         cacheRef.current.set(sessionId, nextSess);
         setSess(nextSess);
@@ -727,8 +725,9 @@ export function ContextSidebarPane({ visible, engine, sessionId, onOpenOverview,
         else setSess(prev => (prev && prev.engine === engine && (prev.id === sessionId || prev.shortId === String(sessionId).slice(0, 8)) ? prev : null));
       } else {
         setSess(null);
+        const ovRes = await api.contextStats({ days: 0, engine: engine || 'all', compact: true, force }).catch(() => null);
+        if (ovRes) setOverview(ovRes);
       }
-      if (ovRes) setOverview(ovRes);
     } finally {
       if (!silent) setLoading(false);
     }
@@ -743,13 +742,14 @@ export function ContextSidebarPane({ visible, engine, sessionId, onOpenOverview,
   useEffect(() => {
     if (!visible || !prefs.autoRefresh) return undefined;
     const timer = setInterval(() => {
+      if (document.hidden) return;
       const host = hostRef.current;
       const busy = host && (
         host.querySelector('.hot') ||
         (document.activeElement && host.contains(document.activeElement) && document.activeElement.matches('input,select'))
       );
       if (!busy) void fetchSide(false, true);
-    }, 12_000);
+    }, 25_000);
     return () => clearInterval(timer);
   }, [visible, prefs.autoRefresh, fetchSide]);
 
@@ -958,7 +958,7 @@ export const ContextHomeWidget = memo(function ContextHomeWidget({ engine, onOpe
   useEffect(() => {
     if (!prefs.showHome) return undefined;
     let active = true;
-    api.contextStats({ days: 0, engine: engine || 'all', force: false })
+    api.contextStats({ days: 0, engine: engine || 'all', compact: true, force: false })
       .then(res => { if (active) setOverview(prev => (prev && res && prev.dataHash && prev.dataHash === res.dataHash && prev.engine === res.engine ? prev : res)); })
       .catch(() => {});
     return () => { active = false; };

@@ -194,7 +194,7 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
 
   const hub = snapshot.hub || { agents: [], tasks: [], reports: [], stats: {} };
   const visibleAgents = useMemo(
-    () => hub.agents.filter((a: any) => matchesWorkspace(a.workspace)),
+    () => hub.agents.filter((a: any) => a.status !== 'offline' && matchesWorkspace(a.workspace)),
     [hub.agents, wsFilter],
   );
   const rawVisibleTasks = useMemo(

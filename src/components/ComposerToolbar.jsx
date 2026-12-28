@@ -209,6 +209,54 @@ function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
   );
 }
 
+export function ComposerAttachments({ attachments = [], change, saving = false, disabled = false }) {
+  if (!attachments.length) return null;
+  return <div className="composer-attachments">
+    {attachments.map((item, index) => {
+      const ext = String(item.name || '').split('.').at(-1)?.toLowerCase() || '';
+      const isImg = item.kind === 'image' || ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext);
+      const isCode = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'py', 'go', 'rs', 'json', 'css', 'scss', 'html', 'htm', 'vue', 'java', 'c', 'cpp', 'sh', 'ps1', 'sql', 'yaml', 'yml', 'toml'].includes(ext);
+      const rawSize = item.kind === 'image' ? Number(item.size || 0) : String(item.text || '').length;
+      const sizeLabel = item.kind === 'image'
+        ? (rawSize >= 1024 * 1024 ? `${(rawSize / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(rawSize / 1024))} KB`)
+        : (rawSize >= 1024 ? `${(rawSize / 1024).toFixed(1)} KB` : `${rawSize} 字`);
+      return (
+        <span className={`attachment-chip${isImg ? ' is-image' : ''}`} key={`${item.name}:${index}`}>
+          <button
+            type="button"
+            className="attachment-chip-open"
+            title={`在侧边栏预览：${item.name}`}
+            onClick={() => window.dispatchEvent(new CustomEvent('triodock:open-preview', {
+              detail: item.kind === 'image'
+                ? { path: item.path || item.name, dataUrl: item.dataUrl || '', virtual: !item.path || Boolean(item.dataUrl) }
+                : { path: item.name, content: item.text || '', virtual: true },
+            }))}
+          >
+            {isImg && item.dataUrl
+              ? <img src={item.dataUrl} alt="" className="attachment-thumb" />
+              : isImg ? <ImageIcon size={15} aria-hidden="true" />
+                : isCode ? <Code2 size={14} aria-hidden="true" />
+                  : <FileText size={14} aria-hidden="true" />}
+            <span className="attachment-meta">
+              <span className="attachment-name">{item.name}</span>
+              <small className="attachment-size">{sizeLabel}</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="attachment-chip-remove"
+            aria-label={'移除 ' + item.name}
+            disabled={saving || disabled}
+            onClick={() => change({ attachments: attachments.filter((_, position) => position !== index) })}
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        </span>
+      );
+    })}
+  </div>;
+}
+
 export function ComposerToolbar({
   agent, name, view, change, saveModel, savePermission, handoff, handoffWrite = false, workspace,
   antigravityReady, ready, executor, catalog, saving, canSend, perform,
@@ -323,48 +371,6 @@ export function ComposerToolbar({
   const sendLabel = desktopAutoSend ? '发送到 Claude Desktop' : desktopTransfer ? '在 Claude Desktop 打开草稿' : '发送';
 
   return <>
-    {attachments.length > 0 && <div className="composer-attachments">
-      {attachments.map((item, index) => {
-        const ext = String(item.name || '').split('.').at(-1)?.toLowerCase() || '';
-        const isImg = item.kind === 'image' || ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext);
-        const isCode = ['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'py', 'go', 'rs', 'json', 'css', 'scss', 'html', 'htm', 'vue', 'java', 'c', 'cpp', 'sh', 'ps1', 'sql', 'yaml', 'yml', 'toml'].includes(ext);
-        const rawSize = item.kind === 'image' ? Number(item.size || 0) : String(item.text || '').length;
-        const sizeLabel = item.kind === 'image'
-          ? (rawSize >= 1024 * 1024 ? `${(rawSize / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(rawSize / 1024))} KB`)
-          : (rawSize >= 1024 ? `${(rawSize / 1024).toFixed(1)} KB` : `${rawSize} 字`);
-        return (
-          <span className="attachment-chip" key={`${item.name}:${index}`}>
-            <button
-              type="button"
-              className="attachment-chip-open"
-              title={`在侧边栏预览：${item.name}`}
-              onClick={() => window.dispatchEvent(new CustomEvent('triodock:open-preview', {
-                detail: item.kind === 'image'
-                  ? { path: item.path || item.name, dataUrl: item.dataUrl || '', virtual: !item.path || Boolean(item.dataUrl) }
-                  : { path: item.name, content: item.text || '', virtual: true },
-              }))}
-            >
-              {isImg && item.dataUrl
-                ? <img src={item.dataUrl} alt="" className="attachment-thumb" />
-                : isImg ? <ImageIcon size={13} aria-hidden="true" />
-                  : isCode ? <Code2 size={13} aria-hidden="true" />
-                    : <FileText size={13} aria-hidden="true" />}
-              <span className="attachment-name">{item.name}</span>
-              <small className="attachment-size">{sizeLabel}</small>
-            </button>
-            <button
-              type="button"
-              className="attachment-chip-remove"
-              aria-label={'移除 ' + item.name}
-              disabled={saving || attaching}
-              onClick={() => change({ attachments: attachments.filter((_, position) => position !== index) })}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          </span>
-        );
-      })}
-    </div>}
     <div className={`agent-composer-footer composer-toolbar engine-${agent}`} data-engine={agent} ref={toolbar}>
       <div className="composer-control">
         <button className="composer-icon" type="button" aria-label="添加附件" title="添加附件"

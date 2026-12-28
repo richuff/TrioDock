@@ -18,7 +18,7 @@ import { nativeTranscriptSeed, mergeNativeHistory, readClaudeExport, readNativeC
 import { Scheduler, taskReview } from '../desktop/scheduler.mjs';
 import { Store, activeStates, agents } from '../desktop/store.mjs';
 import { createBalanceService } from '../desktop/usage.mjs';
-import { collectContextStats } from '../desktop/context-stats.mjs';
+import { collectContextStatsAsync } from '../desktop/context-stats-async.mjs';
 import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
 
 const agentId = z.enum(agents);
@@ -75,7 +75,7 @@ export function createTrioDockService({
     changeTimer = setTimeout(() => {
       changeTimer = null;
       if (!closed) events.emit('changed');
-    }, 90);
+    }, 200);
   };
   const balanceService = createBalanceService({
     home: nativeHistoryHome,
@@ -1138,7 +1138,7 @@ export function createTrioDockService({
     // Multi-agent balance & quota RPCs
     balances: options => balanceService.getAll({ force: Boolean(options?.force) }),
     balance: (agent, force) => balanceService.getOne(agentId.parse(agent), { force: Boolean(force) }),
-    contextStats: options => collectContextStats(options && typeof options === 'object' ? options : {}),
+    contextStats: options => collectContextStatsAsync(options && typeof options === 'object' ? options : {}),
     // Multi-agent Progress Hub RPCs
     hubSnapshot: workspaceFilter => hub.snapshot(workspaceFilter),
     hubCheckin: input => hub.checkin({ agent: 'user' }, input),

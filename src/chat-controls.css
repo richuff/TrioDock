@@ -397,11 +397,13 @@ mark.transcript-find-hit.is-active {
 .composer-attachments { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 3px; padding-inline: 4px; }
 .attachment-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border: 1px solid var(--line); border-radius: 7px; padding: 3px 5px 3px 8px; }
 .attachment-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.attachment-chip button { display: inline-grid; place-items: center; padding: 2px; border: 0; border-radius: 4px; background: transparent; }
-.attachment-chip button:hover { background: var(--hover); }
-.attachment-chip-open { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 240px; }
-.attachment-thumb { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; flex-shrink: 0; }
-.attachment-size { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+.attachment-chip > button { display: inline-grid; place-items: center; padding: 2px; border: 0; border-radius: 4px; background: transparent; }
+.attachment-chip > button:hover { background: var(--hover); }
+.attachment-chip > button.attachment-chip-open { display: inline-flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 7px; min-width: 0; max-width: 240px; padding: 5px 8px; border-radius: 0; }
+.attachment-chip.is-image > button.attachment-chip-open { padding: 4px 8px 4px 5px; }
+.attachment-thumb { width: 34px; height: 34px; object-fit: cover; border-radius: 6px; flex-shrink: 0; border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); background: var(--canvas); }
+.attachment-meta { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; line-height: 1.25; }
+.attachment-size { color: var(--muted); font-size: 10.5px; flex-shrink: 0; }
 @keyframes composer-reveal { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 
 /* ── Native Conversation & Per-Engine Message Design ────────────────── */
@@ -546,6 +548,7 @@ mark.transcript-find-hit.is-active {
 }
 
 .chat-answer { position: relative; padding-inline-end: 34px; }
+.conversation-stream .chat-message:not(.is-streaming) { content-visibility: auto; contain-intrinsic-size: auto 120px; }
 .chat-answer .prose { line-height: 1.72; }
 .prose > * + * { margin-top: .7em; }
 .prose :is(ul, ol) { padding-inline-start: 1.3em; }
@@ -1144,10 +1147,9 @@ mark.transcript-find-hit.is-active {
     color-mix(in srgb, var(--accent) 18%, transparent)
   );
   background: light-dark(
-    color-mix(in srgb, var(--canvas) 82%, var(--accent) 6%),
-    color-mix(in srgb, var(--canvas) 84%, var(--accent) 8%)
+    color-mix(in srgb, var(--canvas) 92%, var(--accent) 5%),
+    color-mix(in srgb, var(--canvas) 92%, var(--accent) 7%)
   );
-  backdrop-filter: blur(14px) saturate(140%);
 }
 .chat-execution[open] > summary .trace-chevron { transform: rotate(90deg); }
 .chat-execution .run-blocks { margin: 0; padding: 8px 10px 10px; }
