@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight, BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
-  FolderOpen, Globe, Image as ImageIcon, Search,
+  FolderOpen, Globe, Image as ImageIcon, Search, Terminal,
 } from 'lucide-react';
 import { formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
@@ -9,6 +9,7 @@ import { FilePreview } from './FilePreview';
 import { HandoffPanel } from './HandoffPopover';
 import { ContextSidebarPane } from './ContextOverview';
 import { SidebarBrowser } from './SidebarBrowser';
+import { SshSidebarPane } from './SshSidebarPane';
 
 function patchFiles(text) {
   if (!text) return [];
@@ -335,8 +336,18 @@ export function ConversationChanges({
           className={`right-sidebar-tab${activeSection === 'browser' ? ' active' : ''}`}
           onClick={() => onSectionChange?.('browser')}
         >
-          <Globe size={13} aria-hidden="true" />
+          <Globe size={12} aria-hidden="true" />
           <span>网页</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'ssh'}
+          className={`right-sidebar-tab${activeSection === 'ssh' ? ' active' : ''}`}
+          onClick={() => onSectionChange?.('ssh')}
+        >
+          <Terminal size={12} aria-hidden="true" />
+          <span>SSH</span>
         </button>
       </div>
     </div>
@@ -347,6 +358,10 @@ export function ConversationChanges({
         initialUrl={browserProps?.url}
         nonce={browserProps?.nonce}
       />
+    )}
+
+    {activeSection === 'ssh' && (
+      <SshSidebarPane visible={visible && activeSection === 'ssh'} />
     )}
 
     {activeSection === 'context' && contextProps && (

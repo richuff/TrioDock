@@ -1190,7 +1190,7 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0) {
     if (targetSessionId && id !== targetSessionId && !id.startsWith(targetSessionId) && !id.endsWith(targetSessionId)) continue;
     if (!targetSessionId && cutoffMs > 0 && f.mtimeMs < cutoffMs) continue;
     const captureDetail = Boolean(targetSessionId);
-    const cacheKey = `codex:${f.path}:${captureDetail ? 'd' : 's'}`;
+    const cacheKey = `codex2:${f.path}:${captureDetail ? 'd' : 's'}`;
     const hit = sessionCache.get(cacheKey);
     if (hit && hit.meta === meta) { sessions.push(hit.data); continue; }
 
@@ -1199,7 +1199,7 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0) {
     let title = '';
     let workspace = '';
     let model = '';
-    let totalIn = 0; let totalCached = 0; let totalOut = 0; let totalReason = 0; let requests = 0;
+    let totalIn = 0; let totalCached = 0; let totalOut = 0; let totalReason = 0; let requests = 0; let lastCtxT = 0;
     let firstAt = null;
     let lastAt = null;
     let prevMs = null;
@@ -1374,7 +1374,8 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0) {
         if (dIn || dCache || dOut) {
           requests += 1;
           const ctxT = dIn + dCache;
-          const cost = calcTokenCost(dIn, dCache, dOut, model, nextIn);
+          if (ctxT > 0) lastCtxT = ctxT;
+          const cost = calcTokenCost(dIn, dCache, dOut, model, ctxT || dIn);
           events.push({ at, in: dIn, cache: dCache, out: dOut, cost, model });
           if (at) {
             const lh = localDateHour(at);
@@ -1411,7 +1412,7 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0) {
     }
 
     const billedIn = Math.max(0, totalIn - totalCached);
-    const estCost = calcTokenCost(billedIn, totalCached, totalOut, model, totalIn);
+    const estCost = calcTokenCost(billedIn, totalCached, totalOut, model, lastCtxT || billedIn);
     const timing = computeActiveTimeFromSeq(timeSeq);
     const shortId = id.slice(0, 8);
     const displayTitle = title || id.slice(0, 12);
@@ -1433,7 +1434,7 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0) {
       execRecords: execRecords.map(({ ms: _ms, ...r }) => ({ ...r, session: shortId, title: displayTitle.slice(0, 80) })),
       events, contextEvents, contextEventCount: steps,
       timeCats: timing.timeCats, activeSeconds: timing.activeSeconds, wallSeconds: timing.wallSeconds,
-      context: buildContextSummary(totalIn > 0 ? totalIn : 0, ctxParts, ctxItems, requests),
+      context: buildContextSummary(lastCtxT, ctxParts, ctxItems, requests),
     };
     cacheSet(cacheKey, { meta, data: s });
     if (s.tokens.total > 0 || s.steps > 0) sessions.push(s);
@@ -1590,6 +1591,7 @@ function collectOpenCode(homeDir, targetSessionId = '', cutoffMs = 0) {
           }];
         }
 
+        const lastStepCtx = stepRecords.length ? (stepRecords.at(-1).ctxT || 0) : ctxT;
         sessions.push({
           id: r.id, shortId, engine: 'opencode',
           title: displayTitle,
@@ -1606,7 +1608,7 @@ function collectOpenCode(homeDir, targetSessionId = '', cutoffMs = 0) {
           events: lastIso ? [{ at: lastIso, in: inT, cache: cacheT, out: outT, cost, model: modelName }] : [],
           contextEvents: contextEvents.slice(-150), contextEventCount: contextEvents.length,
           timeCats: emptyTimeCats(), activeSeconds: activeSec, wallSeconds: activeSec,
-          context: Object.keys(ctxParts).length ? buildContextSummary(ctxT, ctxParts, ctxItems, Math.max(1, stepRecords.length)) : { used: ctxT, parts: {}, requests: Math.max(1, stepRecords.length) },
+          context: Object.keys(ctxParts).length ? buildContextSummary(lastStepCtx, ctxParts, ctxItems, Math.max(1, stepRecords.length)) : { used: lastStepCtx, parts: {}, requests: Math.max(1, stepRecords.length) },
         });
       }
     } finally { db.close(); }

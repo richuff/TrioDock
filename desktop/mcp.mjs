@@ -18,7 +18,7 @@ const HUB_INSTRUCTIONS = [
   currentAgent
     ? `5. 严禁自我委派：当前会话本身即由 ${currentAgent} 执行。禁止通过 delegate_task、finish_task(handoff) 或在终端启动新的 ${currentAgent} CLI 子会话来“自己指派自己”；若用户误写了“指派给 ${currentAgent}”，请直接在本会话内完成任务，或简要确认用户想改派给哪个其他客户端（${targets.join('/')}）。`
     : '5. 严禁自我委派：禁止在终端另起同类 CLI 子会话或向自身发起 handoff，委派目标必须是其他客户端。',
-  '6. 打开网页规范：当用户要求打开某个网站/网页时，优先调用 open_browser_url({ url })（默认遵循用户设置，在 TrioDock 右侧边栏内置浏览器打开，方便用户边看边操作；不要擅自启动外部 Chrome/Edge），除非用户明确要求用外部浏览器。',
+  '6. 打开与操作网页规范：当用户要求打开某个网站/网页时，优先调用 open_browser_url({ url })（默认在 TrioDock 右侧边栏内置浏览器打开；不要擅自启动外部 Chrome/Edge）。网页打开后可直接调用 sidebar_browser_snapshot、sidebar_browser_click、sidebar_browser_type、sidebar_browser_scroll、sidebar_browser_hover、sidebar_browser_press_key、sidebar_browser_screenshot 或 sidebar_browser_eval 在侧边栏内实时操作（界面会自动显示 AI 鼠标标记与点击波纹）。',
 ].join('\n');
 
 const mcp = new McpServer({ name: 'triodock', version: '0.1.0' }, { instructions: HUB_INSTRUCTIONS });
@@ -76,6 +76,42 @@ register('open_browser_url', '遵循用户设置打开 http/https 网页（默�
   url: z.string().trim().min(1).max(2048).describe('要打开的 http:// 或 https:// 网址'),
   reason: z.string().trim().max(200).optional().describe('简要说明打开该网页的目的'),
 });
+register('sidebar_browser_snapshot', '获取 TrioDock 侧边栏当前网页的结构化快照（URL、标题、可交互元素列表及稳定 ref 编号如 e1/e2、页面正文摘要）。点击或输入前先调用此工具。', {
+  maxElements: z.number().int().min(10).max(120).optional().describe('返回的可交互元素上限，默认 60'),
+});
+register('sidebar_browser_click', '在 TrioDock 侧边栏网页中点击元素或坐标（会显示 AI 鼠标平滑移动标记与点击波纹）。支持 ref（推荐）、selector、text 或坐标 x/y。', {
+  ref: z.string().trim().max(32).optional().describe('snapshot 返回的元素引用编号，例如 e3'),
+  selector: z.string().trim().max(300).optional().describe('CSS 选择器'),
+  text: z.string().trim().max(120).optional().describe('按按钮/链接可见文字匹配'),
+  x: z.number().optional(),
+  y: z.number().optional(),
+});
+register('sidebar_browser_type', '在 TrioDock 侧边栏网页的输入框填入文字（支持 React/Vue 受控表单，会显示 AI 鼠标标记）。', {
+  ref: z.string().trim().max(32).optional(),
+  selector: z.string().trim().max(300).optional(),
+  text: z.string().trim().max(120).optional().describe('按 placeholder/label 文本辅助定位'),
+  value: z.string().max(4000).describe('要输入的内容'),
+  clear: z.boolean().optional().describe('是否先清空原内容，默认 true'),
+  pressEnter: z.boolean().optional().describe('输入后是否按回车'),
+});
+register('sidebar_browser_hover', '移动 AI 鼠标标记并悬停在侧边栏网页的指定元素上。', {
+  ref: z.string().trim().max(32).optional(),
+  selector: z.string().trim().max(300).optional(),
+  text: z.string().trim().max(120).optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+});
+register('sidebar_browser_scroll', '滚动 TrioDock 侧边栏网页（up / down / top / bottom）。', {
+  direction: z.enum(['up', 'down', 'top', 'bottom']).optional(),
+  amount: z.number().int().min(100).max(2400).optional(),
+});
+register('sidebar_browser_press_key', '在 TrioDock 侧边栏网页发送键盘按键（例如 Enter、Tab、Escape、Backspace、ArrowDown）。', {
+  key: z.string().trim().min(1).max(32),
+});
+register('sidebar_browser_eval', '在 TrioDock 侧边栏网页上下文（隔离沙箱）内执行 JS 片段并返回结果（请写 return ...）。', {
+  script: z.string().min(1).max(16000),
+});
+register('sidebar_browser_screenshot', '截取 TrioDock 侧边栏当前网页画面为 PNG 并返回本地路径。', {});
 const taskFields = {
   workspaceId: z.string().uuid(),
   title: z.string().trim().min(1).max(100),

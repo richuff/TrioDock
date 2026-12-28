@@ -137,8 +137,6 @@ body.resizing .sidebar-resizer::before,
 }
 .claude-workspace .agent-workspace-header h1 {
   font-family: var(--font-sans);
-  font-weight: 550;
-  letter-spacing: -0.01em;
 }
 .antigravity-workspace .agent-workspace-header {
   background: color-mix(in srgb, var(--surface) 92%, var(--canvas));
@@ -249,23 +247,20 @@ body.resizing .claude-artifact-resizer::before {
 .claude-workspace .agent-welcome h2,
 .claude-workspace .agent-task-heading h2 {
   font-family: var(--font-sans);
-  font-weight: 500;
-  letter-spacing: -0.015em;
+  font-weight: 680;
+  letter-spacing: -0.04em;
 }
 .claude-workspace .agent-welcome h2 {
-  font-size: clamp(30px, 3.8vw, 46px);
-  line-height: 1.24;
   margin-top: 22px;
 }
 .claude-workspace .agent-welcome p {
   max-width: 52ch; margin-inline: auto;
   font-family: var(--font-sans);
-  font-size: 15px; line-height: 1.7;
+  font-size: 14px; line-height: 1.65;
 }
 .claude-workspace .starters button {
-  padding: 8px 14px; border-radius: 20px;
+  padding: 7px 14px; border-radius: 20px;
   background: var(--surface); border-color: var(--line);
-  font-size: 12.5px;
 }
 .claude-workspace .starters button:hover {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
@@ -324,8 +319,6 @@ body.resizing .claude-artifact-resizer::before {
 /* ── Prose Typography ───────────────────────────────────────────────── */
 .claude-thread .prose, .claude-workspace .prose {
   font-family: var(--font-sans);
-  font-size: 16px;
-  line-height: 1.78;
 }
 .claude-thread .prose :is(pre, code), .claude-workspace .prose :is(pre, code) {
   font-family: var(--font-mono);

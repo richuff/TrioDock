@@ -19,6 +19,8 @@ import { Scheduler, taskReview } from '../desktop/scheduler.mjs';
 import { Store, activeStates, agents } from '../desktop/store.mjs';
 import { createBalanceService } from '../desktop/usage.mjs';
 import { collectContextStatsAsync } from '../desktop/context-stats-async.mjs';
+import { createSshBridge } from '../desktop/ssh-bridge.mjs';
+import { createExtensionsHub } from '../desktop/extensions-hub.mjs';
 import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
 
 const agentId = z.enum(agents);
@@ -42,6 +44,8 @@ export function createTrioDockService({
   if (!dataDir) throw new Error('TrioDockService 需要提供 dataDir');
 
   const events = new EventEmitter();
+  const sshBridge = createSshBridge();
+  const extensionsHub = createExtensionsHub({ homeDir: nativeHistoryHome });
   const connections = {};
   const taskTokens = new Map();
   let commands = {};
@@ -1163,6 +1167,42 @@ export function createTrioDockService({
     hubUpdateTask: input => hub.updateTask(input),
     hubDeleteTask: taskId => hub.deleteTask(taskId),
     hubClearOffline: () => hub.clearOfflineAgents(),
+    // agy-ssh-desktop bridge RPCs
+    sshStatus: () => sshBridge.status(),
+    sshStartBackend: () => sshBridge.startBackend(),
+    sshTest: server => sshBridge.test(z.string().min(1).max(160).parse(server)),
+    sshHealthCheck: (server, detailed = false) => sshBridge.healthCheck(z.string().min(1).max(160).parse(server), Boolean(detailed)),
+    sshSessionStart: (server, name = '') => sshBridge.sessionStart(z.string().min(1).max(160).parse(server), String(name || '').slice(0, 80)),
+    sshSessionClose: session => sshBridge.sessionClose(z.string().min(1).max(160).parse(session)),
+    sshExec: input => sshBridge.exec(z.object({
+      server: z.string().max(160).optional(),
+      session: z.string().max(160).optional(),
+      command: z.string().min(1).max(8000),
+      timeout: z.number().int().min(1000).max(120_000).optional(),
+    }).parse(input)),
+    sshHistory: (server = '', limit = 12) => sshBridge.history(String(server || '').slice(0, 160), Number(limit) || 12),
+    // Extensions (Plugins / MCP / Skills) & Obsidian vault RPCs
+    extensionsSnapshot: () => extensionsHub.snapshot(),
+    extensionReadSkill: skillPath => extensionsHub.readSkill(z.string().min(1).max(1024).parse(skillPath)),
+    extensionSyncMcp: input => extensionsHub.syncMcp(z.object({
+      name: z.string().min(1).max(120),
+      clients: z.array(z.enum(['claude', 'codex', 'opencode', 'codebuddy'])).min(1),
+    }).parse(input)),
+    obsidianList: (relPath = '') => extensionsHub.obsidianList(String(relPath || '').slice(0, 512)),
+    obsidianSearch: query => extensionsHub.obsidianSearch(z.string().max(200).parse(query ?? '')),
+    obsidianRead: relPath => extensionsHub.obsidianRead(z.string().min(1).max(512).parse(relPath)),
+    obsidianWrite: (relPath, content) => extensionsHub.obsidianWrite(
+      z.string().min(1).max(512).parse(relPath),
+      z.string().max(200 * 1024).parse(content ?? ''),
+    ),
+    obsidianOpen: async (relPath = '') => {
+      const url = extensionsHub.obsidianOpenUrl(String(relPath || '').slice(0, 512));
+      if (platform.openExternal) {
+        await platform.openExternal(url);
+        return { opened: true, url };
+      }
+      return { opened: false, url };
+    },
   };
 
   async function start() {
@@ -1256,6 +1296,21 @@ export function createTrioDockService({
       }
       return { opened: true, mode: 'sidebar', url: parsed.href, hint: '已在 TrioDock 右侧边栏「网页」中打开' };
     }
+    const browserMap = {
+      sidebar_browser_snapshot: 'snapshot',
+      sidebar_browser_click: 'click',
+      sidebar_browser_type: 'type',
+      sidebar_browser_hover: 'hover',
+      sidebar_browser_scroll: 'scroll',
+      sidebar_browser_press_key: 'pressKey',
+      sidebar_browser_eval: 'eval',
+      sidebar_browser_screenshot: 'screenshot',
+    };
+    if (Object.hasOwn(browserMap, action)) {
+      const ctl = platform.sidebarBrowser;
+      if (!ctl) throw new Error('当前运行模式（非桌面端）不支持侧边栏网页自动化操作。');
+      return ctl[browserMap[action]](input || {});
+    }
     if (HUB_ACTIONS.has(action)) return hub.dispatch(principal, action, input);
     return scheduler.dispatch(principal, action, input);
   }
@@ -1265,6 +1320,7 @@ export function createTrioDockService({
     closed = true;
     clearTimeout(changeTimer);
     stopBridge?.();
+    sshBridge.stop();
     signIn?.abort();
     claudeTerminal?.stop();
     await Promise.allSettled([scheduler?.stopAll(), modelCatalog?.stop()]);

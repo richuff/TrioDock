@@ -5,6 +5,7 @@ import { createTrioDockService } from '../server/service.mjs';
 import { startHttpServer } from '../server/http.mjs';
 import { createPreviewStore } from '../server/preview-builder.mjs';
 import { installPreviews, createPreview, releasePreview } from './preview.mjs';
+import { createSidebarBrowserController } from './sidebar-browser-ctl.mjs';
 
 const packagedRuntime = app.isPackaged || process.env.TRIODOCK_PORTABLE === '1';
 const distDir = join(import.meta.dirname, '../dist');
@@ -13,6 +14,17 @@ let win;
 let service;
 let httpServer;
 let quitting = false;
+let activeSidebarWebContents = null;
+
+const sidebarBrowser = createSidebarBrowserController({
+  getWebContents: () => activeSidebarWebContents,
+  dataDir: app.getPath('userData'),
+  onActivity: payload => {
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('triodock:browser-activity', payload);
+    }
+  },
+});
 
 const desktopPlatform = {
   secretBox: {
@@ -36,6 +48,7 @@ const desktopPlatform = {
   openExternal: url => shell.openExternal(url),
   openPath: path => shell.openPath(path),
   showItemInFolder: path => shell.showItemInFolder(path),
+  sidebarBrowser,
   clipboardRead: () => clipboard.readText(),
   clipboardWrite: text => clipboard.writeText(text),
   chrome: command => {
@@ -89,6 +102,10 @@ function createWindow() {
   });
   win.webContents.on('will-navigate', event => event.preventDefault());
   win.webContents.on('did-attach-webview', (_event, contents) => {
+    activeSidebarWebContents = contents;
+    contents.on('destroyed', () => {
+      if (activeSidebarWebContents === contents) activeSidebarWebContents = null;
+    });
     contents.setWindowOpenHandler(({ url }) => {
       if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
       return { action: 'deny' };

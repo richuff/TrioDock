@@ -38,23 +38,29 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
   const [canBack, setCanBack] = useState(false);
   const [canForward, setCanForward] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  const [aiActivity, setAiActivity] = useState('');
+  const activityTimerRef = useRef(null);
   const [zoomMode, setZoomMode] = useState(() => {
     try { return localStorage.getItem('triodock:browser-zoom-mode') || 'fit'; } catch { return 'fit'; }
   });
   const [manualZoom, setManualZoom] = useState(() => {
     try {
       const n = Number(localStorage.getItem('triodock:browser-zoom'));
-      return Number.isFinite(n) && n >= 0.4 && n <= 1.5 ? n : 1;
+      return Number.isFinite(n) && n >= 0.3 && n <= 1.5 ? n : 1;
     } catch { return 1; }
   });
   const [stageWidth, setStageWidth] = useState(460);
+  const [pageWidth, setPageWidth] = useState(1200);
   const webviewRef = useRef(null);
   const iframeRef = useRef(null);
   const stageRef = useRef(null);
   const lastNonceRef = useRef(null);
   const lastUrlRef = useRef('');
 
-  const fitZoom = stageWidth >= 900 ? 1 : Math.max(0.55, Math.min(1, Math.round((stageWidth / 820) * 20) / 20));
+  const targetDesignWidth = Math.max(960, Math.min(1440, pageWidth || 1200));
+  const fitZoom = stageWidth >= targetDesignWidth
+    ? 1
+    : Math.max(0.35, Math.min(1, Math.round((stageWidth / targetDesignWidth) * 100) / 100));
   const activeZoom = zoomMode === 'fit' ? fitZoom : manualZoom;
 
   const setZoomPref = useCallback((mode, value) => {
@@ -76,6 +82,20 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [url, visible]);
+
+  useEffect(() => {
+    if (!api.onBrowserActivity) return undefined;
+    return api.onBrowserActivity(payload => {
+      if (!payload?.label) return;
+      setAiActivity(payload.label);
+      if (payload.action && payload.action !== 'snapshot') {
+        window.dispatchEvent(new CustomEvent('triodock:open-browser', { detail: { focusOnly: true } }));
+      }
+      clearTimeout(activityTimerRef.current);
+      activityTimerRef.current = setTimeout(() => setAiActivity(''), 2600);
+    });
+  }, []);
+  useEffect(() => () => clearTimeout(activityTimerRef.current), []);
 
   useEffect(() => {
     if (!isDesktop || !url) return;
@@ -141,8 +161,23 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
       setErrorText(`加载失败：${e?.errorDescription || '无法访问该网页'}`);
     };
 
+    const measureAndFit = async () => {
+      try {
+        if (typeof wv.executeJavaScript === 'function') {
+          const measured = await wv.executeJavaScript(
+            '(() => Math.max(document.documentElement?.scrollWidth || 0, document.body?.scrollWidth || 0, 0))()',
+            false,
+          );
+          if (Number.isFinite(measured) && measured >= 640 && measured <= 2000) {
+            setPageWidth(measured);
+          }
+        }
+        wv.setZoomFactor?.(activeZoom);
+      } catch {}
+    };
     const onDomReady = () => {
       try { wv.setZoomFactor?.(activeZoom); } catch {}
+      setTimeout(() => { void measureAndFit(); }, 350);
     };
     wv.addEventListener('dom-ready', onDomReady);
     wv.addEventListener('did-start-loading', onStart);
@@ -230,7 +265,7 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
               className="sidebar-zoom-btn"
               title="缩小"
               aria-label="缩小网页"
-              onClick={() => setZoomPref('manual', Math.max(0.4, Math.round((activeZoom - 0.1) * 10) / 10))}
+              onClick={() => setZoomPref('manual', Math.max(0.35, Math.round((activeZoom - 0.1) * 100) / 100))}
             >−</button>
             <button
               type="button"
@@ -278,6 +313,12 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
         </div>
       ) : isDesktop ? (
         <div className="sidebar-browser-stage" ref={stageRef}>
+          {aiActivity && (
+            <div className="sidebar-browser-ai-pill" role="status" aria-live="polite">
+              <i className="trace-live-dot" aria-hidden="true" />
+              <span>AI · {aiActivity}</span>
+            </div>
+          )}
           <webview
             ref={webviewRef}
             src={url}

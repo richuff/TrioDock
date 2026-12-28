@@ -1,5 +1,6 @@
-import React, { useId, useMemo, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, Check, CheckCheck, ChevronDown, ChevronRight, Clock, Folder, FolderOpen, Pencil, Pin, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Archive, ArchiveRestore, Check, CheckCheck, ChevronDown, ChevronRight, Clock, Copy, Folder, FolderOpen, Hash, Pencil, Pin, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
 import { api } from '../client/api';
 import {
   LIVE_STATES,
@@ -59,7 +60,39 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   const [showArchived, setShowArchived] = useState(false);
   const [renamingKey, setRenamingKey] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
+  const [ctxMenu, setCtxMenu] = useState(null);
   const renameDoneRef = useRef(false);
+  const ctxMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return undefined;
+    const close = () => setCtxMenu(null);
+    const onKey = e => { if (e.key === 'Escape') close(); };
+    const onDown = e => {
+      if (ctxMenuRef.current?.contains(e.target)) return;
+      close();
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [ctxMenu]);
+
+  function openContextMenu(e, thread) {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 196;
+    const menuH = 260;
+    const x = Math.min(Math.max(8, e.clientX), Math.max(8, window.innerWidth - menuW - 8));
+    const y = Math.min(Math.max(8, e.clientY), Math.max(8, window.innerHeight - menuH - 8));
+    setCtxMenu({ x, y, thread });
+  }
   const projectsId = useId();
   const pinnedSet = useMemo(() => new Set(Array.isArray(snapshot.preferences?.pinnedConversations) ? snapshot.preferences.pinnedConversations : []), [snapshot.preferences?.pinnedConversations]);
   const rawTitles = snapshot.preferences?.conversationTitles;
@@ -181,7 +214,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
       + (isAlertUnread ? ' is-alert-unread' : '')
       + (isPending ? ' is-pending' : '')
       + (isLive ? ' is-live' : '');
-    return <div className={rowClasses} key={thread.key}>
+    return <div className={rowClasses} key={thread.key} onContextMenu={e => openContextMenu(e, thread)}>
       <button type="button" className="nav-item project chat-title" title={thread.rawTitle && thread.rawTitle !== thread.title ? `${thread.title}\n（原：${thread.rawTitle}）` : thread.title}
         aria-current={selectedKey === thread.key ? 'true' : undefined}
         onClick={() => {
@@ -349,6 +382,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
             {isOpen && count > 1 && <div className="sched-runs">
               {group.items.map(run => <button key={run.key} type="button" className="sched-run-item"
                 aria-current={selectedKey === run.key ? 'true' : undefined}
+                onContextMenu={e => openContextMenu(e, run)}
                 onClick={() => {
                   if (isThreadUnread(run, readIds, savedMarkers)) onMarkRead?.(run);
                   choose({ workspaceId: projectIds.has(run.workspaceId) ? run.workspaceId : projectId, taskId: run.id });
@@ -392,7 +426,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
         <small>{archived.length}</small>
       </button>
       {(showArchived || term) && <div className="sidebar-bucket-body">
-        {archived.map(thread => <div className="chat-conversation-row" key={thread.key}>
+        {archived.map(thread => <div className="chat-conversation-row" key={thread.key} onContextMenu={e => openContextMenu(e, thread)}>
           <button type="button" className="nav-item project chat-title" title={thread.title}
             aria-current={selectedKey === thread.key ? 'true' : undefined}
             onClick={() => choose({ workspaceId: projectIds.has(thread.workspaceId) ? thread.workspaceId : projectId, taskId: thread.id })}>
@@ -407,5 +441,72 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
         </div>)}
       </div>}
     </div>}
+
+    {ctxMenu && (() => {
+      const th = ctxMenu.thread;
+      const isPinned = pinnedSet.has(th.key);
+      const isUnread = isThreadUnread(th, readIds, savedMarkers);
+      const copyId = String(th.sessionId || th.nativeId || th.id || '').replace(/^native-[a-z]+-/i, '');
+      const wsPath = rawProjects.find(w => w.id === th.workspaceId)?.path || th.cwd || '';
+      const closeAnd = fn => () => { setCtxMenu(null); fn(); };
+      return createPortal(
+        <div
+          ref={ctxMenuRef}
+          className="sidebar-ctx-menu"
+          role="menu"
+          aria-label="会话操作"
+          style={{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }}
+          onContextMenu={e => e.preventDefault()}
+        >
+          <button type="button" role="menuitem" className="sidebar-ctx-item" onClick={closeAnd(() => perform(() => api.copy(th.title), '会话标题已复制'))}>
+            <Copy size={13} aria-hidden="true" />
+            <span>复制会话标题</span>
+          </button>
+          {copyId && (
+            <button type="button" role="menuitem" className="sidebar-ctx-item" onClick={closeAnd(() => perform(() => api.copy(copyId), '会话 ID 已复制'))}>
+              <Hash size={13} aria-hidden="true" />
+              <span>复制会话 ID</span>
+            </button>
+          )}
+          {wsPath && (
+            <button type="button" role="menuitem" className="sidebar-ctx-item" onClick={closeAnd(() => perform(() => api.openPath(wsPath)))}>
+              <FolderOpen size={13} aria-hidden="true" />
+              <span>打开项目目录</span>
+            </button>
+          )}
+          <div className="sidebar-ctx-sep" role="separator" />
+          {!th.archived && (
+            <>
+              <button type="button" role="menuitem" className="sidebar-ctx-item" onClick={closeAnd(() => perform(() => api.preferences({ pinnedConversation: { key: th.key, pinned: !isPinned } })))}>
+                <Pin size={13} aria-hidden="true" />
+                <span>{isPinned ? '取消置顶' : '置顶对话'}</span>
+              </button>
+              <button type="button" role="menuitem" className="sidebar-ctx-item" onClick={closeAnd(() => { renameDoneRef.current = false; setRenamingKey(th.key); setRenameDraft(th.title); })}>
+                <Pencil size={13} aria-hidden="true" />
+                <span>重命名对话</span>
+              </button>
+              {isUnread && onMarkRead && (
+                <button type="button" role="menuitem" className="sidebar-ctx-item" onClick={closeAnd(() => onMarkRead(th))}>
+                  <CheckCheck size={13} aria-hidden="true" />
+                  <span>标记为已读</span>
+                </button>
+              )}
+              <div className="sidebar-ctx-sep" role="separator" />
+              <button type="button" role="menuitem" className="sidebar-ctx-item is-muted" onClick={closeAnd(() => perform(() => api.setConversationArchive(th.key, true), '已归档，可在设置中恢复'))}>
+                <Archive size={13} aria-hidden="true" />
+                <span>归档对话</span>
+              </button>
+            </>
+          )}
+          {th.archived && (
+            <button type="button" role="menuitem" className="sidebar-ctx-item" onClick={closeAnd(() => perform(() => api.setConversationArchive(th.key, false), '对话已恢复'))}>
+              <ArchiveRestore size={13} aria-hidden="true" />
+              <span>恢复对话</span>
+            </button>
+          )}
+        </div>,
+        document.querySelector('.app-shell') || document.body,
+      );
+    })()}
   </div>;
 }

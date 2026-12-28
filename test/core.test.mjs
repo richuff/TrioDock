@@ -118,7 +118,9 @@ test('MCP transport enforces project sharing, deduplicates dispatch, and returns
     'agent_checkin', 'cancel_task', 'claim_task', 'delegate_task', 'delegate_to_antigravity',
     'delegate_to_claude', 'delegate_to_codebuddy', 'delegate_to_opencode', 'finish_task',
     'get_link_open_mode', 'list_hub_tasks', 'list_workspaces', 'open_browser_url',
-    'report_progress', 'task_result', 'task_status',
+    'report_progress', 'sidebar_browser_click', 'sidebar_browser_eval', 'sidebar_browser_hover',
+    'sidebar_browser_press_key', 'sidebar_browser_screenshot', 'sidebar_browser_scroll',
+    'sidebar_browser_snapshot', 'sidebar_browser_type', 'task_result', 'task_status',
   ].sort());
   const call = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
   assert.deepEqual(JSON.parse(await call('list_workspaces', {})), [{ id: workspaceId, name: 'triodock-test' }]);

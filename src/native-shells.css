@@ -152,8 +152,6 @@
 }
 .app-shell[data-engine="claude"] .native-titlebar-title {
   font-family: var(--font-sans);
-  font-weight: 500;
-  font-size: 15px;
 }
 .native-titlebar-crumb {
   font-size: 12px;
@@ -462,11 +460,10 @@
 }
 .claude-workspace .welcome-hero h2 {
   font-family: var(--font-sans);
-  font-size: clamp(30px, 3.6vw, 42px);
-  font-weight: 500;
-  letter-spacing: -0.02em;
+  font-size: clamp(26px, 3vw, 34px);
+  font-weight: 650;
+  letter-spacing: -0.03em;
   color: var(--ink);
-  line-height: 1.2;
 }
 .claude-workspace .welcome-hero-row {
   display: flex;
@@ -484,7 +481,6 @@
   padding: 14px 14px 10px;
 }
 .claude-workspace .agent-composer textarea {
-  font-size: 15.5px;
   min-height: 46px;
 }
 .claude-workspace .welcome-pills {
@@ -498,12 +494,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 14px;
+  padding: 6px 13px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .claude-workspace .welcome-pill:hover {
   background: var(--hover);

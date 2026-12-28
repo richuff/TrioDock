@@ -276,11 +276,11 @@ export class Scheduler {
     if (this.closed) return;
     if (advancePipelines(this.store)) this.changed();
     for (const job of this.store.jobs().reverse()) {
-      if (this.workers.size >= 3) break;
+      if (this.workers.size >= 6) break;
       if (job.state !== 'queued' || this.workers.has(job.id)) continue;
       const conflicts = [...this.workers.values()].some(({ job: active }) =>
         (active.agent === 'codex' && job.agent === 'codex') ||
-        (job.conversationId && active.conversationId === job.conversationId) || (active.workspaceId === job.workspaceId && (job.write || active.write)));
+        (job.conversationId && active.conversationId === job.conversationId));
       if (conflicts) continue;
       const worker = {
         job, approvals: [], canceled: false, lastOutput: 0, output: '', outputTimer: null, pendingOutput: false,
@@ -461,7 +461,7 @@ export class Scheduler {
       const browserNote = browserIntent
         ? (linkOpenMode === 'external'
           ? '系统偏好：用户已设置默认在系统外部浏览器打开网页。若需打开网页，可调用 open_browser_url 或系统浏览器打开。\n\n'
-          : '系统偏好：用户已设置默认在 TrioDock 右侧边栏内置浏览器打开网页。当用户要打开或查看网站/网页时，请先确定目标 http(s):// 网址，然后必须优先调用 MCP 工具 mcp__triodock__open_browser_url（或 open_browser_url，参数 {"url":"https://..."}）在侧边栏打开。禁止用 PowerShell/Bash/Start-Process 启动外部 Chrome 或 Edge，除非用户明确要求外部浏览器或该工具报错不可用。\n\n')
+          : '系统偏好：用户已设置默认在 TrioDock 右侧边栏内置浏览器打开网页。当用户要打开或查看网站/网页时，请先确定目标 http(s):// 网址，然后必须优先调用 MCP 工具 mcp__triodock__open_browser_url（或 open_browser_url，参数 {"url":"https://..."}）在侧边栏打开。打开后如需填表、点击或查内容，直接使用 sidebar_browser_snapshot / sidebar_browser_click / sidebar_browser_type / sidebar_browser_scroll / sidebar_browser_screenshot（自带 AI 鼠标标记）。禁止用 PowerShell/Bash/Start-Process 启动外部 Chrome 或 Edge，除非用户明确要求外部浏览器或该工具报错不可用。\n\n')
         : '';
       const prefixNote = upgradeNote + selfGuardNote + browserNote;
       const codexPrefix = selfGuardNote + browserNote;

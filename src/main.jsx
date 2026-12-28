@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, BarChart3, Bell, Check, CheckCheck, ChevronRight,
+  Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, BarChart3, Bell, Blocks, Check, CheckCheck, ChevronRight,
   CircleHelp, Clock3, Code2, Command, Copy, Download, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
   Layers3, Link2, ListTree, Minus, PanelRight, Plus, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
   Terminal, Workflow, X,
 } from 'lucide-react';
 import { api, authenticateWeb, isDesktop } from './client/api';
 import { ProgressBoard } from './components/ProgressBoard';
+import { ExtensionsPage } from './components/ExtensionsPage';
 import { AutoCompactToast, ContextHomeWidget, ContextOverview } from './components/ContextOverview';
 import { ProtocolDetails } from './components/ProtocolDetails.jsx';
 import { PanelLeft, Search, BookOpen } from 'lucide-react';
@@ -65,6 +66,7 @@ import './richuff-theme.css';
 import './workbench.css';
 import './chat-controls.css';
 import './board.css';
+import './extensions.css';
 import './context-panel/agy-context.css';
 import './native-shells.css';
 import './floral-themes.css';
@@ -102,7 +104,7 @@ const agentHelp = {
   opencode: { mode: 'OpenCode CLI', intro: '极简终端原生编程 Agent，自动导入 ~/.local/share/opencode 历史并支持多模型切换。', setup: '在设置中扫描或选择 opencode.exe 后即可使用（复用本机 OpenCode 配置）。' },
   codebuddy: { mode: 'CodeBuddy CLI', intro: '腾讯 CodeBuddy 编程助手，兼容流式 JSON 会话与 ~/.codebuddy 历史导入。', setup: '在设置中扫描或选择 CodeBuddy CLI 后即可使用（复用本机 CodeBuddy 配置）。' },
 };
-const pages = { board: ['进度看板', LayoutGrid], stats: ['上下文总览', BarChart3], flow: ['工作流', Workflow], agents: ['Agent', Activity], inbox: ['收件箱', Inbox], settings: ['设置', Settings2] };
+const pages = { board: ['进度看板', LayoutGrid], stats: ['上下文总览', BarChart3], flow: ['工作流', Workflow], agents: ['Agent', Activity], extensions: ['扩展与知识库', Blocks], inbox: ['收件箱', Inbox], settings: ['设置', Settings2] };
 const states = {
   blocked: ['等待上游', 'neutral'], gate: ['待确认方案', 'gold'], skipped: ['已跳过', 'neutral'],
   queued: ['排队中', 'neutral'], running: ['执行中', 'green'], approval: ['待审批', 'gold'], stopping: ['正在取消', 'neutral'],
@@ -889,6 +891,22 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     () => (threadId ? snapshot.jobs.filter(item => item.agent === agent && conversationId(item) === threadId).reverse() : []),
     [snapshot.jobs, agent, threadId],
   );
+  const displayTurns = useMemo(() => {
+    const out = [];
+    for (let i = 0; i < turns.length; i += 1) {
+      const curr = turns[i];
+      const next = turns[i + 1];
+      const supersededDuplicate = Boolean(
+        next &&
+        ['interrupted', 'failed', 'canceled'].includes(curr.state) &&
+        !String(curr.output || '').trim() &&
+        String(curr.prompt || '').trim() &&
+        String(curr.prompt || '').trim() === String(next.prompt || '').trim(),
+      );
+      if (!supersededDuplicate) out.push(curr);
+    }
+    return out;
+  }, [turns]);
   const job = turns.at(-1);
   const importedId = turns[0]?.importedFrom || (!job && view.taskId);
   const native = snapshot.nativeChats.find(item => item.id === importedId && item.agent === agent);
@@ -1371,6 +1389,10 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
 
   useEffect(() => {
     const handleOpenBrowser = (e) => {
+      if (e.detail?.focusOnly) {
+        change({ changesOpen: true, rightSidebarTab: 'browser' });
+        return;
+      }
       if (e.detail?.url) {
         change({
           changesOpen: true,
@@ -2168,7 +2190,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             {native && <NativeMessages key={native.id} chat={native} name={providers[agent]} changes={nativeTurns}
               showChanges={(turnId, filePath, mode) => showChanges(turnId, filePath, mode)} copy={copyResponse} scrollBody={scrollBody}
               onScrollMode={handleNativeScrollMode} onTelemetry={setNativeTelemetry} />}
-            {turns.map((turn, index) => {
+            {displayTurns.map((turn) => {
               const turnBlocks = blocksByTurn.get(turn.id) || [];
               const artifacts = agent === 'claude' ? turnBlocks.filter(block => block.kind === 'artifact') : [];
               const duplicateErrorOutput = Boolean(turn.error && String(turn.output || '').trim() === String(turn.error).trim());
@@ -2185,7 +2207,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               <TurnMetaLine turn={turn} agent={agent} running={inProgress.includes(turn.state)} />
               <RunBlocks engine={agent} blocks={artifacts} onArtifact={artifact => change({ artifact })} />
               <ChangeSummary
-                files={localChanges[index].files}
+                files={localChanges.find(item => item.id === turn.id)?.files || []}
                 showChanges={() => showChanges(turn.id, undefined, 'diff')}
                 onPreviewFile={(filePath, mode) => showChanges(turn.id, filePath, mode || 'preview')}
               />
@@ -2874,6 +2896,7 @@ function App() {
       <main key={page}>
         {agent && <AgentWorkspace agent={agent} snapshot={snapshot} view={agentView} change={(patch, scope) => changeAgentView(agent, patch, scope)} perform={perform} openSettings={() => onNav('settings')} onNav={onNav} onToggleTheme={toggleTheme} onSelect={select} collapsed={collapsed} toggleSidebar={toggleSidebar} balance={balances[agent]} balanceLoading={Boolean(balanceLoading[agent] || balanceLoading.all)} refreshBalance={refreshBalance} onOptimisticJob={upsertJob} />}
         {page === 'board' && <ProgressBoard snapshot={snapshot} workspace={workspace} perform={perform} onClearWorkspace={() => onNav('board', '')} />}
+        {page === 'extensions' && <ExtensionsPage onNotice={msg => showNotice(msg)} />}
         {page === 'stats' && <ContextOverview snapshot={snapshot} onOpenConversation={openConversation} />}
         {page === 'flow' && <WorkflowPage {...{ snapshot, workspace, perform, balances }} onCreate={initial => setForm({ initial })} onSelect={select} open={onNav} settings={() => onNav('settings')} />}
         {page === 'agents' && <section className="page"><div className="page-heading"><div><h1>Agent</h1><p>查看各 Agent 的连接、余额额度与当前执行情况。</p></div><Button icon={RotateCcw} disabled={Boolean(balanceLoading.all)} onClick={() => loadBalances(true)}>{balanceLoading.all ? '刷新中…' : '刷新全部余额'}</Button></div><AgentCards snapshot={snapshot} open={onNav} connect={connect} openSettings={() => onNav('settings')} balances={balances} />

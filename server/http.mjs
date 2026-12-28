@@ -35,6 +35,9 @@ const ALLOWED_WEB_ACTIONS = new Set([
   'codexModels', 'opencodeModels', 'codebuddyModels', 'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff',
   'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy',
   'balances', 'balance', 'contextStats',
+  'sshStatus', 'sshStartBackend', 'sshTest', 'sshHealthCheck', 'sshSessionStart', 'sshSessionClose', 'sshExec', 'sshHistory',
+  'extensionsSnapshot', 'extensionReadSkill', 'extensionSyncMcp',
+  'obsidianList', 'obsidianSearch', 'obsidianRead', 'obsidianWrite', 'obsidianOpen',
   'hubSnapshot', 'hubCheckin', 'hubCreateTask', 'hubClaimTask', 'hubReportProgress',
   'hubFinishTask', 'hubUpdateTask', 'hubDeleteTask', 'hubClearOffline',
 ]);

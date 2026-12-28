@@ -6,6 +6,9 @@ const allowed = [
   'route', 'preferences', 'claudeKey', 'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin', 'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported', 'cancel', 'retry', 'approve',
   'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels', 'codexModels', 'opencodeModels', 'codebuddyModels', 'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff', 'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy', 'chrome',
   'balances', 'balance', 'contextStats',
+  'sshStatus', 'sshStartBackend', 'sshTest', 'sshHealthCheck', 'sshSessionStart', 'sshSessionClose', 'sshExec', 'sshHistory',
+  'extensionsSnapshot', 'extensionReadSkill', 'extensionSyncMcp',
+  'obsidianList', 'obsidianSearch', 'obsidianRead', 'obsidianWrite', 'obsidianOpen',
   'hubSnapshot', 'hubCheckin', 'hubCreateTask', 'hubClaimTask', 'hubReportProgress', 'hubFinishTask', 'hubUpdateTask', 'hubDeleteTask', 'hubClearOffline',
 ];
 
@@ -26,5 +29,10 @@ contextBridge.exposeInMainWorld('triodock', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('triodock:open-browser', listener);
     return () => ipcRenderer.removeListener('triodock:open-browser', listener);
+  },
+  onBrowserActivity(callback) {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('triodock:browser-activity', listener);
+    return () => ipcRenderer.removeListener('triodock:browser-activity', listener);
   },
 });
