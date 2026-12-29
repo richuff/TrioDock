@@ -25,6 +25,18 @@ const EN_DELEGATE_RE = new RegExp(
   `(?:please\\s+)?\\b(?:delegate|assign|hand\\s*off|handoff|pass|route)\\s+(?:(?:this|the|my)\\s+)?(?:(?:task|work|job|request)\\s+)?to\\s+@?(${ALIAS_PATTERN})(?=$|[^a-z0-9_./-])`,
   'gi',
 );
+const AT_TARGET_RE = new RegExp(
+  `(?:^|[^a-z0-9._%+-])@(${ALIAS_PATTERN})(?=$|[^a-z0-9_./-])`,
+  'gi',
+);
+const ZH_DIRECT_TARGET_RE = new RegExp(
+  `(?:请|让|叫|找|由|与|和|通知|邀请)\\s*@?(${ALIAS_PATTERN})(?=$|[^a-z0-9_./-])`,
+  'gi',
+);
+const EN_DIRECT_TARGET_RE = new RegExp(
+  `\\b(?:ask|let|have|tell|with)\\s+@?(${ALIAS_PATTERN})(?=$|[^a-z0-9_./-])`,
+  'gi',
+);
 
 export function normalizeEngineAlias(raw) {
   const cleaned = String(raw || '')
@@ -71,6 +83,19 @@ export function detectSelfDelegation(prompt, currentAgent) {
     }
   }
   return null;
+}
+
+// True only when the user explicitly asks to hand work to / collaborate with another engine,
+// not for ordinary prompts that merely mention an engine or file name.
+export function hasDelegationIntent(prompt) {
+  const text = String(prompt || '').trim();
+  if (!text) return false;
+  if (LEADING_MENTION_RE.test(text)) return true;
+  for (const re of [ZH_DELEGATE_RE, EN_DELEGATE_RE, AT_TARGET_RE, ZH_DIRECT_TARGET_RE, EN_DIRECT_TARGET_RE]) {
+    re.lastIndex = 0;
+    if (re.test(text)) return true;
+  }
+  return false;
 }
 
 export function buildSelfDelegationGuardNote(agent) {

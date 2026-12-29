@@ -98,6 +98,43 @@ test('fetchOpenCodeBalance marks bar usedPct=100 and over-limit summary when exc
   }
 });
 
+test('fetchOpenCodeBalance calibrates from historical free-limit hits and flags live limit hit', () => {
+  const home = makeTempHome();
+  try {
+    const dir = join(home, '.local', 'share', 'opencode');
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(join(dir, 'opencode.db'));
+    db.exec('CREATE TABLE session_message (type TEXT, data TEXT, time_created INTEGER)');
+    const stmt = db.prepare('INSERT INTO session_message (type, data, time_created) VALUES (?, ?, ?)');
+    const dayMs = 86_400_000;
+    const now = Date.now();
+    const utcToday = Math.floor(now / dayMs) * dayMs;
+    const okMsg = JSON.stringify({ model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' }, finish: 'stop', tokens: { input: 1000, output: 200, cache: { read: 5000 } } });
+    const errMsg = JSON.stringify({ model: { providerID: 'opencode', id: 'deepseek-v4.1-flash-free' }, finish: null, error: { type: 'provider.free-limit', message: 'Free usage limit reached.' } });
+
+    // Yesterday hit at 250 requests
+    for (let i = 0; i < 250; i++) stmt.run('assistant', okMsg, utcToday - dayMs + 1000 + i);
+    stmt.run('assistant', errMsg, utcToday - dayMs + 5000);
+    // Today hit at 120 requests
+    for (let i = 0; i < 120; i++) stmt.run('assistant', okMsg, utcToday + 1000 + i);
+    stmt.run('assistant', errMsg, utcToday + 5000);
+    db.close();
+
+    const res = fetchOpenCodeBalance({ home });
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 'danger');
+    assert.equal(res.badge, '已触限 (120)');
+    assert.equal(res.bars[0].usedPct, 100);
+    assert.equal(res.bars[0].remainPct, 0);
+    assert.match(res.summary, /已触达免费上限/);
+    assert.ok(res.details.some(d => d.label === '今日触限'));
+    assert.ok(res.details.some(d => d.label === '历史中位上限'));
+    assert.ok(res.details.some(d => d.label === '今日 Token'));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('fetchClaudeBalance parses BigModel Coding Plan quota and falls back to local JSONL', async () => {
   const home = makeTempHome();
   try {

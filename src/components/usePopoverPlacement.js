@@ -2,7 +2,7 @@ import { useLayoutEffect, useState } from 'react';
 
 const MARGIN = 12;
 const GAP = 8;
-const MIN_HEIGHT = 140;
+const CSS_MIN_WIDTH = 210;
 
 function measureClipBounds(anchor) {
   const vw = document.documentElement.clientWidth || window.innerWidth;
@@ -31,8 +31,9 @@ function measureClipBounds(anchor) {
 
 /**
  * Dynamically positions a composer popover relative to its anchor wrapper:
- * flips between top/bottom based on available space, clamps maxHeight (min 140px),
- * and shifts horizontally when near viewport/container edges.
+ * flips between top/bottom based on available space, clamps maxHeight without
+ * overflowing the clipping container, and shifts horizontally via a CSS variable
+ * (`--popover-shift-x`) so entry animations and the final offset compose cleanly.
  */
 export function usePopoverPlacement(anchorRef, popoverRef, { align = 'left', maxHeightCap = 380, maxWidthCap = 360 } = {}) {
   const [style, setStyle] = useState(null);
@@ -50,25 +51,27 @@ export function usePopoverPlacement(anchorRef, popoverRef, { align = 'left', max
       // Prefer opening downward when below has >= 220px or more room than above.
       const placeBottom = availBelow >= 220 || availBelow >= availAbove;
       const rawMaxH = placeBottom ? availBelow : availAbove;
-      const maxHeight = Math.round(Math.min(maxHeightCap, Math.max(MIN_HEIGHT, rawMaxH)));
+      const maxHeight = Math.max(0, Math.round(Math.min(maxHeightCap, rawMaxH)));
       const availW = Math.max(0, b.right - b.left);
-      const width = Math.round(Math.min(maxWidthCap, availW));
+      const maxWidth = Math.max(0, Math.round(Math.min(maxWidthCap, availW)));
+      // Measure the layout width (ignores existing translate) so edge clamping matches the real box.
+      const width = Math.min(maxWidth, pop.offsetWidth || maxWidth);
 
-      let shiftX = 0;
-      if (align === 'right') {
-        const expectedLeft = r.right - width;
-        if (expectedLeft < b.left) shiftX = Math.round(b.left - expectedLeft);
-      } else {
-        const expectedRight = r.left + width;
-        if (expectedRight > b.right) shiftX = Math.round(b.right - expectedRight);
-      }
+      const naturalLeft = align === 'right' ? r.right - width : r.left;
+      const maxLeft = Math.max(b.left, b.right - width);
+      const clampedLeft = Math.min(Math.max(naturalLeft, b.left), maxLeft);
+      const shiftX = Math.round(clampedLeft - naturalLeft);
 
-      setPlacement(placeBottom ? 'bottom' : 'top');
-      setStyle({
+      const nextPlacement = placeBottom ? 'bottom' : 'top';
+      const nextStyle = {
         maxHeight: `${maxHeight}px`,
-        maxWidth: `${width}px`,
-        transform: shiftX ? `translateX(${shiftX}px)` : undefined,
-      });
+        maxWidth: `${maxWidth}px`,
+        minWidth: `${Math.min(CSS_MIN_WIDTH, maxWidth)}px`,
+        transformOrigin: `${placeBottom ? 'top' : 'bottom'} ${align === 'right' ? 'right' : 'left'}`,
+        '--popover-shift-x': `${shiftX}px`,
+      };
+      setPlacement(nextPlacement);
+      setStyle(prev => (prev && JSON.stringify(prev) === JSON.stringify(nextStyle) ? prev : nextStyle));
     };
 
     compute();
@@ -79,6 +82,7 @@ export function usePopoverPlacement(anchorRef, popoverRef, { align = 'left', max
       ro = new ResizeObserver(compute);
       const anchor = anchorRef?.current || popoverRef.current?.parentElement;
       if (anchor) ro.observe(anchor);
+      if (popoverRef.current) ro.observe(popoverRef.current);
       const body = anchor?.closest?.('.agent-workspace-body, .conversation-content');
       if (body) ro.observe(body);
     }

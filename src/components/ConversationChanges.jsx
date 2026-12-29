@@ -1,20 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
+  ArrowLeftRight, BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
   FolderOpen, Globe, Image as ImageIcon, Search, Terminal,
 } from 'lucide-react';
 import { createTwoFilesPatch, formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
 import { FilePreview } from './FilePreview';
+import { HandoffPanel } from './HandoffPopover';
 import { ContextSidebarPane } from './ContextOverview';
 import { SidebarBrowser } from './SidebarBrowser';
 import { SshSidebarPane } from './SshSidebarPane';
 
-const TEMP_PATH_RE = /(?:^|\/)(?:appdata\/local\/temp|tmp|var\/tmp|\.gemini\/cache|\.triodock\/tmp)(?:\/|$)/i;
+const DOT_TEMP_RE = /(?:^|\/)\.(?:gemini\/cache|triodock\/tmp)\//i;
+const APPDATA_TEMP_RE = /(?:^|\/)appdata\/local\/temp\//i;
+const ROOT_TEMP_RE = /^(?:\/private)?\/(?:tmp|var\/tmp)\//i;
+const RELATIVE_TMP_RE = /^(?:\.\/)?tmp\//i;
 
 function isTempScratchPath(filePath) {
   const norm = String(filePath || '').replaceAll('\\', '/').toLowerCase();
-  return TEMP_PATH_RE.test(norm);
+  return DOT_TEMP_RE.test(norm)
+    || APPDATA_TEMP_RE.test(norm)
+    || ROOT_TEMP_RE.test(norm)
+    || RELATIVE_TMP_RE.test(norm);
 }
 
 function patchFiles(text) {
@@ -82,7 +89,10 @@ export function turnFiles(blocks) {
     });
   }
   const filtered = [...files.values()].filter(f => !isTempScratchPath(f.path));
-  return filtered.length > 0 ? filtered : (aggregate?.patch?.text && !isTempScratchPath(aggregate.path) ? [aggregate] : []);
+  if (filtered.length > 0) return filtered;
+  // Never fall back to the raw aggregate patch when every parsed change was a temp/scratch file.
+  if (files.size > 0) return [];
+  return aggregate?.patch?.text && !isTempScratchPath(aggregate.path) ? [aggregate] : [];
 }
 
 export function diffCounts(patch) {
@@ -261,16 +271,12 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
 export function ConversationChanges({
   turns,
   selectedTurn,
-  selectTurn,
-  close,
   loading,
   visible,
   activeWorkspace,
   initialFile,
-  initialTab,
   changeNonce,
   previewFile,
-  onSelectFile,
   onClearPreview,
   section = 'context',
   onSectionChange,
@@ -322,17 +328,11 @@ export function ConversationChanges({
 
   const selected = usingExternalPreview && externalEntry ? externalEntry : matchedTurnFile;
 
-  const handleSelectFile = (filePath) => {
-    setUsingExternalPreview(false);
-    onClearPreview?.();
-    setSelection({ turn: activeTurn?.id, file: filePath });
-    if (onSelectFile) onSelectFile(filePath);
-  };
-
-  const activeSection = section && section !== 'handoff' ? section : 'context';
+  const activeSection = section || 'context';
   useEffect(() => {
     if (activeSection === 'browser' || browserProps?.url) setBrowserMounted(true);
   }, [activeSection, browserProps?.url]);
+  const hasArmedHandoff = Boolean(handoffProps?.target && handoffProps.target !== handoffProps.agent);
 
   return <aside className="conversation-changes" aria-label="右侧工作侧边栏">
     <div className="changes-title">
@@ -357,6 +357,17 @@ export function ConversationChanges({
         >
           <BarChart3 size={13} aria-hidden="true" />
           <span>上下文</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSection === 'handoff'}
+          className={`right-sidebar-tab${activeSection === 'handoff' ? ' active' : ''}`}
+          onClick={() => onSectionChange?.('handoff')}
+        >
+          <ArrowLeftRight size={13} aria-hidden="true" />
+          <span>接力</span>
+          {hasArmedHandoff && <i className="sidebar-tab-dot" aria-hidden="true" />}
         </button>
         <button
           type="button"
@@ -411,6 +422,10 @@ export function ConversationChanges({
         onOpenOverview={contextProps.onOpenOverview}
         onPreviewFile={contextProps.onPreviewFile}
       />
+    )}
+
+    {activeSection === 'handoff' && handoffProps && (
+      <HandoffPanel {...handoffProps} />
     )}
 
     {activeSection === 'directory' && (

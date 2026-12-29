@@ -30,6 +30,9 @@ contextBridge.exposeInMainWorld('triodock', {
     ipcRenderer.on('triodock:open-browser', listener);
     return () => ipcRenderer.removeListener('triodock:open-browser', listener);
   },
+  setTaskbarBadge(count, dataUrl) {
+    return ipcRenderer.invoke('triodock:set-taskbar-badge', count, dataUrl);
+  },
   onBrowserActivity(callback) {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('triodock:browser-activity', listener);

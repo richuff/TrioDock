@@ -9,13 +9,16 @@ function fileIcon(name) {
 
 export function MentionMenu({ items, loading, query = '', activeIndex, onHover, onSelect }) {
   if (!loading && !items.length && !query) return null;
+  if (!items.length) {
+    return (
+      <div className="mention-menu" role="status" aria-live="polite" aria-label="委派 Agent 或引用项目文件">
+        <div className="mention-menu-empty">{loading ? '正在搜索…' : `未找到匹配的 Agent 或文件：${query}`}</div>
+      </div>
+    );
+  }
   return (
     <div className="mention-menu" role="listbox" aria-label="委派 Agent 或引用项目文件">
-      {loading && !items.length ? (
-        <div className="mention-menu-empty">正在搜索…</div>
-      ) : !items.length ? (
-        <div className="mention-menu-empty">未找到匹配的 Agent 或文件：{query}</div>
-      ) : items.map((item, idx) => {
+      {items.map((item, idx) => {
         if (item.kind === 'agent') {
           return (
             <button

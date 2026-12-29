@@ -4,6 +4,7 @@ import { detectSelfDelegation, normalizeEngineAlias } from '../src/state/delegat
 import {
   buildSelfDelegationGuardNote,
   detectSelfDelegation as detectBackendSelfDelegation,
+  hasDelegationIntent,
 } from '../desktop/delegation.mjs';
 
 test('normalizeEngineAlias maps common engine spellings cleanly', () => {
@@ -55,4 +56,19 @@ test('backend delegation guard matches self assignment and builds non-empty note
   assert.match(note, /OpenCode/);
   assert.match(note, /严禁/);
   assert.match(note, /CodeBuddy/);
+});
+
+test('hasDelegationIntent ignores ordinary prompts that only mention an engine or file name', () => {
+  assert.equal(hasDelegationIntent('检查 desktop/adapters/opencode.mjs 里的超时逻辑'), false);
+  assert.equal(hasDelegationIntent('帮我审查这段代码的并发风险'), false);
+  assert.equal(hasDelegationIntent('请检查 opencode 适配器的重连逻辑'), false);
+  assert.equal(hasDelegationIntent('mail me at foo@codex.com'), false);
+});
+
+test('hasDelegationIntent detects explicit handoff and collaboration requests', () => {
+  assert.equal(hasDelegationIntent('让 codex 审查这批改动'), true);
+  assert.equal(hasDelegationIntent('把任务交给 CodeBuddy 处理'), true);
+  assert.equal(hasDelegationIntent('@codebuddy 修复登录接口'), true);
+  assert.equal(hasDelegationIntent('Please delegate this task to codex'), true);
+  assert.equal(hasDelegationIntent('帮我问问 @codex 的意见'), true);
 });

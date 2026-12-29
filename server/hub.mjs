@@ -774,7 +774,22 @@ export class ProgressHub {
       this.store.transaction(() => {
         const safeTitle = String(job.title || '会话任务').slice(0, 140);
         const safeDesc = String(job.prompt || '').slice(0, 600);
-        let existingTask = this.store.db.prepare('SELECT id, status, progress, summary, current_action FROM hub_tasks WHERE id = ?').get(job.id);
+        // Delegated child jobs (e.g. OpenCode -> delegate_to_codebuddy) attach to their parent task
+        // instead of creating a duplicate top-level row in the Progress Board.
+        let parentHubTask = null;
+        if (job.source && job.source !== 'user') {
+          const parentRef = job.parentId || (typeof job.origin === 'string' && job.origin !== 'user' ? job.origin : '');
+          if (parentRef) {
+            let cursor = parentRef;
+            for (let depth = 0; depth < 6 && cursor; depth += 1) {
+              const foundParent = this.store.db.prepare('SELECT id, status, progress, summary, current_action, handoff_to FROM hub_tasks WHERE id = ?').get(cursor);
+              if (foundParent) { parentHubTask = foundParent; break; }
+              const parentJob = typeof this.store.job === 'function' ? this.store.job(cursor) : null;
+              cursor = parentJob?.parentId && parentJob.parentId !== cursor ? parentJob.parentId : '';
+            }
+          }
+        }
+        let existingTask = parentHubTask || this.store.db.prepare('SELECT id, status, progress, summary, current_action FROM hub_tasks WHERE id = ?').get(job.id);
         if (!existingTask) {
           const goalKey = normalizeGoalKey(safeTitle);
           if (goalKey) {
@@ -783,6 +798,7 @@ export class ProgressHub {
           }
         }
         const targetTaskId = existingTask ? existingTask.id : job.id;
+        const isDelegatedChild = Boolean(parentHubTask);
         const existingAgent = this.store.db.prepare('SELECT id FROM hub_agents WHERE id = ?').get(agentId);
         // Derive agent status from all non-terminal jobs for this client so queuing/finishing one job never masks another active job.
         const siblingActive = (typeof this.store.activeJobs === 'function' ? this.store.activeJobs(job.agent) : this.store.jobs())
@@ -806,6 +822,45 @@ export class ProgressHub {
             INSERT INTO hub_agents (id, client, name, role, workspace, status, current_task_id, current_action, meta, last_seen_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
           `).run(agentId, client, agentName, '工作台内置会话', job.cwd || '', effectiveAgentStatus, currentTaskId, effectiveAction, now);
+        }
+
+        if (isDelegatedChild) {
+          const activeStatesSet = new Set(['queued', 'running', 'stopping', 'approval', 'permission', 'gate']);
+          const childActive = activeStatesSet.has(job.state);
+          const childLabel = labels[client] || client;
+          const allJobs = typeof this.store.jobs === 'function' ? this.store.jobs() : [];
+          const activeSiblingLabels = new Set();
+          if (childActive) activeSiblingLabels.add(childLabel);
+          for (const item of allJobs) {
+            if (item.id === job.id || !item.source || item.source === 'user') continue;
+            if (!activeStatesSet.has(item.state)) continue;
+            const belongsToParent = item.parentId === targetTaskId || item.origin === targetTaskId;
+            if (belongsToParent) activeSiblingLabels.add(labels[item.agent] || item.agent);
+          }
+          const nextHandoff = activeSiblingLabels.size > 0 ? [...activeSiblingLabels].join(' / ') : null;
+          const childAction = `协作（${childLabel}）：${meta.taskStatus === 'done' ? '已完成' : meta.taskStatus === 'failed' ? '已结束' : (eventLabel || '执行中')}「${safeTitle}」`.slice(0, 300);
+          const nextCurrentAction = (!childActive && activeSiblingLabels.size > 0)
+            ? `协作进行中（${nextHandoff}）`
+            : childAction;
+          this.store.db.prepare(`
+            UPDATE hub_tasks
+            SET handoff_to = ?, current_action = ?, updated_at = ?
+            WHERE id = ?
+          `).run(nextHandoff, nextCurrentAction, now, targetTaskId);
+          const lastChildReport = this.store.db.prepare('SELECT message FROM hub_reports WHERE task_id = ? ORDER BY seq DESC LIMIT 1').get(targetTaskId);
+          const isNoisyStreamTick = eventLabel === '流式输出更新';
+          if (!isNoisyStreamTick && (!lastChildReport || lastChildReport.message !== childAction)) {
+            this.addReport({
+              taskId: targetTaskId,
+              agentId,
+              client,
+              agentName,
+              kind: meta.kind === 'done' ? 'progress' : meta.kind,
+              message: childAction,
+              progress: parentHubTask.progress,
+            });
+          }
+          return;
         }
 
         const preserveDone = existingTask && existingTask.status === 'done' && meta.taskStatus === 'failed';

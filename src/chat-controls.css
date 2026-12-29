@@ -371,6 +371,7 @@ mark.transcript-find-hit.is-active {
   border-radius: 12px;
   background: var(--surface);
   box-shadow: var(--lift);
+  transform: translateX(var(--popover-shift-x, 0px));
   opacity: 1;
 }
 .composer-popover[data-placement='bottom'] {

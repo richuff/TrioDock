@@ -2018,7 +2018,10 @@ export function collectContextStats(options = {}) {
 
   const cacheKey = `${homeDir}:${days}:${engineFilter}:${sessionId}`;
   const cached = aggregateCache.get(cacheKey);
-  if (!force && cached && Date.now() - cached.at < 60_000) {
+  // Single-session detail reads 1 file (already guarded by mtimeMs:size sessionCache),
+  // so keep TTL short (2s) for live active sessions while keeping full overview at 60s.
+  const cacheTtlMs = sessionId ? 2_000 : 60_000;
+  if (!force && cached && Date.now() - cached.at < cacheTtlMs) {
     if (compact && !sessionId && cached.data?.execRecords?.length) {
       return { ...cached.data, execRecords: [] };
     }

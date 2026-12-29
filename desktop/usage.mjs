@@ -431,12 +431,17 @@ export function fetchOpenCodeBalance(options = {}) {
   }
   let db;
   let used = 0;
+  let todayTokens = 0;
+  let todayCacheRead = 0;
+  let todayLimitAtMs = null;
   const byModel = new Map();
+  const historyLookbackMs = 30 * DAY_MS;
+  const histByDay = new Map();
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
     const rows = db.prepare(
-      "SELECT data FROM session_message WHERE type='assistant' AND time_created >= ? ORDER BY time_created",
-    ).all(utcMidnight);
+      "SELECT time_created, data FROM session_message WHERE type='assistant' AND time_created >= ? ORDER BY time_created",
+    ).all(utcMidnight - historyLookbackMs);
     for (const row of rows) {
       let data;
       try { data = JSON.parse(row.data); } catch { continue; }
@@ -444,9 +449,30 @@ export function fetchOpenCodeBalance(options = {}) {
       const isFree = model?.providerID === 'opencode'
         && typeof model?.id === 'string'
         && (model.id.endsWith('-free') || model.id === 'big-pickle');
-      if (!isFree || data.finish == null) continue;
-      used++;
-      byModel.set(model.id, (byModel.get(model.id) || 0) + 1);
+      if (!isFree) continue;
+      const ts = Number(row.time_created) || 0;
+      const isLimitErr = data?.error?.type === 'provider.free-limit'
+        || /free usage limit reached/i.test(String(data?.error?.message || ''));
+
+      if (ts >= utcMidnight) {
+        if (data.finish != null) {
+          used++;
+          byModel.set(model.id, (byModel.get(model.id) || 0) + 1);
+          const tok = data.tokens || {};
+          todayTokens += (Number(tok.input) || 0) + (Number(tok.output) || 0) + (Number(tok.cache?.read) || 0);
+          todayCacheRead += Number(tok.cache?.read) || 0;
+        }
+        if (isLimitErr && todayLimitAtMs === null) todayLimitAtMs = ts;
+      } else {
+        const dayKey = Math.floor(ts / DAY_MS);
+        let rec = histByDay.get(dayKey);
+        if (!rec) { rec = { count: 0, hitAt: null, atLimit: null }; histByDay.set(dayKey, rec); }
+        if (data.finish != null) rec.count++;
+        if (isLimitErr && rec.hitAt === null) {
+          rec.hitAt = ts;
+          rec.atLimit = rec.count;
+        }
+      }
     }
   } catch (err) {
     return {
@@ -458,31 +484,74 @@ export function fetchOpenCodeBalance(options = {}) {
   } finally {
     try { db?.close(); } catch { /* ignore */ }
   }
-  const limit = OPENCODE_ESTIMATE_LIMIT;
-  const remain = Math.max(0, limit - used);
-  const usedPct = clampPct((used / limit) * 100);
+  const limitSamples = [...histByDay.values()]
+    .map(r => r.atLimit)
+    .filter(n => typeof n === 'number' && n > 0)
+    .sort((a, b) => a - b);
+  if (todayLimitAtMs !== null && used > 0) limitSamples.push(used);
+  limitSamples.sort((a, b) => a - b);
+
+  const hasCalibration = limitSamples.length > 0;
+  const medianLimit = hasCalibration
+    ? limitSamples[Math.floor((limitSamples.length - 1) / 2)]
+    : OPENCODE_ESTIMATE_LIMIT;
+  const limit = medianLimit;
+  const isHit = todayLimitAtMs !== null;
+  const remain = isHit ? 0 : Math.max(0, limit - used);
+  const usedPct = isHit ? 100 : clampPct((used / limit) * 100);
   const remainPct = Math.max(0, 100 - usedPct);
+  const fmtTok = n => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
   const details = [...byModel.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6)
     .map(([model, count]) => ({ label: model, value: `${count} 次` }));
+  if (isHit) {
+    const hitTime = new Date(todayLimitAtMs).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    details.push({ label: '今日触限', value: `已触发（${hitTime}）` });
+  }
+  if (hasCalibration) {
+    const minSample = limitSamples[0];
+    const maxSample = limitSamples[limitSamples.length - 1];
+    details.push({
+      label: '历史中位上限',
+      value: `~${limit} 次/天（${limitSamples.length} 次触限，${minSample}–${maxSample}）`,
+    });
+  }
+  if (todayTokens > 0) {
+    details.push({
+      label: '今日 Token',
+      value: todayCacheRead > 0 ? `${fmtTok(todayTokens)}（缓存读 ${fmtTok(todayCacheRead)}）` : fmtTok(todayTokens),
+    });
+  }
+  const hitTimeShort = isHit
+    ? new Date(todayLimitAtMs).toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+    : '';
+  const summary = isHit
+    ? `今日已触达免费上限（${used} 次，${hitTimeShort} 触发）`
+    : used > limit
+      ? (hasCalibration
+        ? `今日 (UTC) 已用 ${used} 次（超出历史中位上限 ~${limit}/天）`
+        : `今日 (UTC) 已用 ${used} 次（超出社区估测 ~${limit}/天）`)
+      : (hasCalibration
+        ? `今日 (UTC) 已用 ${used} 次，基于本机历史校准上限 ~${limit}/天`
+        : `今日 (UTC) 已用 ${used} 次，社区估测上限 ~${limit}/天`);
   return {
     agent: 'opencode', ok: true, kind: 'estimate', source: 'opencode-db', isOfficial: false,
-    badge: `${used}/~${limit}`,
-    status: statusFromRemainPct(remainPct),
-    plan: 'Free 估测桶',
-    summary: used > limit
-      ? `今日 (UTC) 已用 ${used} 次（超出社区估测 ~${limit}/天）`
-      : `今日 (UTC) 已用 ${used} 次，社区估测上限 ~${limit}/天`,
+    badge: isHit ? `已触限 (${used})` : `${used}/~${limit}`,
+    status: isHit ? 'danger' : statusFromRemainPct(remainPct),
+    plan: isHit ? 'Free 已触限' : (hasCalibration ? 'Free 校准估测' : 'Free 估测桶'),
+    summary,
     bars: [{
-      label: '今日免费请求（估测）',
+      label: hasCalibration ? '今日免费请求（历史校准）' : '今日免费请求（估测）',
       mode: 'used',
       remain, total: limit, used,
       usedPct, remainPct,
       resetsAtMs, unit: '次',
     }],
     details,
-    note: 'OpenCode 官方不暴露免费额度余量；~200/天为社区估测，实际撞 429 为权威信号。',
+    note: hasCalibration
+      ? '已依据本机近 30 天真实 provider.free-limit 记录校准中位上限；实际触限时间受服务端窗口与负载影响。'
+      : 'OpenCode 官方不暴露免费额度余量；~200/天为社区估测，实际撞 429 为权威信号。',
     error: null, hint: null, fetchedAt,
   };
 }

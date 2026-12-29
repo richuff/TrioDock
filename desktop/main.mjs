@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, safeStorage, shell } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createTrioDockService } from '../server/service.mjs';
@@ -68,6 +68,23 @@ function registerIpc() {
       return service.invoke(action, ...args);
     });
   }
+  ipcMain.handle('triodock:set-taskbar-badge', (event, rawCount, dataUrl) => {
+    if (!win || win.isDestroyed() || event.sender.id !== win.webContents.id || event.senderFrame !== win.webContents.mainFrame) {
+      throw new Error('Invalid caller');
+    }
+    const count = Math.max(0, Math.min(999, Math.floor(Number(rawCount) || 0)));
+    if (process.platform === 'win32') {
+      if (count <= 0) {
+        win.setOverlayIcon(null, '');
+      } else if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')) {
+        const img = nativeImage.createFromDataURL(dataUrl);
+        if (!img.isEmpty()) win.setOverlayIcon(img, `${count} 条未读已完成任务`);
+      }
+    } else if (typeof app.setBadgeCount === 'function') {
+      app.setBadgeCount(count);
+    }
+    return true;
+  });
 }
 
 function createWindow() {
@@ -129,7 +146,11 @@ function createWindow() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => {
-    if (win) { win.restore(); win.show(); win.focus(); }
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
   });
   app.whenReady().then(async () => {
     service = createTrioDockService({
@@ -168,7 +189,6 @@ else {
     };
     service.events.on('job-attention', payload => {
       if (!win || win.isDestroyed() || win.isFocused()) return;
-      try { win.flashFrame(true); } catch {}
       try {
         if (!Notification.isSupported()) return;
         const name = attentionAgentNames[payload?.agent] || payload?.agent || 'Agent';
@@ -177,7 +197,7 @@ else {
           : payload?.kind === 'approval' ? `${name} 等待审批`
           : `${name} 等待写入授权`;
         const body = [payload?.title, payload?.detail].filter(Boolean).join(' · ').slice(0, 140) || '点击返回 TrioDock 查看详情';
-        const note = new Notification({ title, body, silent: false });
+        const note = new Notification({ title, body, silent: true });
         note.on('click', () => {
           if (!win || win.isDestroyed()) return;
           if (win.isMinimized()) win.restore();

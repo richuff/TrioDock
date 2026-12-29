@@ -67,6 +67,7 @@ export function createTrioDockService({
   let signIn;
   let loginStatus = null;
   let discoveryRequest;
+  let initialDiscoverySettled = false;
   let mcpRegistration = {};
   let mcpRegistrationRequest;
   let openingClaudeDraft = false;
@@ -203,7 +204,10 @@ export function createTrioDockService({
   }
 
   function discover() {
-    return discoveryRequest ??= scanExecutors().finally(() => { discoveryRequest = null; });
+    return discoveryRequest ??= scanExecutors().finally(() => {
+      discoveryRequest = null;
+      initialDiscoverySettled = true;
+    });
   }
 
   async function scanExecutors() {
@@ -1250,12 +1254,18 @@ export function createTrioDockService({
         if (closed || prefs().autoTitle === false) return;
         const convKey = job.conversationId || job.id;
         if (prefs().conversationTitles?.[convKey]) return;
-        void generateConversationTitle({
-          prompt: job.prompt,
-          commands: { ...commands },
-          nodePath,
-          packagedRuntime,
-        }).then(summary => {
+        void (async () => {
+          // Cold start: discovery may still be in flight; wait once so CLI title backends are ready.
+          if (autoDiscover && !initialDiscoverySettled) {
+            try { await (discoveryRequest || discover()); } catch {}
+          }
+          if (closed || prefs().autoTitle === false) return;
+          const summary = await generateConversationTitle({
+            prompt: job.prompt,
+            commands: { ...commands },
+            nodePath,
+            packagedRuntime,
+          });
           if (closed || !summary) return;
           const current = prefs();
           if (current.autoTitle === false) return;
@@ -1265,9 +1275,12 @@ export function createTrioDockService({
           // Respect manual rename if the user already renamed while AI was summarizing.
           if (titles[convKey]) return;
           titles[convKey] = summary;
-          store.set('preferences', { ...current, conversationTitles: titles });
+          store.set('preferences', {
+            ...current,
+            conversationTitles: Object.fromEntries(Object.entries(titles).slice(-300)),
+          });
           changed();
-        }).catch(() => {});
+        })().catch(() => {});
       },
     });
     claudeTerminal = createClaudeTerminal({

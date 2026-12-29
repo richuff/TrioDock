@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { activeStates, agents } from './store.mjs';
 import { run } from './process.mjs';
 import { runAntigravity, runClaude, runCodeBuddy, runCodex, runOpenCode } from './adapters.mjs';
-import { buildSelfDelegationGuardNote, detectSelfDelegation } from './delegation.mjs';
+import { buildSelfDelegationGuardNote, detectSelfDelegation, hasDelegationIntent } from './delegation.mjs';
 
 const taskId = z.string().uuid();
 export const taskReview = z.enum(['request-review', 'auto', 'full-access']);
@@ -131,7 +131,7 @@ export class Scheduler {
       && !linkedFrom
       && !importedThread
       && !job.pipelineId
-      && !job.conversationId
+      && (!job.conversationId || job.conversationId === job.id)
       && String(data.prompt || '').trim().length >= 10,
     );
     if (isNewUserConversation && typeof this.onNewConversation === 'function') {
@@ -467,16 +467,26 @@ export class Scheduler {
       const selfGuardNote = detectSelfDelegation(job.prompt, job.agent)
         ? buildSelfDelegationGuardNote(job.agent)
         : '';
-      const browserIntent = /(?:打开|访问|浏览|前往|跳转|打开网页|打开网站|open|visit|browse|navigate|launch)/i.test(job.prompt || '')
-        || /https?:\/\/|localhost:\d+/i.test(job.prompt || '');
+      const browserIntent = /https?:\/\/|localhost:\d+/i.test(job.prompt || '')
+        || /(?:打开|访问|浏览|前往|跳转)\s*(?:网页|网站|网址|链接|页面|官网|浏览器|主页|登录页|课堂派|文档站)/i.test(job.prompt || '')
+        || /\b(?:visit|browse|navigate\s+to)\b/i.test(job.prompt || '')
+        || /\bopen\s+(?:the\s+)?(?:website|webpage|web\s*page|url|site|browser|link)\b/i.test(job.prompt || '');
       const linkOpenMode = this.store.get?.('preferences')?.linkOpenMode === 'external' ? 'external' : 'sidebar';
       const browserNote = browserIntent
         ? (linkOpenMode === 'external'
           ? '系统偏好：用户已设置默认在系统外部浏览器打开网页。若需打开网页，可调用 open_browser_url 或系统浏览器打开。\n\n'
           : '系统偏好：用户已设置默认在 TrioDock 右侧边栏内置浏览器打开网页。当用户要打开或查看网站/网页时，请先确定目标 http(s):// 网址，然后必须优先调用 MCP 工具 mcp__triodock__open_browser_url（或 open_browser_url，参数 {"url":"https://..."}）在侧边栏打开。打开后如需填表、点击或查内容，直接使用 sidebar_browser_snapshot / sidebar_browser_click / sidebar_browser_type / sidebar_browser_scroll / sidebar_browser_screenshot（自带 AI 鼠标标记）。禁止用 PowerShell/Bash/Start-Process 启动外部 Chrome 或 Edge，除非用户明确要求外部浏览器或该工具报错不可用。\n\n')
         : '';
-      const prefixNote = upgradeNote + selfGuardNote + browserNote;
-      const codexPrefix = selfGuardNote + browserNote;
+      const mcpNodePath = typeof this.nodePath === 'function' ? this.nodePath() : this.nodePath;
+      const mcpShared = this.store.get('workspaces', []).some(item =>
+        item.id === job.workspaceId && Array.isArray(item.shared) && item.shared.includes(job.agent));
+      // Only advertise MCP delegation when this job actually receives a scoped TrioDock MCP config,
+      // and never alongside the self-delegation guard (which tells the agent to work directly).
+      const delegateNote = !selfGuardNote && Boolean(mcpNodePath && mcpShared) && hasDelegationIntent(job.prompt)
+        ? '系统偏好：如需与其它 Agent（Claude / Antigravity / Codex / OpenCode / CodeBuddy）协作、复核或委派子任务，必须优先调用 TrioDock MCP 工具 delegate_to_<agent>（或 delegate_task，先用 list_workspaces 获取 workspaceId），并用 task_status / task_result 跟踪结果；严禁通过 shell/PowerShell 直接调用本地 CLI 或自写临时脚本（如 run_codebuddy.py / codebuddy -p），否则 TrioDock 无法展示子任务进度、实时流和工位状态。只有 MCP 调用明确返回错误时才说明具体报错，不要静默绕开。\n\n'
+        : '';
+      const prefixNote = upgradeNote + selfGuardNote + browserNote + delegateNote;
+      const codexPrefix = selfGuardNote + browserNote + delegateNote;
       const codexJob = codexPrefix ? { ...job, prompt: codexPrefix + job.prompt } : job;
       const externalPrompt = job.agent !== 'codex' && !job.resumeSessionId && job.importedSeed?.length
         ? { ...job, prompt: prefixNote + '此前对话（仅供上下文）：\n' + JSON.stringify(job.importedSeed) + '\n\n用户本轮消息：\n' + job.prompt }

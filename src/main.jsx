@@ -249,6 +249,36 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
       countUnreadThreads(key, snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives || {}, readIds, snapshot.preferences?.readMarkers),
     ]),
   ), [snapshot.jobs, snapshot.nativeChats, snapshot.conversationArchives, readIds, snapshot.preferences?.readMarkers]);
+  const totalUnread = useMemo(
+    () => Object.values(unreadByAgent).reduce((sum, n) => sum + (Number(n) || 0), 0),
+    [unreadByAgent],
+  );
+  useEffect(() => {
+    if (!isDesktop || typeof api.setTaskbarBadge !== 'function') return;
+    if (totalUnread <= 0) {
+      void api.setTaskbarBadge(0, '').catch(() => {});
+      return;
+    }
+    const label = totalUnread > 99 ? '99+' : String(totalUnread);
+    const canvas = document.createElement('canvas');
+    canvas.width = 32;
+    canvas.height = 32;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.arc(16, 16, 14.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `700 ${label.length >= 3 ? 11 : label.length === 2 ? 15 : 18}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, 16, 16.5);
+    void api.setTaskbarBadge(totalUnread, canvas.toDataURL('image/png')).catch(() => {});
+  }, [totalUnread]);
   const navItem = (key, [name, Icon]) => <button key={key}
           className={`nav-item ${key === page ? 'selected' : ''}`} aria-current={key === page ? 'page' : undefined} onClick={() => onNav(key)}>
           <Icon size={17} />{name}{key === 'inbox' && alerts > 0 && <span className="badge">{alerts}</span>}
@@ -1742,7 +1772,12 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     } else if (cmd.name === 'stop' && job) {
       void perform(() => api.cancel(job.id));
     } else if (cmd.name === 'review') {
-      change({ changesOpen: !(changesOpen && (view.rightSidebarTab || 'review') === 'review'), rightSidebarTab: 'review' });
+      const opening = !(changesOpen && (view.rightSidebarTab || 'review') === 'review');
+      change({
+        changesOpen: opening,
+        rightSidebarTab: 'review',
+        ...(opening ? { changeTurn: undefined, changeFile: undefined, changePreview: null } : {}),
+      });
     } else if (cmd.name === 'find' && hasTranscript) {
       setFindOpen(true);
     } else if (cmd.name === 'copy' && lastReplyText) {
@@ -2028,12 +2063,14 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
                 return;
               }
             }
-            if (!slashMatch && mentionFileQuery !== null && mentionFileQuery !== mentionDismissed && mentionState.items.length > 0 && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-              if (event.key === 'ArrowDown') { event.preventDefault(); setMentionState(prev => ({ ...prev, index: (prev.index + 1) % prev.items.length })); return; }
-              if (event.key === 'ArrowUp') { event.preventDefault(); setMentionState(prev => ({ ...prev, index: (prev.index - 1 + prev.items.length) % prev.items.length })); return; }
+            if (!slashMatch && mentionFileQuery !== null && mentionFileQuery !== mentionDismissed && (mentionState.items.length > 0 || mentionState.loading) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              if (mentionState.items.length > 0 && event.key === 'ArrowDown') { event.preventDefault(); setMentionState(prev => ({ ...prev, index: (prev.index + 1) % prev.items.length })); return; }
+              if (mentionState.items.length > 0 && event.key === 'ArrowUp') { event.preventDefault(); setMentionState(prev => ({ ...prev, index: (prev.index - 1 + prev.items.length) % prev.items.length })); return; }
               if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setMentionDismissed(mentionFileQuery); setMentionState({ items: [], loading: false, index: 0 }); return; }
               if (event.key === 'Tab' || (event.key === 'Enter' && !event.altKey && !event.shiftKey)) {
                 event.preventDefault();
+                // While a file search is still pending, swallow Enter/Tab instead of submitting raw "@query".
+                if (!mentionState.items.length) return;
                 insertMentionFile(mentionState.items[Math.min(mentionState.index, mentionState.items.length - 1)]);
                 return;
               }
@@ -2139,7 +2176,10 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           aria-controls="conversation-changes-slot"
           aria-expanded={changesOpen}
           title={changesOpen ? '收起右侧边栏' : '打开右侧边栏（审阅 / 上下文 / 目录 / 网页 / SSH）'}
-          onClick={() => change({ changesOpen: !changesOpen })}
+          onClick={() => change({
+            changesOpen: !changesOpen,
+            ...(!changesOpen ? { changeTurn: undefined, changeFile: undefined, changePreview: null } : {}),
+          })}
         >
           <PanelRight size={15} aria-hidden="true" />
           {handoff && <span className="sidebar-toggle-tag">@{providers[target]}</span>}
@@ -2316,19 +2356,18 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           key={native?.id || threadId || activeWorkspace?.id || agent}
           turns={changeTurns}
           visible={changesOpen}
-          close={() => { change({ changesOpen: false }); changesToggle.current?.focus(); }}
           selectedTurn={view.changeTurn}
-          selectTurn={changeTurn => change({ changeTurn })}
           initialFile={view.changeFile}
-          initialTab={view.changeMode}
           changeNonce={view.changeNonce}
           previewFile={view.changePreview}
           onClearPreview={() => change({ changePreview: null })}
-          onSelectFile={changeFile => change({ changeFile, changePreview: null })}
           activeWorkspace={activeWorkspace}
           loading={nativeDiffs.id === native?.id && nativeDiffs.loading}
           section={view.rightSidebarTab || 'context'}
-          onSectionChange={rightSidebarTab => change({ rightSidebarTab })}
+          onSectionChange={rightSidebarTab => change({
+            rightSidebarTab,
+            ...(rightSidebarTab === 'review' ? { changeTurn: undefined, changeFile: undefined, changePreview: null } : {}),
+          })}
           changeCount={changeCount}
           contextProps={{
             engine: agent,
@@ -2731,7 +2770,10 @@ function App() {
       }
       if (event.key === '\\' && agent) {
         event.preventDefault();
-        changeAgentView(agent, { changesOpen: !agentView?.changesOpen });
+        changeAgentView(agent, {
+          changesOpen: !agentView?.changesOpen,
+          ...(!agentView?.changesOpen ? { changeTurn: undefined, changeFile: undefined, changePreview: null } : {}),
+        });
         return;
       }
       if (lower === 'n') {
