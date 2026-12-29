@@ -34,6 +34,13 @@ function buildQuotedPrompt(quoteText, questionText) {
   return ask ? `${blockquote}\n\n${ask}` : `${blockquote}\n\n请简要解释以上内容。`;
 }
 
+const QUICK_SIDE_ASKS = [
+  { label: '解释这段', prompt: '请用简洁清晰的结构解释这段内容的关键逻辑和注意点。' },
+  { label: '排查风险', prompt: '请快速排查这段内容有没有隐藏的 Bug、边界问题或安全风险。' },
+  { label: '怎么优化', prompt: '请给出 2-3 条简洁务实的优化或重构建议。' },
+  { label: '转成清单', prompt: '请把这段内容整理成可执行的待办步骤清单。' },
+];
+
 export function SideQuestionPane({
   visible,
   agent,
@@ -152,11 +159,12 @@ export function SideQuestionPane({
     && (draft.trim() || pendingQuote?.text),
   );
 
-  const handleSend = async event => {
+  const handleSend = async (event, overrideQuestion) => {
     event?.preventDefault?.();
-    if (!canSend) return;
-    const questionText = draft.trim();
+    const questionText = typeof overrideQuestion === 'string' ? overrideQuestion.trim() : draft.trim();
     const quoteText = pendingQuote?.text || '';
+    if (!workspace?.id || !connection?.automatic || submitting || isRunning) return;
+    if (!questionText && !quoteText) return;
     const prompt = buildQuotedPrompt(quoteText, questionText).slice(0, 12000);
     if (!prompt) return;
     const titleSeed = (questionText || quoteText).replace(/\s+/g, ' ').trim().slice(0, 60) || '侧问';
@@ -353,6 +361,21 @@ export function SideQuestionPane({
             >
               <X size={12} />
             </button>
+          </div>
+        )}
+        {pendingQuote?.text && workspace?.id && connection?.automatic && !isRunning && (
+          <div className="sq-quick-chips" role="group" aria-label="快捷追问">
+            {QUICK_SIDE_ASKS.map(item => (
+              <button
+                key={item.label}
+                type="button"
+                className="sq-quick-chip"
+                disabled={submitting}
+                onClick={() => void handleSend(null, item.prompt)}
+              >
+                {item.label}
+              </button>
+            ))}
           </div>
         )}
         {localError && <div className="sq-error-banner">{localError}</div>}

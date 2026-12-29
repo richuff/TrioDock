@@ -27,7 +27,7 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const ALLOWED_WEB_ACTIONS = new Set([
   'readFile', 'listWorkspaceFiles', 'openPath', 'openExternal', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
   'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory',
-  'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'gitWorkspaceStatus',
+  'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'gitWorkspaceStatus', 'gitWorkspaceDiff',
   'workspaceSharing', 'removeWorkspace', 'pickExecutable', 'route', 'preferences', 'claudeKey',
   'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin',
   'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported',

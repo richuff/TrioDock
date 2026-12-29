@@ -1,13 +1,33 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, Star, X } from 'lucide-react';
 import { api, isDesktop } from '../client/api';
 
+const BOOKMARKS_KEY = 'triodock:browser-bookmarks';
 const QUICK_LINKS = [
   { label: 'localhost:3000', url: 'http://localhost:3000' },
   { label: 'localhost:5173', url: 'http://localhost:5173' },
   { label: 'localhost:8080', url: 'http://localhost:8080' },
   { label: 'GitHub', url: 'https://github.com' },
 ];
+const DEFAULT_BOOKMARKS = [
+  { label: 'DeepSeek', url: 'https://platform.deepseek.com/usage' },
+  { label: 'GitHub', url: 'https://github.com' },
+];
+function loadBrowserBookmarks() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BOOKMARKS_KEY) || 'null');
+    if (Array.isArray(raw)) return raw.filter(item => item && typeof item.url === 'string' && typeof item.label === 'string').slice(0, 12);
+  } catch {}
+  return DEFAULT_BOOKMARKS;
+}
+function bookmarkLabelFor(url) {
+  try {
+    const u = new URL(url);
+    return u.hostname.replace(/^www\./, '') + (u.port ? `:${u.port}` : '');
+  } catch {
+    return url.slice(0, 18);
+  }
+}
 
 export function normalizeBrowserUrl(raw) {
   const input = String(raw || '').trim();
@@ -38,6 +58,25 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
   const [canBack, setCanBack] = useState(false);
   const [canForward, setCanForward] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  const [bookmarks, setBookmarks] = useState(loadBrowserBookmarks);
+  const isBookmarked = Boolean(url && bookmarks.some(b => b.url === url));
+  const toggleBookmark = () => {
+    if (!url) return;
+    setBookmarks(prev => {
+      const next = prev.some(b => b.url === url)
+        ? prev.filter(b => b.url !== url)
+        : [{ label: bookmarkLabelFor(url), url }, ...prev].slice(0, 12);
+      try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+  const removeBookmark = targetUrl => {
+    setBookmarks(prev => {
+      const next = prev.filter(b => b.url !== targetUrl);
+      try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
   const [aiActivity, setAiActivity] = useState('');
   const activityTimerRef = useRef(null);
   const [zoomMode, setZoomMode] = useState(() => {
@@ -283,11 +322,49 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
           </div>
         )}
         {url && (
+          <button
+            type="button"
+            className={`icon-button tiny${isBookmarked ? ' is-bookmarked' : ''}`}
+            title={isBookmarked ? '取消收藏当前网址' : '收藏当前网址到书签栏'}
+            aria-label={isBookmarked ? '取消收藏' : '收藏网址'}
+            aria-pressed={isBookmarked}
+            onClick={toggleBookmark}
+          >
+            <Star size={13} fill={isBookmarked ? 'currentColor' : 'none'} />
+          </button>
+        )}
+        {url && (
           <button type="button" className="icon-button tiny" title="在系统浏览器中打开" aria-label="外部打开" onClick={handleOpenExternal}>
             <ExternalLink size={13} />
           </button>
         )}
       </form>
+
+      {bookmarks.length > 0 && (
+        <div className="sidebar-bookmark-bar" role="navigation" aria-label="网页书签">
+          {bookmarks.map(item => (
+            <span key={item.url} className={`sidebar-bookmark-chip${url === item.url ? ' active' : ''}`}>
+              <button
+                type="button"
+                className="sidebar-bookmark-link"
+                title={item.url}
+                onClick={() => navigate(item.url)}
+              >
+                {item.label}
+              </button>
+              <button
+                type="button"
+                className="sidebar-bookmark-del"
+                aria-label={`移除书签 ${item.label}`}
+                title="移除书签"
+                onClick={() => removeBookmark(item.url)}
+              >
+                <X size={10} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       {errorText && (
         <div className="sidebar-browser-error" role="alert">

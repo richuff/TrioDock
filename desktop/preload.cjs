@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const allowed = [
   'readFile', 'listWorkspaceFiles', 'openPath', 'openExternal', 'serverInfo',
-  'preview', 'releasePreview', 'snapshot', 'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory', 'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'gitWorkspaceStatus', 'workspaceSharing', 'removeWorkspace', 'pickExecutable',
+  'preview', 'releasePreview', 'snapshot', 'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory', 'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'gitWorkspaceStatus', 'gitWorkspaceDiff', 'workspaceSharing', 'removeWorkspace', 'pickExecutable',
   'route', 'preferences', 'claudeKey', 'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin', 'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported', 'cancel', 'retry', 'approve',
   'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels', 'codexModels', 'opencodeModels', 'codebuddyModels', 'deepseekModels',
   'deepseekProviders', 'deepseekSaveProvider', 'deepseekDeleteProvider', 'deepseekSyncProviders', 'deepseekSetDefaultModel', 'deepseekFetchProviderModels',

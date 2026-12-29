@@ -363,6 +363,18 @@ export function SshSidebarPane({ visible }) {
                     <span className={`ssh-log-meta${entry.ok ? '' : ' is-err'}`}>
                       {entry.code !== undefined ? `exit ${entry.code}` : ''}{entry.ms ? ` · ${entry.ms}ms` : ''}
                     </span>
+                    <button
+                      type="button"
+                      className="ssh-log-quote-btn"
+                      title="引用此命令输出到主对话"
+                      onClick={() => {
+                        const out = [entry.stdout, entry.stderr].filter(Boolean).join('\n').trim().slice(0, 2200);
+                        const snippet = `\`\`\`bash\n$ ${entry.command}\n${out}\n\`\`\``;
+                        window.dispatchEvent(new CustomEvent('triodock:insert-composer', { detail: { text: snippet } }));
+                      }}
+                    >
+                      引用
+                    </button>
                   </div>
                   {entry.stdout && <pre className="ssh-log-stdout">{entry.stdout}</pre>}
                   {entry.stderr && <pre className="ssh-log-stderr">{entry.stderr}</pre>}
@@ -372,21 +384,30 @@ export function SshSidebarPane({ visible }) {
             <div ref={logEndRef} />
           </div>
 
-          {history.length > 0 && (
-            <div className="ssh-history-chips">
-              {history.slice(0, 5).map((item, idx) => (
-                <button
-                  key={`${item.command}-${idx}`}
-                  type="button"
-                  className="ssh-history-chip"
-                  title={item.command}
-                  onClick={() => setCommand(item.command)}
-                >
-                  {item.command}
-                </button>
-              ))}
-            </div>
-          )}
+          <div className="ssh-history-chips" aria-label="快捷命令与历史">
+            {['ls -la', 'git status', 'df -h', 'free -h', 'docker ps'].map(cmd => (
+              <button
+                key={`preset:${cmd}`}
+                type="button"
+                className="ssh-history-chip is-preset"
+                title={`填入：${cmd}`}
+                onClick={() => setCommand(cmd)}
+              >
+                {cmd}
+              </button>
+            ))}
+            {history.slice(0, 4).map((item, idx) => (
+              <button
+                key={`${item.command}-${idx}`}
+                type="button"
+                className="ssh-history-chip"
+                title={item.command}
+                onClick={() => setCommand(item.command)}
+              >
+                {item.command}
+              </button>
+            ))}
+          </div>
 
           <form
             className="ssh-cmd-form"

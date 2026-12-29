@@ -81,6 +81,22 @@ function savePromptTemplates(list) {
   } catch { /* ignore quota */ }
 }
 
+export const PROMPT_VARIABLES = [
+  { key: '{{workspace}}', desc: '当前项目名' },
+  { key: '{{agent}}', desc: '当前引擎名' },
+  { key: '{{date}}', desc: '今日日期' },
+  { key: '{{selection}}', desc: '当前选中文本' },
+];
+
+export function expandPromptTemplate(text, { workspace = '', agent = '', selection = '' } = {}) {
+  const date = new Date().toISOString().slice(0, 10);
+  return String(text || '')
+    .replaceAll('{{workspace}}', workspace || '当前工作区')
+    .replaceAll('{{agent}}', agent || 'Agent')
+    .replaceAll('{{date}}', date)
+    .replaceAll('{{selection}}', selection || '');
+}
+
 export function PromptTemplatesModal({ onClose, onInsert }) {
   const [templates, setTemplates] = useState(loadPromptTemplates);
   const [query, setQuery] = useState('');
@@ -191,6 +207,20 @@ export function PromptTemplatesModal({ onClose, onInsert }) {
             </div>
             <label>
               <span>提示词内容</span>
+              <div className="pt-var-chips" aria-label="插入动态变量">
+                {PROMPT_VARIABLES.map(v => (
+                  <button
+                    key={v.key}
+                    type="button"
+                    className="pt-var-chip"
+                    title={`点击插入：${v.desc}`}
+                    onClick={() => setEditing(prev => ({ ...prev, prompt: `${prev.prompt || ''}${v.key}` }))}
+                  >
+                    <code>{v.key}</code>
+                    <small>{v.desc}</small>
+                  </button>
+                ))}
+              </div>
               <textarea
                 rows={4}
                 required

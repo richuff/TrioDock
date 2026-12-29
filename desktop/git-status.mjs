@@ -123,3 +123,49 @@ export async function readGitWorkspaceStatus(gitBin, cwd) {
     return { isRepo: false, branch: null, ahead: 0, behind: 0, totalChanged: 0, truncated: false, files: [] };
   }
 }
+
+const MAX_DIFF_CHARS = 180_000;
+
+export function isSafeRelativeGitPath(relPath) {
+  if (typeof relPath !== 'string') return false;
+  const trimmed = relPath.trim();
+  if (!trimmed || trimmed.length > 500 || trimmed.includes('\0')) return false;
+  if (/^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('\\')) return false;
+  const norm = trimmed.replaceAll('\\', '/');
+  if (norm.split('/').some(seg => seg === '..')) return false;
+  return true;
+}
+
+export async function readGitWorkspaceDiff(gitBin, cwd, relPath) {
+  if (!gitBin || !cwd || !isSafeRelativeGitPath(relPath)) {
+    return { path: String(relPath || ''), diff: '', truncated: false, empty: true };
+  }
+  const cleanRel = relPath.trim().replaceAll('\\', '/');
+  try {
+    let raw = '';
+    try {
+      const res = await run(
+        gitBin,
+        ['-c', 'core.quotepath=false', 'diff', '--no-color', 'HEAD', '--', cleanRel],
+        { cwd, timeout: 8000 },
+      );
+      raw = String(res.stdout || '');
+    } catch {
+      const [unstaged, staged] = await Promise.all([
+        run(gitBin, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--', cleanRel], { cwd, timeout: 8000 }).catch(() => ({ stdout: '' })),
+        run(gitBin, ['-c', 'core.quotepath=false', 'diff', '--no-color', '--cached', '--', cleanRel], { cwd, timeout: 8000 }).catch(() => ({ stdout: '' })),
+      ]);
+      raw = [staged.stdout, unstaged.stdout].filter(Boolean).join('\n');
+    }
+    const truncated = raw.length > MAX_DIFF_CHARS;
+    const diff = truncated ? `${raw.slice(0, MAX_DIFF_CHARS)}\n... [diff truncated]` : raw;
+    return {
+      path: cleanRel,
+      diff,
+      truncated,
+      empty: !diff.trim(),
+    };
+  } catch {
+    return { path: cleanRel, diff: '', truncated: false, empty: true };
+  }
+}

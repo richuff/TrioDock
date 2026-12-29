@@ -1,7 +1,7 @@
 import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Code2, Copy, CornerDownLeft, FileText, Image as ImageIcon, WrapText } from 'lucide-react';
+import { Check, Code2, Copy, CornerDownLeft, Eye, FileText, Image as ImageIcon, MessageSquareQuote, WrapText } from 'lucide-react';
 import { api } from '../client/api';
 import { repairMarkdownTables } from '../state/markdown-tables';
 import { parseMarkdownFileHref, safeMarkdownUrl } from '../state/file-links';
@@ -81,12 +81,51 @@ function MarkdownPre({ node, children, diagrams = true, ...props }) {
     const fenced = '```' + (lang || '') + '\n' + source.slice(0, 4000) + '\n```';
     window.dispatchEvent(new CustomEvent('triodock:insert-composer', { detail: { text: fenced } }));
   };
+  const handleSideAsk = () => {
+    if (!source) return;
+    const fenced = '```' + (lang || '') + '\n' + source.slice(0, 2000) + '\n```';
+    window.dispatchEvent(new CustomEvent('triodock:side-question', { detail: { text: fenced } }));
+  };
+  const canPreview = ['html', 'htm', 'svg', 'md', 'markdown'].includes((lang || '').toLowerCase());
+  const handlePreview = () => {
+    if (!source || !canPreview) return;
+    const lower = lang.toLowerCase();
+    const isSvg = lower === 'svg';
+    const isMd = lower === 'md' || lower === 'markdown';
+    const content = isSvg
+      ? `<!doctype html><html><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#fff;">${source}</body></html>`
+      : source;
+    const ext = isMd ? 'md' : 'html';
+    window.dispatchEvent(new CustomEvent('triodock:open-preview', {
+      detail: { path: `snippet.${ext}`, content, virtual: true, nonce: Date.now() },
+    }));
+  };
   if (!source) return <pre {...props}>{children}</pre>;
   return (
     <div className={`markdown-code-block${wrapped ? ' is-wrapped' : ''}`}>
       <div className="markdown-code-head">
         <span>{lang || 'text'}</span>
         <div className="markdown-code-actions">
+          {canPreview && (
+            <button
+              type="button"
+              className="markdown-code-copy"
+              aria-label="在侧边栏实时预览"
+              title="在右侧边栏实时预览"
+              onClick={handlePreview}
+            >
+              <Eye size={12} />预览
+            </button>
+          )}
+          <button
+            type="button"
+            className="markdown-code-copy"
+            aria-label="用这段代码打开侧问"
+            title="在右侧侧问中提问这段代码"
+            onClick={handleSideAsk}
+          >
+            <MessageSquareQuote size={12} />侧问
+          </button>
           <button
             type="button"
             className={`markdown-code-copy${wrapped ? ' is-active' : ''}`}

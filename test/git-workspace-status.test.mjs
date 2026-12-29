@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readGitWorkspaceStatus } from '../desktop/git-status.mjs';
+import { isSafeRelativeGitPath, readGitWorkspaceDiff, readGitWorkspaceStatus } from '../desktop/git-status.mjs';
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -61,6 +61,23 @@ test('readGitWorkspaceStatus reports branch, modified, staged, untracked, and Un
     assert.ok(zh);
     assert.equal(zh.status, 'untracked');
     assert.equal(zh.label, '?');
+
+    const diffApp = await readGitWorkspaceDiff('git', dir, 'app.js');
+    assert.equal(diffApp.empty, false);
+    assert.ok(diffApp.diff.includes('-const a = 1;'));
+    assert.ok(diffApp.diff.includes('+const a = 10;'));
+
+    const diffStaged = await readGitWorkspaceDiff('git', dir, 'staged.txt');
+    assert.equal(diffStaged.empty, false);
+    assert.ok(diffStaged.diff.includes('+hello'));
+
+    assert.equal(isSafeRelativeGitPath('../secret.txt'), false);
+    assert.equal(isSafeRelativeGitPath('C:\\Windows\\system32'), false);
+    assert.equal(isSafeRelativeGitPath('/etc/passwd'), false);
+    assert.equal(isSafeRelativeGitPath('src/app.js'), true);
+    const badDiff = await readGitWorkspaceDiff('git', dir, '../secret.txt');
+    assert.equal(badDiff.empty, true);
+    assert.equal(badDiff.diff, '');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

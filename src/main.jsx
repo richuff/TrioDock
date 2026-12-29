@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import {
   Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, BarChart3, Bell, Blocks, Check, CheckCheck, ChevronRight,
   CircleHelp, Clock3, Code2, Command, Copy, Cpu, Download, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
-  Layers3, Link2, ListTree, Minus, PanelRight, Plus, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
+  ChevronUp,
+  Layers3, Link2, ListTree, Minus, PanelRight, Pencil, Plus, Quote, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
   Terminal, Workflow, X,
 } from 'lucide-react';
 import { api, authenticateWeb, isDesktop } from './client/api';
@@ -55,7 +56,7 @@ import { ExecutionTrace, RunBlocks } from './components/RunBlocks';
 import { FileDiff } from 'lucide-react';
 import { Knowledge } from './components/Knowledge';
 import { DeepSeekProvidersModal, DeepSeekProvidersPanel } from './components/DeepSeekProvidersPanel';
-import { PromptTemplatesModal } from './components/PromptTemplatesModal';
+import { PromptTemplatesModal, expandPromptTemplate } from './components/PromptTemplatesModal';
 import { useWorkbench, recalled, remember } from './state/workbench';
 import { FLORAL_THEMES, resolveFloralTheme } from './state/floral-themes';
 import {
@@ -1029,6 +1030,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [sideQuote, setSideQuote] = useState(null);
+  const [composerQuotes, setComposerQuotes] = useState({});
+  const [nativeOutlineTurns, setNativeOutlineTurns] = useState([]);
   const bookmarkKey = `triodock:bookmarks:${agent}:${threadId || native?.id || 'draft'}`;
   const [bookmarkedIds, setBookmarkedIds] = useState(() => {
     try {
@@ -1195,7 +1198,16 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     && connection.automatic && !sendingBlocked
     && (agent !== 'codex' || !followUp || !write || snapshot.connections.antigravity?.automatic));
   const draftKey = `${agent}:${threadId || native?.id || workspaceId || 'new'}`;
-  const canSend = Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && (view.prompt.trim() || attachments.length)
+  const pendingQuote = composerQuotes[draftKey] || '';
+  const clearPendingQuote = useCallback(() => {
+    setComposerQuotes(prev => {
+      if (!prev[draftKey]) return prev;
+      const next = { ...prev };
+      delete next[draftKey];
+      return next;
+    });
+  }, [draftKey]);
+  const canSend = Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && (view.prompt.trim() || attachments.length || pendingQuote)
     && (handoff ? snapshot.connections[target]?.automatic : connection.automatic || desktopTransfer)
     && (handoff
       ? (target !== 'codex' || !handoffFollowUp || snapshot.connections.antigravity?.automatic)
@@ -1243,9 +1255,15 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     if (!canSubmitNow || saving) return false;
     const viewScope = { workspaceId: view.workspaceId, taskId: view.taskId };
     const files = activeWorkspace?.knowledge || [];
-    const message = isOverride
+    const rawMessage = isOverride
       ? (effectiveHandoff && overrideMention && overrideMentionTarget === effectiveTarget ? overrideMention[2] : overridePrompt.trim())
       : (effectiveHandoff && mention && mentionTarget === effectiveTarget) ? mention[2] : view.prompt.trim();
+    const quotePrefix = (!isOverride && pendingQuote)
+      ? pendingQuote.split('\n').slice(0, 24).map(line => (line ? `> ${line}` : '>')).join('\n')
+      : '';
+    const message = quotePrefix
+      ? `${quotePrefix}\n\n${rawMessage || '请继续说明以上内容。'}`
+      : rawMessage;
     const knowledge = agent === 'claude' && useKnowledge && files.length && !effectiveHandoff && !desktopTransfer
       ? '\n\n请参考当前工程中的文件：\n' + files.join('\n') : '';
     const attached = includeAttachments
@@ -1274,7 +1292,10 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         };
         const result = await perform(() => api.prefillClaudeDesktop(prompt, native?.source === 'claude-desktop' ? native.id : undefined, desktopAutoSend),
           state => messages[state]);
-        if (result === 'submitted' && clearComposer) change({ prompt: '', attachments: [] });
+        if (result === 'submitted' && clearComposer) {
+          clearPendingQuote();
+          change({ prompt: '', attachments: [] });
+        }
         return;
       }
       if (effectiveHandoff) {
@@ -1300,6 +1321,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           setHandoffFollowUp(false);
           if (clearComposer) {
             saveDraft(draftKey, '');
+            clearPendingQuote();
             change({ prompt: '', attachments: [], taskId: job ? viewScope.taskId : child.parentId }, viewScope);
           } else if (!job) {
             change({ taskId: child.parentId }, viewScope);
@@ -1318,6 +1340,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         onOptimisticJob?.(submitted);
         if (clearComposer) {
           saveDraft(draftKey, '');
+          clearPendingQuote();
           change({ prompt: '', attachments: [], terminalTab: false, ...(job ? {} : { taskId: submitted.id, workspaceId: submitted.workspaceId }) }, viewScope);
           requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
         } else {
@@ -1522,11 +1545,40 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     });
   }, [draftKey, view.prompt, change]);
   const handleQuoteReply = useCallback(text => {
-    const trimmed = String(text || '').trim().slice(0, 2200);
-    if (!trimmed) return;
-    const quoted = trimmed.split(/\r?\n/).slice(0, 18).map(line => `> ${line}`).join('\n');
-    insertIntoComposer(quoted + '\n\n');
-  }, [insertIntoComposer]);
+    const cleaned = String(text || '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, 2200);
+    if (!cleaned) return;
+    setComposerQuotes(prev => ({ ...prev, [draftKey]: cleaned }));
+    requestAnimationFrame(() => {
+      const el = document.querySelector('.agent-composer textarea');
+      if (el) el.focus();
+    });
+  }, [draftKey]);
+  const handleForkFromTurn = useCallback(turnIdx => {
+    const slice = displayTurns.slice(0, turnIdx + 1).slice(-8);
+    if (!slice.length) return;
+    const body = slice.map((t, i) => {
+      const u = String(t.prompt || '').trim().slice(0, 600);
+      const a = String(t.output || '').trim().slice(0, 1200);
+      return `### 轮次 ${turnIdx - slice.length + i + 2}\n**用户**：${u}\n\n**${providers[agent]}**：${a || '（无输出）'}`;
+    }).join('\n\n');
+    const header = `以下是从上一条对话分叉出的上下文摘要（保留原对话不变），请基于此继续我的新方向：\n\n${body}\n\n---\n\n`;
+    const nextPrompt = header.slice(0, 10000);
+    const nextWsId = workspaceId || view.workspaceId || '';
+    const targetDraftKey = `${agent}:${nextWsId || 'new'}`;
+    saveDraft(targetDraftKey, nextPrompt);
+    change({ taskId: null, workspaceId: nextWsId, prompt: nextPrompt, changePreview: null });
+    requestAnimationFrame(() => {
+      const el = document.querySelector('.agent-composer textarea');
+      if (el) {
+        el.focus();
+        try { el.setSelectionRange(nextPrompt.length, nextPrompt.length); } catch {}
+      }
+    });
+  }, [displayTurns, agent, workspaceId, view.workspaceId, change]);
   const handleSideQuestion = useCallback(text => {
     const trimmed = String(text || '').trim().slice(0, 2200);
     if (!trimmed) return;
@@ -1824,9 +1876,10 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const slashMatch = /^\/([^\s]*)$/.exec(view.prompt || '');
   const runningNow = Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping');
   const lastReplyText = useMemo(() => {
-    for (let i = turns.length - 1; i >= 0; i--) if (turns[i]?.output) return turns[i].output;
+    const source = turns.length ? turns : nativeOutlineTurns;
+    for (let i = source.length - 1; i >= 0; i--) if (source[i]?.output) return source[i].output;
     return '';
-  }, [turns]);
+  }, [turns, nativeOutlineTurns]);
   useEffect(() => {
     setFindOpen(false);
   }, [scrollKey]);
@@ -1862,9 +1915,10 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   }, [slashMatch?.[1], agent, runningNow, canContinueFailed, lastReplyText, hasTranscript]);
   useEffect(() => { setSlashIndex(0); }, [slashMatch?.[1]]);
   const buildMarkdownTranscript = useCallback(() => {
-    if (!turns.length) return '';
-    return turns.map((t, i) => `## 第 ${i + 1} 轮 · 用户\n\n${t.prompt || ''}\n\n## ${providers[agent]}\n\n${t.output || t.error || ''}`).join('\n\n---\n\n');
-  }, [turns, agent]);
+    const source = turns.length ? turns : nativeOutlineTurns;
+    if (!source.length) return '';
+    return source.map((t, i) => `## 第 ${i + 1} 轮 · 用户\n\n${t.prompt || ''}\n\n## ${providers[agent]}\n\n${t.output || t.error || ''}`).join('\n\n---\n\n');
+  }, [turns, nativeOutlineTurns, agent]);
   const exportMarkdown = useCallback(() => {
     const md = buildMarkdownTranscript();
     if (!md) return;
@@ -1891,19 +1945,40 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     const onOpenPrompts = () => setPromptTemplatesOpen(true);
     const onOpenProviders = () => { if (agent === 'deepseek') setDshProvidersOpen(true); };
     const onExportFile = () => downloadMarkdown();
+    const onSideAskEvent = e => {
+      const text = e?.detail?.text;
+      if (typeof text === 'string' && text.trim()) handleSideQuestion(text);
+    };
+    const onCopyLatestShortcut = event => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || !event.shiftKey || event.altKey || event.key.toLowerCase() !== 'c') return;
+      if (!lastReplyText) return;
+      const sel = window.getSelection?.()?.toString();
+      if (sel && sel.trim()) return;
+      if (document.querySelector('dialog[open], .quick-switcher-backdrop, .dsh-modal-backdrop, .pt-modal-backdrop')) return;
+      event.preventDefault();
+      void perform(() => api.copy(lastReplyText), '已复制最新助手回复');
+    };
     window.addEventListener('triodock:open-prompts', onOpenPrompts);
     window.addEventListener('triodock:open-dsh-providers', onOpenProviders);
     window.addEventListener('triodock:export-md-file', onExportFile);
+    window.addEventListener('triodock:side-question', onSideAskEvent);
+    window.addEventListener('keydown', onCopyLatestShortcut);
     return () => {
       window.removeEventListener('triodock:open-prompts', onOpenPrompts);
       window.removeEventListener('triodock:open-dsh-providers', onOpenProviders);
       window.removeEventListener('triodock:export-md-file', onExportFile);
+      window.removeEventListener('triodock:side-question', onSideAskEvent);
+      window.removeEventListener('keydown', onCopyLatestShortcut);
     };
-  }, [agent, downloadMarkdown]);
+  }, [agent, downloadMarkdown, handleSideQuestion, lastReplyText, perform]);
   const runSlashCommand = cmd => {
     if (cmd.isTemplate && cmd.prompt) {
-      saveDraft(draftKey, cmd.prompt);
-      change({ prompt: cmd.prompt });
+      let selection = '';
+      try { selection = window.getSelection?.()?.toString().trim() || ''; } catch {}
+      const expanded = expandPromptTemplate(cmd.prompt, { workspace: activeWorkspace?.name, agent: providers[agent], selection });
+      saveDraft(draftKey, expanded);
+      change({ prompt: expanded });
       requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
       return;
     }
@@ -2010,25 +2085,59 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               {queuedPrompts.map((item, idx) => (
                 <span key={`${idx}:${item.slice(0, 12)}`} className="prompt-queue-chip" title={item}>
                   <span className="prompt-queue-text">{item}</span>
-                  <button
-                    type="button"
-                    className="prompt-queue-send"
-                    disabled={saving || isPendingImmediate}
-                    title={sendingBlocked ? '中断当前任务并立即发送此消息' : '立即发送此消息'}
-                    onClick={() => void sendQueuedNow(idx)}
-                  >
-                    <ArrowUp size={11} aria-hidden="true" />
-                    <span>立即发送</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="prompt-queue-remove"
-                    aria-label="移出队列"
-                    title="移出队列"
-                    onClick={() => setQueueForKey(queueKey, prev => prev.filter((_, i) => i !== idx))}
-                  >
-                    <X size={11} aria-hidden="true" />
-                  </button>
+                  <span className="prompt-queue-actions">
+                    <button
+                      type="button"
+                      className="prompt-queue-send"
+                      disabled={saving || isPendingImmediate}
+                      aria-label={sendingBlocked ? '中断当前任务并立即发送' : '立即发送'}
+                      title={sendingBlocked ? '中断当前任务并立即发送此消息' : '立即发送此消息'}
+                      onClick={() => void sendQueuedNow(idx)}
+                    >
+                      <ArrowUp size={11} strokeWidth={2.4} aria-hidden="true" />
+                    </button>
+                    {idx > 0 && (
+                      <button
+                        type="button"
+                        className="prompt-queue-icon-btn"
+                        aria-label="上移优先级"
+                        title="提前一位发送"
+                        onClick={() => setQueueForKey(queueKey, prev => {
+                          if (idx <= 0 || idx >= prev.length) return prev;
+                          const next = [...prev];
+                          [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                          return next;
+                        })}
+                      >
+                        <ChevronUp size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="prompt-queue-icon-btn"
+                      aria-label="编辑并放回输入框"
+                      title="放回输入框编辑"
+                      onClick={() => {
+                        const cur = String(view.prompt || '').trim();
+                        const merged = cur ? `${item}\n\n${cur}` : item;
+                        setQueueForKey(queueKey, prev => prev.filter((_, i) => i !== idx));
+                        saveDraft(draftKey, merged);
+                        change({ prompt: merged });
+                        requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+                      }}
+                    >
+                      <Pencil size={11} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="prompt-queue-remove"
+                      aria-label="移出队列"
+                      title="移出队列"
+                      onClick={() => setQueueForKey(queueKey, prev => prev.filter((_, i) => i !== idx))}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  </span>
                 </span>
               ))}
             </div>
@@ -2161,9 +2270,26 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             {projectList.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
           </select>
         </label> : hasTranscript && !activeWorkspace && !desktopTransfer && <div className="continuing-label">请先在左侧选择或添加项目。</div>}
+        {pendingQuote && (
+          <div className="composer-quote-card" role="region" aria-label="已引用内容">
+            <Quote size={13} className="composer-quote-icon" aria-hidden="true" />
+            <span className="composer-quote-text" title={pendingQuote}>{pendingQuote}</span>
+            <button
+              type="button"
+              className="composer-quote-remove"
+              aria-label="移除引用"
+              title="移除引用"
+              onClick={clearPendingQuote}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
         <ComposerAttachments attachments={attachments} change={change} saving={saving} />
         <textarea rows={hasTranscript ? 1 : 2} aria-label={providers[agent] + ' 任务说明'}
-          placeholder={hasTranscript
+          placeholder={pendingQuote
+            ? '针对以上引用继续追问…'
+            : hasTranscript
             ? (agent === 'claude' ? '回复 Claude…'
               : agent === 'codex' ? '输入后续指令…'
               : agent === 'opencode' ? '继续在 OpenCode 中输入指令…'
@@ -2343,7 +2469,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         />
         <button
           ref={changesToggle}
-          className={`native-header-btn sidebar-right-toggle${changesOpen ? ' active' : ''}${handoff ? ' has-handoff' : ''}${!handoff && changeCount === 0 ? ' is-icon-only' : ''}`}
+          className={`native-header-btn sidebar-right-toggle${changesOpen ? ' active' : ''}${handoff ? ' has-handoff' : ''}${!handoff ? ' is-icon-only' : ''}`}
           type="button"
           aria-label={changesOpen ? '收起右侧边栏' : '打开右侧边栏'}
           aria-controls="conversation-changes-slot"
@@ -2356,7 +2482,6 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         >
           <PanelRight size={15} aria-hidden="true" />
           {handoff && <span className="sidebar-toggle-tag">@{providers[target]}</span>}
-          {changeCount > 0 && <span className="sidebar-toggle-count">{changeCount}</span>}
         </button>
         {!connection.automatic && !desktopTransfer && <button type="button" className="native-header-pill" onClick={openSettings}><i />待配置</button>}
         {isDesktop && <div className="window-actions"><button aria-label="最小化" onClick={() => api.chrome('min')}><Minus size={14} /></button><button aria-label="最大化或还原" onClick={() => api.chrome('max')}><Square size={12} /></button><button aria-label="关闭窗口" className="close" onClick={() => api.chrome('close')}><X size={16} /></button></div>}
@@ -2404,7 +2529,9 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             defaultPanelWidth={snapshot.preferences.layout?.artifactWidth}
             onCommitPanelWidth={width => void api.preferences({ layout: { artifactWidth: Math.round(width) } }).catch(() => {})}>
             {native && <NativeMessages key={native.id} chat={native} name={providers[agent]} changes={nativeTurns}
-              showChanges={(turnId, filePath, mode) => showChanges(turnId, filePath, mode)} copy={copyResponse} scrollBody={scrollBody}
+              showChanges={(turnId, filePath, mode) => showChanges(turnId, filePath, mode)} copy={copyResponse}
+              onQuote={handleQuoteReply} bookmarks={bookmarkedIds} onToggleBookmark={toggleBookmark}
+              onTurnsLoaded={setNativeOutlineTurns} scrollBody={scrollBody}
               onScrollMode={handleNativeScrollMode} onTelemetry={setNativeTelemetry} />}
             {displayTurns.map((turn, idx) => {
               const turnBlocks = blocksByTurn.get(turn.id) || [];
@@ -2427,6 +2554,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
                 handoffTargets={handoffTargets}
                 bookmarked={bookmarkedIds.has(turn.id)}
                 onToggleBookmark={() => toggleBookmark(turn.id)}
+                onFork={() => handleForkFromTurn(idx)}
                 streaming={inProgress.includes(turn.state)}
               >
                 {turn.permissionNotice && <p className="inline-notice" role="status">{turn.permissionNotice}</p>}
@@ -2455,7 +2583,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           </EngineView>
         </div>
         <TurnOutlineRail
-          turns={displayTurns}
+          turns={displayTurns.length ? displayTurns : nativeOutlineTurns}
           bookmarks={bookmarkedIds}
           onToggleBookmark={toggleBookmark}
           scrollBody={scrollBody}
@@ -2618,16 +2746,23 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           }}
           directoryProps={{
             workspace: activeWorkspace,
-            canExport: turns.length > 0,
+            canExport: turns.length > 0 || nativeOutlineTurns.length > 0,
             onOpenFolder: () => activeWorkspace?.path && perform(() => api.openPath(activeWorkspace.path)),
             onCopyPath: () => activeWorkspace?.path && perform(() => api.copy(activeWorkspace.path), '项目路径已复制'),
             onExportMarkdown: downloadMarkdown,
-            onOpenFile: relPath => change({
+            onOpenFile: (relPath, opts) => change({
               changesOpen: true,
               rightSidebarTab: 'review',
               changeFile: undefined,
-              changeMode: 'preview',
-              changePreview: { path: relPath, line: null, virtual: false, nonce: Date.now() },
+              changeMode: opts?.preferDiff ? 'diff' : 'preview',
+              changePreview: {
+                path: relPath,
+                line: null,
+                virtual: false,
+                patch: opts?.patch || null,
+                preferDiff: Boolean(opts?.preferDiff),
+                nonce: Date.now(),
+              },
             }),
           }}
           sideProps={{
@@ -2666,7 +2801,11 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     {promptTemplatesOpen && (
       <PromptTemplatesModal
         onClose={() => setPromptTemplatesOpen(false)}
-        onInsert={text => insertIntoComposer(text)}
+        onInsert={text => {
+          let selection = '';
+          try { selection = window.getSelection?.()?.toString().trim() || ''; } catch {}
+          insertIntoComposer(expandPromptTemplate(text, { workspace: activeWorkspace?.name, agent: providers[agent], selection }));
+        }}
       />
     )}
     <SelectionToolbar

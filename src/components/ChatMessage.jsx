@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRightLeft, Check, Code2, Copy, Eye, FileText, Image as ImageIcon, Pencil, Quote, RotateCcw, Star } from 'lucide-react';
+import { ArrowRightLeft, Check, Code2, Copy, Eye, FileText, GitFork, Image as ImageIcon, Pencil, Quote, RotateCcw, Star } from 'lucide-react';
 import { RenderedMarkdown } from './RenderedMarkdown';
 import { api } from '../client/api';
 
@@ -109,7 +109,7 @@ function parseUserAttachments(raw) {
 }
 
 export const ChatMessage = memo(function ChatMessage({
-  role, name, text, copy, onEdit, onResend, onQuote, onRegenerate, onHandoffReply, handoffTargets, bookmarked = false, onToggleBookmark, children, streaming, agent,
+  role, name, text, copy, onEdit, onResend, onQuote, onRegenerate, onHandoffReply, handoffTargets, bookmarked = false, onToggleBookmark, onFork, children, streaming, agent,
 }) {
   const [copied, setCopied] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
@@ -152,13 +152,33 @@ export const ChatMessage = memo(function ChatMessage({
   if (role === 'user') {
     const hasAttachments = Boolean(parsedUser?.attachments?.length);
     const hasActions = Boolean((copy && (parsedUser?.body || text)) || onEdit || onResend);
+    const rawBody = parsedUser?.body || '';
+    const quoteLines = [];
+    let bodyAfterQuote = rawBody;
+    if (rawBody.startsWith('>')) {
+      const allLines = rawBody.split(/\r?\n/);
+      let i = 0;
+      while (i < allLines.length && allLines[i].startsWith('>')) {
+        quoteLines.push(allLines[i].replace(/^>\s?/, ''));
+        i += 1;
+      }
+      while (i < allLines.length && !allLines[i].trim()) i += 1;
+      bodyAfterQuote = allLines.slice(i).join('\n').trim();
+    }
+    const quoteText = quoteLines.join('\n').trim();
     return (
       <article
         className={'chat-message chat-request' + (hasAttachments ? ' has-attachments' : '')}
         data-agent={agent || undefined}
         aria-label="你的消息"
       >
-        {parsedUser?.body && <div className="chat-request-text">{parsedUser.body}</div>}
+        {quoteText && (
+          <blockquote className="chat-user-quote" title={quoteText}>
+            <Quote size={11} className="chat-user-quote-icon" aria-hidden="true" />
+            <span>{quoteText}</span>
+          </blockquote>
+        )}
+        {bodyAfterQuote && <div className="chat-request-text">{bodyAfterQuote}</div>}
         {hasAttachments && (
           <div className="message-attachments" role="list" aria-label="已附带文件">
             {parsedUser.attachments.map((item, idx) => (
@@ -225,7 +245,7 @@ export const ChatMessage = memo(function ChatMessage({
         </div>
       )}
       {children}
-      {text && !streaming && (copy || onQuote || onRegenerate || onToggleBookmark || (onHandoffReply && handoffTargets?.length > 0)) && (
+      {text && !streaming && (copy || onQuote || onRegenerate || onToggleBookmark || onFork || (onHandoffReply && handoffTargets?.length > 0)) && (
         <div className="chat-message-actions" role="toolbar" aria-label="回复操作">
           {copy && (
             <button
@@ -259,6 +279,17 @@ export const ChatMessage = memo(function ChatMessage({
               onClick={onToggleBookmark}
             >
               <Star size={13} fill={bookmarked ? 'currentColor' : 'none'} aria-hidden="true" />
+            </button>
+          )}
+          {onFork && (
+            <button
+              type="button"
+              className="chat-copy icon-button tiny"
+              aria-label="从本轮分叉"
+              title="从本轮分叉出新对话（保留原对话）"
+              onClick={onFork}
+            >
+              <GitFork size={13} aria-hidden="true" />
             </button>
           )}
           {onRegenerate && (

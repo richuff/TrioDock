@@ -5,7 +5,7 @@ export const SHORTCUT_GROUPS = [
   {
     title: '导航与切换',
     items: [
-      { keys: ['Ctrl', '1–5'], label: '切换 5 个 Agent 工作区' },
+      { keys: ['Ctrl', '1–6'], label: '切换 6 个 Agent 工作区' },
       { keys: ['Ctrl', 'K'], label: '打开全局快速切换 / 命令面板' },
       { keys: ['Ctrl', 'N'], label: '在当前 Agent 新建对话' },
       { keys: ['Ctrl', '/'], label: '打开 / 关闭快捷键一览' },
@@ -15,10 +15,11 @@ export const SHORTCUT_GROUPS = [
     title: '侧边栏与查找',
     items: [
       { keys: ['Ctrl', 'B'], label: '展开 / 收起左侧工程与历史侧栏' },
-      { keys: ['Ctrl', '\\'], label: '展开 / 收起右侧审阅 / 接力 / 目录侧栏' },
+      { keys: ['Ctrl', '\\'], label: '展开 / 收起右侧边栏（审阅 / 上下文 / 目录 / 侧问 / 网页 / SSH）' },
       { keys: ['Ctrl', 'F'], label: '在当前对话内容中搜索并跳转' },
       { keys: ['Ctrl', 'L'], label: '引用当前选中的对话文本到输入框' },
       { keys: ['Ctrl', 'E'], label: '用选中文本在右侧边栏打开侧问' },
+      { keys: ['Ctrl', 'Shift', 'C'], label: '复制最新一条助手回复（无选区时）' },
     ],
   },
   {

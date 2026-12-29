@@ -31,7 +31,7 @@ import { createBalanceService } from '../desktop/usage.mjs';
 import { collectContextStatsAsync } from '../desktop/context-stats-async.mjs';
 import { createSshBridge } from '../desktop/ssh-bridge.mjs';
 import { createExtensionsHub } from '../desktop/extensions-hub.mjs';
-import { readGitWorkspaceStatus } from '../desktop/git-status.mjs';
+import { readGitWorkspaceDiff, readGitWorkspaceStatus } from '../desktop/git-status.mjs';
 import { generateConversationTitle } from '../desktop/title-generator.mjs';
 import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
 
@@ -672,6 +672,10 @@ export function createTrioDockService({
     gitWorkspaceStatus: async workspaceId => {
       const workspace = scheduler.workspace(id.parse(workspaceId));
       return readGitWorkspaceStatus(commands.git, workspace.path);
+    },
+    gitWorkspaceDiff: async (workspaceId, relPath) => {
+      const workspace = scheduler.workspace(id.parse(workspaceId));
+      return readGitWorkspaceDiff(commands.git, workspace.path, z.string().min(1).max(500).parse(relPath));
     },
     workspaceSharing: (workspaceId, value, enabled) => {
       const workspace = scheduler.workspace(id.parse(workspaceId));

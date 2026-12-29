@@ -220,6 +220,21 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
     window.dispatchEvent(new CustomEvent('triodock:insert-composer', { detail: { text: `@${relPath} ` } }));
   };
 
+  const openGitFile = async item => {
+    if (!item?.path) return;
+    if (item.status === 'untracked' || !workspace?.id || !api.gitWorkspaceDiff) {
+      directoryProps.onOpenFile?.(item.path);
+      return;
+    }
+    try {
+      const res = await api.gitWorkspaceDiff(workspace.id, item.path);
+      const diffText = typeof res?.diff === 'string' ? res.diff : '';
+      directoryProps.onOpenFile?.(item.path, diffText ? { patch: { text: diffText }, preferDiff: true } : undefined);
+    } catch {
+      directoryProps.onOpenFile?.(item.path);
+    }
+  };
+
   const askAiForCommit = () => {
     if (!gitStatus?.files?.length) return;
     const summary = gitStatus.files
@@ -289,8 +304,8 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
                       <button
                         type="button"
                         className="directory-file-row git-row"
-                        title={`预览 ${item.path}`}
-                        onClick={() => directoryProps.onOpenFile?.(item.path)}
+                        title={item.status === 'untracked' ? `预览 ${item.path}` : `查看 ${item.path} 的 Git Diff`}
+                        onClick={() => void openGitFile(item)}
                       >
                         <em className={`git-status-badge is-${item.status}`}>{item.label}</em>
                         <span className="directory-file-path">{item.path}</span>
@@ -423,7 +438,8 @@ export function ConversationChanges({
     dataUrl: previewFile.dataUrl || '',
     virtual: Boolean(previewFile.virtual),
     nonce: previewFile.nonce,
-    patch: null,
+    patch: previewFile.patch || null,
+    preferDiff: Boolean(previewFile.preferDiff),
   } : null;
 
   const selected = usingExternalPreview && externalEntry ? externalEntry : matchedTurnFile;
@@ -445,7 +461,6 @@ export function ConversationChanges({
         >
           <FileDiff size={13} aria-hidden="true" />
           <span>审阅</span>
-          {changeCount > 0 && <em className="sidebar-tab-badge">{changeCount}</em>}
         </button>
         <button
           type="button"

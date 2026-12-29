@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, ArchiveRestore, Check, CheckCheck, ChevronDown, ChevronRight, Clock, Copy, Folder, FolderOpen, Hash, Pencil, Pin, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, CheckCheck, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Clock, Copy, Folder, FolderOpen, Hash, Pencil, Pin, Plus, Repeat, SlidersHorizontal, SquarePen } from 'lucide-react';
 import { api } from '../client/api';
 import {
   LIVE_STATES,
@@ -58,6 +58,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   const [showOtherProjects, setShowOtherProjects] = useState(false);
   const [showAllUnassigned, setShowAllUnassigned] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
+  const [onlyUnread, setOnlyUnread] = useState(false);
   const [renamingKey, setRenamingKey] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
   const [ctxMenu, setCtxMenu] = useState(null);
@@ -112,10 +113,21 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   );
 
   const unarchivedAll = useMemo(() => visible.filter(thread => !thread.archived), [visible]);
+  const unreadCount = useMemo(
+    () => unarchivedAll.filter(t => isThreadUnread(t, readIds, savedMarkers)).length,
+    [unarchivedAll, readIds, savedMarkers],
+  );
+  useEffect(() => {
+    if (onlyUnread && unreadCount === 0) setOnlyUnread(false);
+  }, [onlyUnread, unreadCount]);
+  const filteredUnarchived = useMemo(
+    () => onlyUnread ? unarchivedAll.filter(t => isThreadUnread(t, readIds, savedMarkers)) : unarchivedAll,
+    [onlyUnread, unarchivedAll, readIds, savedMarkers],
+  );
   const archived = useMemo(() => visible.filter(thread => thread.archived), [visible]);
   const { normal: unarchived, scheduled, noise } = useMemo(
-    () => groupConversations(unarchivedAll),
-    [unarchivedAll],
+    () => groupConversations(filteredUnarchived),
+    [filteredUnarchived],
   );
 
   const rawProjects = useMemo(() => projectsFor(snapshot, agent), [snapshot, agent]);
@@ -161,6 +173,22 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   function toggleFold(id, currentlyExpanded) {
     setFolds(previous => {
       const next = { ...previous, [id]: !currentlyExpanded };
+      try { localStorage.setItem('triodock:sidebar-folds', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }
+
+  const allExpanded = activeProjects.length > 0 && activeProjects.every(({ item, items }) => {
+    const hasOverride = Object.hasOwn(folds, item.id);
+    const defaultExpanded = items.length > 0 && (item.id === projectId || activeProjects.length <= 4);
+    return hasOverride ? folds[item.id] : defaultExpanded;
+  });
+
+  function toggleAllFolds() {
+    const target = !allExpanded;
+    setFolds(previous => {
+      const next = { ...previous };
+      for (const { item } of activeProjects) next[item.id] = target;
       try { localStorage.setItem('triodock:sidebar-folds', JSON.stringify(next)); } catch {}
       return next;
     });
@@ -312,10 +340,32 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
     <div className="workspace-header chat-section">
       <span>项目 ({activeProjects.length})</span>
       <span className="chat-section-actions">
+        {unreadCount > 0 && (
+          <button
+            type="button"
+            className={`sidebar-unread-pill${onlyUnread ? ' active' : ''}`}
+            aria-pressed={onlyUnread}
+            title={onlyUnread ? '显示全部对话' : '仅显示未读对话'}
+            onClick={() => setOnlyUnread(v => !v)}
+          >
+            未读 {unreadCount}
+          </button>
+        )}
         {unreadThreads.length > 0 && onMarkRead && (
           <button type="button" className="icon-button tiny" title={`全部标为已读（${unreadThreads.length}）`} aria-label="全部标为已读"
             onClick={() => unreadThreads.forEach(t => onMarkRead(t))}>
             <CheckCheck size={14} />
+          </button>
+        )}
+        {activeProjects.length > 1 && (
+          <button
+            type="button"
+            className="icon-button tiny"
+            title={allExpanded ? '全部折叠' : '全部展开'}
+            aria-label={allExpanded ? '全部折叠项目' : '全部展开项目'}
+            onClick={toggleAllFolds}
+          >
+            {allExpanded ? <ChevronsDownUp size={14} /> : <ChevronsUpDown size={14} />}
           </button>
         )}
         <button type="button" className="icon-button tiny" title="添加项目" aria-label="导入工程" onClick={async () => {

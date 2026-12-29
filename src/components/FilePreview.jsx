@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { Copy, Check, FolderOpen, FileText, Code2, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import { api } from '../client/api';
 import { RenderedMarkdown } from './RenderedMarkdown';
+import { DiffViewer } from './DiffViewer';
 import { highlightCodeLines, languageFor } from '../state/syntax-highlight';
 
 function extractContentFromPatch(patchText) {
@@ -38,9 +39,14 @@ export function FilePreview({ file, activeWorkspace }) {
   const filePath = file?.path || '';
   const isVirtual = Boolean(file?.virtual);
   const virtualContent = typeof file?.content === 'string' ? file.content : '';
+  const hasPatch = Boolean(file?.patch?.text);
   const fileType = useMemo(() => getFileType(filePath), [filePath]);
   const language = useMemo(() => languageFor(filePath), [filePath]);
+  const [viewMode, setViewMode] = useState(hasPatch && file?.preferDiff ? 'diff' : 'source');
   const [data, setData] = useState({ loading: true, content: '', dataUrl: '', resolvedPath: '', fromDisk: false, fromAttachment: false });
+  useEffect(() => {
+    setViewMode(hasPatch && file?.preferDiff ? 'diff' : 'source');
+  }, [filePath, file?.nonce, hasPatch, file?.preferDiff]);
   const [highlighted, setHighlighted] = useState(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef(null);
@@ -178,6 +184,26 @@ export function FilePreview({ file, activeWorkspace }) {
           {fileType === 'code' && language && <span className="file-source-tag file-lang-tag">{language}</span>}
         </div>
         <div className="file-preview-actions">
+          {hasPatch && (
+            <div className="file-preview-mode-toggle" role="group" aria-label="视图切换">
+              <button
+                type="button"
+                className={viewMode === 'diff' ? 'active' : undefined}
+                aria-pressed={viewMode === 'diff'}
+                onClick={() => setViewMode('diff')}
+              >
+                Diff
+              </button>
+              <button
+                type="button"
+                className={viewMode === 'source' ? 'active' : undefined}
+                aria-pressed={viewMode === 'source'}
+                onClick={() => setViewMode('source')}
+              >
+                原文
+              </button>
+            </div>
+          )}
           {data.content && (
             <button
               type="button"
@@ -204,25 +230,31 @@ export function FilePreview({ file, activeWorkspace }) {
       </div>
 
       <div className="file-preview-body">
-        {data.loading && (
+        {hasPatch && viewMode === 'diff' && (
+          <div className="file-preview-diff-wrap">
+            <DiffViewer block={file} />
+          </div>
+        )}
+
+        {(!hasPatch || viewMode !== 'diff') && data.loading && (
           <div className="file-preview-loading muted small-text">
             <span>正在读取文件预览…</span>
           </div>
         )}
 
-        {!data.loading && fileType === 'image' && data.dataUrl && (
+        {(!hasPatch || viewMode !== 'diff') && !data.loading && fileType === 'image' && data.dataUrl && (
           <div className="file-preview-image-wrap">
             <img src={data.dataUrl} alt={fileName} className="file-preview-image" />
           </div>
         )}
 
-        {!data.loading && fileType === 'markdown' && data.content && (
+        {(!hasPatch || viewMode !== 'diff') && !data.loading && fileType === 'markdown' && data.content && (
           <div className="file-preview-markdown prose">
             <RenderedMarkdown>{data.content}</RenderedMarkdown>
           </div>
         )}
 
-        {!data.loading && fileType === 'html' && data.content && (
+        {(!hasPatch || viewMode !== 'diff') && !data.loading && fileType === 'html' && data.content && (
           <div className="file-preview-html-wrap">
             <iframe
               title={`HTML 预览 - ${fileName}`}
@@ -234,7 +266,7 @@ export function FilePreview({ file, activeWorkspace }) {
           </div>
         )}
 
-        {!data.loading && fileType === 'code' && data.content && (() => {
+        {(!hasPatch || viewMode !== 'diff') && !data.loading && fileType === 'code' && data.content && (() => {
           const codeLines = data.content.split(/\r?\n/);
           const activeTokens = highlighted?.source === data.content && highlighted?.language === language
             ? highlighted.tokens
@@ -264,13 +296,13 @@ export function FilePreview({ file, activeWorkspace }) {
           );
         })()}
 
-        {!data.loading && fileType === 'image' && !data.dataUrl && (
+        {(!hasPatch || viewMode !== 'diff') && !data.loading && fileType === 'image' && !data.dataUrl && (
           <div className="file-preview-empty muted small-text">
             <AlertCircle size={15} /> 暂未读取到图片预览数据。
           </div>
         )}
 
-        {!data.loading && !data.content && !data.dataUrl && fileType !== 'image' && (
+        {(!hasPatch || viewMode !== 'diff') && !data.loading && !data.content && !data.dataUrl && fileType !== 'image' && (
           <div className="file-preview-empty muted small-text">
             <AlertCircle size={15} /> {data.fromDisk ? '此文件内容为空。' : `未能在磁盘找到该文件：${filePath}`}
           </div>

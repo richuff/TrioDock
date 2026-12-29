@@ -119,6 +119,37 @@
   color: var(--muted);
   font-weight: 560;
 }
+.pt-var-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 2px;
+}
+.pt-var-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.pt-var-chip:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  color: var(--ink);
+}
+.pt-var-chip code {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.pt-var-chip small {
+  color: var(--subtle);
+  font-size: 10px;
+}
 .pt-editor input,
 .pt-editor textarea {
   width: 100%;
