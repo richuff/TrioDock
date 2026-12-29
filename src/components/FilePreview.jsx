@@ -89,7 +89,7 @@ export function FilePreview({ file, activeWorkspace }) {
       }
 
       if (!active) return;
-      const fallbackText = virtualContent || extractContentFromPatch(file?.patch?.text);
+      const fallbackText = virtualContent || (typeof file?.after === 'string' ? file.after : '') || extractContentFromPatch(file?.patch?.text);
       setData({
         loading: false,
         content: fallbackText,

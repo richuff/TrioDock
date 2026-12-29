@@ -27,7 +27,7 @@ export function MentionMenu({ items, loading, activeIndex, onHover, onSelect }) 
             >
               <ArrowLeftRight size={13} aria-hidden="true" />
               <span className="mention-file-name">@{item.id}</span>
-              <small className="mention-file-dir">委派给 {item.label}</small>
+              <small className="mention-file-dir">{item.isStart ? `委派给 ${item.label}` : `提及 ${item.label}`}</small>
             </button>
           );
         }

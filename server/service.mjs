@@ -392,8 +392,8 @@ export function createTrioDockService({
     const realTarget = await realpath(resolvedPath).catch(() => null);
     if (!realTarget) return null;
     const allWs = workspaces();
-    const candidates = workspaceId ? allWs.filter(w => w.id === workspaceId) : allWs;
-    const listToCheck = candidates.length ? candidates : allWs;
+    const preferred = workspaceId ? allWs.filter(w => w.id === workspaceId) : [];
+    const listToCheck = [...preferred, ...allWs.filter(w => !workspaceId || w.id !== workspaceId)];
     for (const ws of listToCheck) {
       if (!ws?.path) continue;
       const realRoot = await realpath(ws.path).catch(() => null);
@@ -460,7 +460,7 @@ export function createTrioDockService({
     const existing = list.find(item => item.path.toLowerCase() === path.toLowerCase());
     const workspace = existing
       ? { ...existing, manualAgents: [...new Set([...(existing.manualAgents || []), ...requestedAgents])] }
-      : { id: randomUUID(), name: basename(path), path, shared: [], manualAgents: requestedAgents };
+      : { id: randomUUID(), name: basename(path), path, shared: [...agents], manualAgents: requestedAgents };
     store.transaction(() => {
       store.set('dismissedNativeWorkspaces', store.get('dismissedNativeWorkspaces', []).filter(entry => entry !== path.toLowerCase()));
       store.set('workspaces', existing ? list.map(item => item.id === workspace.id ? workspace : item) : [...list, workspace]);

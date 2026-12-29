@@ -436,7 +436,7 @@ export async function mergeNativeHistory(results, { home, workspaces, previous, 
     if (!fullPath) return null;
     const key = fullPath.toLowerCase();
     const fallbackName = basename(fullPath) || fullPath.replace(/[\\/]+$/, '') || fullPath;
-    if (!entries.has(key)) entries.set(key, { id: uuid(), path: fullPath, name: titleFor(name, fallbackName), shared: [], nativeAgents: [] });
+    if (!entries.has(key)) entries.set(key, { id: uuid(), path: fullPath, name: titleFor(name, fallbackName), shared: ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy'], nativeAgents: [] });
     const workspace = entries.get(key);
     if (!workspace.nativeAgents.includes(agent)) workspace.nativeAgents.push(agent);
     return workspace;

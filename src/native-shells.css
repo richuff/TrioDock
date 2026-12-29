@@ -1374,8 +1374,9 @@ main,
   top: calc(100% + 6px);
   left: 0;
   z-index: 60;
-  width: min(380px, calc(100vw - 48px));
-  max-height: min(384px, calc(100dvh - 280px));
+  width: min(380px, calc(100vw - 24px));
+  max-height: min(384px, calc(100dvh - 24px));
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   padding: 6px;
@@ -1384,6 +1385,11 @@ main,
   background: var(--surface);
   box-shadow: var(--lift);
   opacity: 1;
+}
+/* 视口下方空间不足时由 JS 翻转至触发器上方展开 */
+.composer-project-popover.is-above {
+  top: auto;
+  bottom: calc(100% + 6px);
 }
 .composer-project-popover.engine-claude {
   border-radius: 15px;

@@ -1,6 +1,64 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, FolderOpen, FolderPlus, Search } from 'lucide-react';
 import { displayProjectName, isUtilityDirectory } from '../state/conversations';
+
+const POPOVER_GAP = 6;
+const VIEWPORT_MARGIN = 12;
+const POPOVER_MAX_HEIGHT = 384;
+const MIN_POPOVER_HEIGHT = 140;
+const POPOVER_WIDTH = 380;
+
+// 弹层采用 absolute 定位，必须同时避开视口边界和最近裁剪祖先（滚动容器）的边界。
+function measureClipBounds(trigger, viewportWidth, viewportHeight) {
+  const bounds = { top: 0, left: 0, right: viewportWidth, bottom: viewportHeight };
+  if (!trigger || typeof window.getComputedStyle !== 'function') return bounds;
+  for (let node = trigger.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    const style = window.getComputedStyle(node);
+    const clipsX = style.overflowX !== 'visible';
+    const clipsY = style.overflowY !== 'visible';
+    if (!clipsX && !clipsY) continue;
+    const box = node.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) continue;
+    if (clipsX) {
+      bounds.left = Math.max(bounds.left, box.left);
+      bounds.right = Math.min(bounds.right, box.right);
+    }
+    if (clipsY) {
+      bounds.top = Math.max(bounds.top, box.top);
+      bounds.bottom = Math.min(bounds.bottom, box.bottom);
+    }
+  }
+  return bounds;
+}
+
+function measurePopoverLayout(trigger) {
+  if (!trigger || typeof window === 'undefined') {
+    return { placement: 'bottom', maxHeight: POPOVER_MAX_HEIGHT, offsetX: 0, width: POPOVER_WIDTH };
+  }
+  const rect = trigger.getBoundingClientRect();
+  const root = document.documentElement;
+  const viewportWidth = root?.clientWidth || window.innerWidth || 0;
+  const viewportHeight = root?.clientHeight || window.innerHeight || 0;
+  const bounds = measureClipBounds(trigger, viewportWidth, viewportHeight);
+  const spaceBelow = bounds.bottom - rect.bottom - POPOVER_GAP - VIEWPORT_MARGIN;
+  const spaceAbove = rect.top - bounds.top - POPOVER_GAP - VIEWPORT_MARGIN;
+  // 默认向下展开；下方空间不足且上方更宽裕时翻转到触发器上方，避免弹层溢出视口底部。
+  const placement = spaceBelow >= spaceAbove ? 'bottom' : 'top';
+  const available = Math.max(0, Math.floor(placement === 'bottom' ? spaceBelow : spaceAbove));
+  // 极端矮窗口下保留最小可用高度，避免搜索框与底部“选择其他文件夹”被压没。
+  const maxHeight = Math.min(POPOVER_MAX_HEIGHT, Math.max(MIN_POPOVER_HEIGHT, available));
+  const width = Math.max(0, Math.min(POPOVER_WIDTH, bounds.right - bounds.left - VIEWPORT_MARGIN * 2));
+  // 触发器贴近裁剪边界右缘时把弹层向左挪回可见区域内。
+  const minLeft = bounds.left + VIEWPORT_MARGIN;
+  const maxLeft = Math.max(minLeft, bounds.right - VIEWPORT_MARGIN - width);
+  const left = Math.min(Math.max(rect.left, minLeft), maxLeft);
+  return {
+    placement,
+    maxHeight,
+    offsetX: Math.round(left - rect.left),
+    width: Math.round(width),
+  };
+}
 
 function sortProjects(items) {
   return [...items].sort((left, right) => {
@@ -24,10 +82,42 @@ export function ComposerProjectPicker({
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const [picking, setPicking] = useState(false);
+  const [layout, setLayout] = useState({ placement: 'bottom', maxHeight: POPOVER_MAX_HEIGHT, offsetX: 0, width: POPOVER_WIDTH });
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
   const menuRef = useRef(null);
   const menuId = useId();
+
+  const updateLayout = useCallback(() => {
+    setLayout(prev => {
+      const next = measurePopoverLayout(triggerRef.current);
+      return prev.placement === next.placement
+        && prev.maxHeight === next.maxHeight
+        && prev.offsetX === next.offsetX
+        && prev.width === next.width
+        ? prev
+        : next;
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    updateLayout();
+    const handleViewportChange = () => updateLayout();
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('scroll', handleViewportChange, true);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleViewportChange) : null;
+    if (observer) {
+      if (triggerRef.current) observer.observe(triggerRef.current);
+      const clipContainer = rootRef.current?.closest('.agent-workspace-body, .conversation-content');
+      if (clipContainer) observer.observe(clipContainer);
+    }
+    return () => {
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('scroll', handleViewportChange, true);
+      observer?.disconnect();
+    };
+  }, [open, updateLayout]);
 
   const { engineItems, otherItems, totalCount } = useMemo(() => {
     const engineIds = new Set((projectList || []).map(item => item.id));
@@ -81,15 +171,16 @@ export function ComposerProjectPicker({
   }, [open]);
 
   function navigate(event) {
-    if (event.target?.closest?.('input')) return;
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     const buttons = [...(menuRef.current?.querySelectorAll('button:not(:disabled)') || [])];
     if (!buttons.length) return;
+    const inSearch = Boolean(event.target?.closest?.('input'));
+    if (inSearch && !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
     event.preventDefault();
     const index = buttons.indexOf(document.activeElement);
     const next = event.key === 'Home' ? 0
       : event.key === 'End' ? buttons.length - 1
-      : index === -1 ? (event.key === 'ArrowDown' ? 0 : buttons.length - 1)
+      : index === -1 ? (event.key === 'ArrowUp' ? buttons.length - 1 : 0)
       : (index + buttons.length + (event.key === 'ArrowDown' ? 1 : -1)) % buttons.length;
     buttons[next].focus();
   }
@@ -121,7 +212,6 @@ export function ComposerProjectPicker({
         aria-checked={selected}
         className={`composer-project-option${selected ? ' selected' : ''}`}
         tabIndex={-1}
-        title={item.path}
         onClick={() => choose(item.id)}
       >
         <span className="composer-project-option-body">
@@ -157,9 +247,14 @@ export function ComposerProjectPicker({
         <div
           id={menuId}
           ref={menuRef}
-          className={`composer-project-popover engine-${agent}`}
+          className={`composer-project-popover engine-${agent}${layout.placement === 'top' ? ' is-above' : ''}`}
           role="menu"
           aria-label="选择项目目录"
+          style={{
+            left: `${layout.offsetX}px`,
+            width: `${layout.width}px`,
+            maxHeight: `${layout.maxHeight}px`,
+          }}
           onKeyDown={navigate}
         >
           {showSearch && (

@@ -193,10 +193,21 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
   };
 
   const hub = snapshot.hub || { agents: [], tasks: [], reports: [], stats: {} };
-  const visibleAgents = useMemo(
-    () => hub.agents.filter((a: any) => a.status !== 'offline' && matchesWorkspace(a.workspace)),
-    [hub.agents, wsFilter],
-  );
+  const visibleAgents = useMemo(() => {
+    const online = hub.agents.filter((a: any) => a.status !== 'offline' && matchesWorkspace(a.workspace));
+    const normWs = (v: any) => String(v || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+    const customAgents = online.filter((a: any) => !String(a.id || '').startsWith('triodock:'));
+    return online.filter((a: any) => {
+      if (!String(a.id || '').startsWith('triodock:')) return true;
+      const ws = normWs(a.workspace);
+      const hasMoreSpecific = customAgents.some((other: any) => {
+        if (other.client !== a.client || other.status !== a.status) return false;
+        const ows = normWs(other.workspace);
+        return !ws || !ows || ows === ws || ows.startsWith(ws + '/') || ws.startsWith(ows + '/');
+      });
+      return !hasMoreSpecific;
+    });
+  }, [hub.agents, wsFilter]);
   const rawVisibleTasks = useMemo(
     () => hub.tasks.filter((t: any) => matchesWorkspace(t.workspace)),
     [hub.tasks, wsFilter],

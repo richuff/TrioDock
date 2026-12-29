@@ -3,7 +3,7 @@ import {
   ArrowLeftRight, BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
   FolderOpen, Globe, Image as ImageIcon, Search, Terminal,
 } from 'lucide-react';
-import { formatPatch, parsePatch } from 'diff';
+import { createTwoFilesPatch, formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
 import { FilePreview } from './FilePreview';
 import { HandoffPanel } from './HandoffPopover';
@@ -22,6 +22,16 @@ function patchFiles(text) {
   } catch { return []; }
 }
 
+function synthesizePatch(path, before, after) {
+  if (typeof before !== 'string' && typeof after !== 'string') return null;
+  try {
+    const text = createTwoFilesPatch(path, path, String(before ?? ''), String(after ?? ''), '', '', { context: 3 });
+    return { text };
+  } catch {
+    return null;
+  }
+}
+
 export function turnFiles(blocks) {
   const files = new Map();
   const aggregate = blocks.find(block => block.kind === 'diff' && block.aggregate);
@@ -29,7 +39,19 @@ export function turnFiles(blocks) {
   for (const block of blocks) {
     if (block.kind !== 'diff' || block.aggregate || !block.path) continue;
     const path = String(block.path).replaceAll('\\', '/').replace(/^\.\//, '');
-    if (!files.has(path) || !files.get(path)?.patch?.text) files.set(path, block);
+    const existing = files.get(path);
+    if (!existing) {
+      const hasBeforeAfter = typeof block.before === 'string' || typeof block.after === 'string';
+      const patch = block.patch?.text ? block.patch : (hasBeforeAfter ? synthesizePatch(path, block.before, block.after) : null);
+      files.set(path, patch ? { ...block, path, patch } : { ...block, path });
+    } else if (!block.patch?.text && (typeof block.before === 'string' || typeof block.after === 'string')) {
+      const before = typeof existing.before === 'string' ? existing.before : block.before;
+      const after = typeof block.after === 'string' ? block.after : existing.after;
+      const patch = synthesizePatch(path, before, after) || existing.patch;
+      files.set(path, { ...existing, ...block, path, before, after, patch });
+    } else if (!existing.patch?.text && block.patch?.text) {
+      files.set(path, { ...block, path });
+    }
   }
   return files.size > 0 ? [...files.values()] : aggregate?.patch?.text ? [aggregate] : [];
 }

@@ -1559,15 +1559,16 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const prevDraftKeyRef = useRef(null);
   const queuedPrompts = queuedByThread[queueKey] || [];
   const isPendingImmediate = pendingImmediateQueueKey === queueKey;
-  const mentionFileMatch = !handoff ? /(?:^|\s)@([^\s@]*)$/.exec(view.prompt || '') : null;
-  const mentionFileQuery = mentionFileMatch ? mentionFileMatch[1] : null;
+  const MENTION_TRIGGER_RE = /(?:^|[^A-Za-z0-9._+-])(@([^\s@]*))$/;
+  const mentionFileMatch = !handoff ? MENTION_TRIGGER_RE.exec(view.prompt || '') : null;
+  const mentionFileQuery = mentionFileMatch ? mentionFileMatch[2] : null;
   const mentionIsStart = Boolean(mentionFileMatch && /^\s*@([^\s@]*)$/.test(view.prompt || ''));
   const mentionAgentItems = useMemo(() => {
-    if (!mentionIsStart || mentionFileQuery === null) return [];
+    if (mentionFileQuery === null) return [];
     const q = mentionFileQuery.toLowerCase();
     return Object.entries(providers)
       .filter(([id, label]) => id !== agent && (!q || id.toLowerCase().includes(q) || label.toLowerCase().includes(q)))
-      .map(([id, label]) => ({ kind: 'agent', id, label, name: `@${id}`, path: `@${id}` }));
+      .map(([id, label]) => ({ kind: 'agent', id, label, name: `@${id}`, path: `@${id}`, isStart: mentionIsStart }));
   }, [mentionIsStart, mentionFileQuery, agent]);
   useEffect(() => {
     if (prevDraftKeyRef.current === draftKey) return;
@@ -1604,7 +1605,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   }, [mentionFileQuery, mentionDismissed, activeWorkspace?.id, mentionAgentItems]);
   const insertMentionFile = item => {
     const prompt = String(view.prompt || '');
-    const m = /(?:^|\s)(@[^\s@]*)$/.exec(prompt);
+    const m = MENTION_TRIGGER_RE.exec(prompt);
     if (!m) return;
     const prefixEnd = prompt.length - m[1].length;
     const next = item.kind === 'agent'
