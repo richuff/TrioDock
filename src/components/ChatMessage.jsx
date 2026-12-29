@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRightLeft, Check, Code2, Copy, Eye, FileText, Image as ImageIcon, Pencil, Quote, RotateCcw } from 'lucide-react';
+import { ArrowRightLeft, Check, Code2, Copy, Eye, FileText, Image as ImageIcon, Pencil, Quote, RotateCcw, Star } from 'lucide-react';
 import { RenderedMarkdown } from './RenderedMarkdown';
 import { api } from '../client/api';
 
@@ -109,7 +109,7 @@ function parseUserAttachments(raw) {
 }
 
 export const ChatMessage = memo(function ChatMessage({
-  role, name, text, copy, onEdit, onResend, onQuote, onRegenerate, onHandoffReply, handoffTargets, children, streaming, agent,
+  role, name, text, copy, onEdit, onResend, onQuote, onRegenerate, onHandoffReply, handoffTargets, bookmarked = false, onToggleBookmark, children, streaming, agent,
 }) {
   const [copied, setCopied] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
@@ -225,7 +225,7 @@ export const ChatMessage = memo(function ChatMessage({
         </div>
       )}
       {children}
-      {text && !streaming && (copy || onQuote || onRegenerate || (onHandoffReply && handoffTargets?.length > 0)) && (
+      {text && !streaming && (copy || onQuote || onRegenerate || onToggleBookmark || (onHandoffReply && handoffTargets?.length > 0)) && (
         <div className="chat-message-actions" role="toolbar" aria-label="回复操作">
           {copy && (
             <button
@@ -247,6 +247,18 @@ export const ChatMessage = memo(function ChatMessage({
               onClick={() => onQuote(pickSelectedOrFull())}
             >
               <Quote size={13} aria-hidden="true" />
+            </button>
+          )}
+          {onToggleBookmark && (
+            <button
+              type="button"
+              className={'chat-copy icon-button tiny' + (bookmarked ? ' is-bookmarked' : '')}
+              aria-label={bookmarked ? '取消收藏本轮' : '收藏本轮'}
+              aria-pressed={bookmarked}
+              title={bookmarked ? '取消收藏' : '收藏本轮到大纲'}
+              onClick={onToggleBookmark}
+            >
+              <Star size={13} fill={bookmarked ? 'currentColor' : 'none'} aria-hidden="true" />
             </button>
           )}
           {onRegenerate && (

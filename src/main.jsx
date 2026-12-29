@@ -27,6 +27,7 @@ import { computeSessionTelemetry, estimateTokenCount } from './state/telemetry';
 import { AgentBalanceBadge, AgentBalanceSummary } from './components/AgentBalanceBadge';
 import { TranscriptFindBar } from './components/TranscriptFindBar';
 import { SelectionToolbar } from './components/SelectionToolbar';
+import { TurnOutlineRail } from './components/TurnOutlineRail';
 import { ShortcutSheet } from './components/ShortcutSheet';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import { SlashMenu, filterSlashCommands } from './components/SlashMenu';
@@ -1028,6 +1029,28 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [sideQuote, setSideQuote] = useState(null);
+  const bookmarkKey = `triodock:bookmarks:${agent}:${threadId || native?.id || 'draft'}`;
+  const [bookmarkedIds, setBookmarkedIds] = useState(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(bookmarkKey) || '[]');
+      return new Set(Array.isArray(raw) ? raw : []);
+    } catch { return new Set(); }
+  });
+  useEffect(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(bookmarkKey) || '[]');
+      setBookmarkedIds(new Set(Array.isArray(raw) ? raw : []));
+    } catch { setBookmarkedIds(new Set()); }
+  }, [bookmarkKey]);
+  const toggleBookmark = useCallback(turnId => {
+    setBookmarkedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(turnId)) next.delete(turnId);
+      else next.add(turnId);
+      try { localStorage.setItem(bookmarkKey, JSON.stringify([...next])); } catch {}
+      return next;
+    });
+  }, [bookmarkKey]);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const pinToBottom = useCallback(() => {
@@ -1838,11 +1861,45 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     });
   }, [slashMatch?.[1], agent, runningNow, canContinueFailed, lastReplyText, hasTranscript]);
   useEffect(() => { setSlashIndex(0); }, [slashMatch?.[1]]);
+  const buildMarkdownTranscript = useCallback(() => {
+    if (!turns.length) return '';
+    return turns.map((t, i) => `## 第 ${i + 1} 轮 · 用户\n\n${t.prompt || ''}\n\n## ${providers[agent]}\n\n${t.output || t.error || ''}`).join('\n\n---\n\n');
+  }, [turns, agent]);
   const exportMarkdown = useCallback(() => {
-    if (!turns.length) return;
-    const md = turns.map((t, i) => `## 第 ${i + 1} 轮 · 用户\n\n${t.prompt || ''}\n\n## ${providers[agent]}\n\n${t.output || t.error || ''}`).join('\n\n---\n\n');
+    const md = buildMarkdownTranscript();
+    if (!md) return;
     void perform(() => api.copy(md), '对话 Markdown 已复制');
-  }, [turns, agent, perform]);
+  }, [buildMarkdownTranscript, perform]);
+  const downloadMarkdown = useCallback(() => {
+    const md = buildMarkdownTranscript();
+    if (!md) return;
+    const rawName = String(chatTitle || `${providers[agent]}-对话`).replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim().slice(0, 60) || 'conversation';
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = `${rawName}-${stamp}.md`;
+    const blob = new Blob([`# ${chatTitle || providers[agent]}\n\n${md}\n`], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    void perform(async () => {}, `已导出 ${filename}`);
+  }, [buildMarkdownTranscript, chatTitle, agent, perform]);
+  useEffect(() => {
+    const onOpenPrompts = () => setPromptTemplatesOpen(true);
+    const onOpenProviders = () => { if (agent === 'deepseek') setDshProvidersOpen(true); };
+    const onExportFile = () => downloadMarkdown();
+    window.addEventListener('triodock:open-prompts', onOpenPrompts);
+    window.addEventListener('triodock:open-dsh-providers', onOpenProviders);
+    window.addEventListener('triodock:export-md-file', onExportFile);
+    return () => {
+      window.removeEventListener('triodock:open-prompts', onOpenPrompts);
+      window.removeEventListener('triodock:open-dsh-providers', onOpenProviders);
+      window.removeEventListener('triodock:export-md-file', onExportFile);
+    };
+  }, [agent, downloadMarkdown]);
   const runSlashCommand = cmd => {
     if (cmd.isTemplate && cmd.prompt) {
       saveDraft(draftKey, cmd.prompt);
@@ -1870,12 +1927,16 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       });
     } else if (cmd.name === 'files') {
       change({ changesOpen: true, rightSidebarTab: 'directory' });
+    } else if (cmd.name === 'side') {
+      change({ changesOpen: true, rightSidebarTab: 'side' });
     } else if (cmd.name === 'find' && hasTranscript) {
       setFindOpen(true);
     } else if (cmd.name === 'copy' && lastReplyText) {
       void perform(() => api.copy(lastReplyText), '结果已复制');
     } else if (cmd.name === 'export') {
       exportMarkdown();
+    } else if (cmd.name === 'download') {
+      downloadMarkdown();
     } else if (cmd.name === 'model') {
       requestAnimationFrame(() => document.querySelector('.agent-composer .model-trigger')?.click());
     } else if (cmd.name === 'perm') {
@@ -2350,7 +2411,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               const artifacts = agent === 'claude' ? turnBlocks.filter(block => block.kind === 'artifact') : [];
               const duplicateErrorOutput = Boolean(turn.error && String(turn.output || '').trim() === String(turn.error).trim());
               const isLatestTurn = idx === displayTurns.length - 1;
-              return <section className="chat-turn" key={turn.id}>
+              return <section className="chat-turn" key={turn.id} data-turn-id={turn.id}>
               <ChatMessage agent={agent} role="user" text={turn.prompt} copy={copyResponse}
                 onEdit={handleEditMessage}
                 onResend={canResend ? handleResendMessage : undefined} />
@@ -2364,6 +2425,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
                 onRegenerate={isLatestTurn && canResend && turn.prompt ? () => handleResendMessage(turn.prompt) : undefined}
                 onHandoffReply={handleHandoffReply}
                 handoffTargets={handoffTargets}
+                bookmarked={bookmarkedIds.has(turn.id)}
+                onToggleBookmark={() => toggleBookmark(turn.id)}
                 streaming={inProgress.includes(turn.state)}
               >
                 {turn.permissionNotice && <p className="inline-notice" role="status">{turn.permissionNotice}</p>}
@@ -2391,6 +2454,17 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             })()}
           </EngineView>
         </div>
+        <TurnOutlineRail
+          turns={displayTurns}
+          bookmarks={bookmarkedIds}
+          onToggleBookmark={toggleBookmark}
+          scrollBody={scrollBody}
+          inProgressStates={inProgress}
+          onNavigate={() => {
+            followBottom.current = false;
+            suppressAutoScrollUntil.current = Date.now() + 900;
+          }}
+        />
         {showJumpBottom && (
           <button
             type="button"
@@ -2547,7 +2621,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             canExport: turns.length > 0,
             onOpenFolder: () => activeWorkspace?.path && perform(() => api.openPath(activeWorkspace.path)),
             onCopyPath: () => activeWorkspace?.path && perform(() => api.copy(activeWorkspace.path), '项目路径已复制'),
-            onExportMarkdown: exportMarkdown,
+            onExportMarkdown: downloadMarkdown,
             onOpenFile: relPath => change({
               changesOpen: true,
               rightSidebarTab: 'review',
@@ -3154,6 +3228,14 @@ function App() {
         } else setForm({});
       }}
       onNav={onNav}
+      onOpenSidebarTab={tab => {
+        if (!agent) return;
+        changeAgentView(agent, {
+          changesOpen: true,
+          rightSidebarTab: tab,
+          ...(tab === 'review' ? { changeTurn: undefined, changeFile: undefined, changePreview: null } : {}),
+        });
+      }}
       onToggleTheme={toggleTheme}
       onSelectFloralTheme={id => {
         const label = id === 'auto' ? '已切换为随引擎六色花语' : `已切换至「${FLORAL_THEMES.find(item => item.id === id)?.name || id}」主题`;

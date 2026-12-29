@@ -1,5 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Flower2, Keyboard, Layers3, MessageSquare, Pin, RotateCcw, Search, Settings2, SquarePen, SunMoon } from 'lucide-react';
+import {
+  ArrowRight, BarChart3, Blocks, Bookmark, Download, FileDiff, Flower2, FolderOpen, Globe, Inbox,
+  Keyboard, Layers3, MessageSquare, MessageSquareQuote, Pin, RotateCcw, Search, Settings2,
+  SlidersHorizontal, SquarePen, SunMoon, Terminal,
+} from 'lucide-react';
 import { conversationsFor } from '../state/conversations';
 import { FLORAL_THEMES } from '../state/floral-themes';
 
@@ -14,7 +18,7 @@ const ENGINES = [
 
 const ENGINE_LABELS = Object.fromEntries(ENGINES);
 
-export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversation, onNewChat, onNav, onRefreshBalances, onToggleTheme, onSelectFloralTheme, onOpenShortcuts }) {
+export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversation, onNewChat, onNav, onOpenSidebarTab, onRefreshBalances, onToggleTheme, onSelectFloralTheme, onOpenShortcuts }) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef(null);
@@ -32,6 +36,22 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
     const actions = [
       { id: 'act:new', kind: 'action', icon: SquarePen, title: agent ? `在 ${ENGINE_LABELS[agent]} 新建对话` : '新建任务', meta: 'Ctrl+N', run: () => onNewChat() },
       { id: 'act:board', kind: 'action', icon: Layers3, title: '打开进度看板', meta: '工作台', run: () => onNav('board') },
+      { id: 'act:stats', kind: 'action', icon: BarChart3, title: '打开统计总览', meta: '工作台', run: () => onNav('stats') },
+      { id: 'act:extensions', kind: 'action', icon: Blocks, title: '打开插件 / MCP / Skill 管理', meta: '工作台', run: () => onNav('extensions') },
+      { id: 'act:inbox', kind: 'action', icon: Inbox, title: '打开收件箱', meta: '工作台', run: () => onNav('inbox') },
+      ...(agent ? [
+        { id: 'side:side', kind: 'action', icon: MessageSquareQuote, title: '打开右侧侧问面板', meta: 'Ctrl+E', run: () => onOpenSidebarTab?.('side') },
+        { id: 'side:context', kind: 'action', icon: BarChart3, title: '打开当前上下文统计', meta: '侧边栏', run: () => onOpenSidebarTab?.('context') },
+        { id: 'side:review', kind: 'action', icon: FileDiff, title: '打开审阅与预览面板', meta: '侧边栏', run: () => onOpenSidebarTab?.('review') },
+        { id: 'side:directory', kind: 'action', icon: FolderOpen, title: '打开项目目录与 Git 变更', meta: '侧边栏', run: () => onOpenSidebarTab?.('directory') },
+        { id: 'side:browser', kind: 'action', icon: Globe, title: '打开内置网页浏览器', meta: '侧边栏', run: () => onOpenSidebarTab?.('browser') },
+        { id: 'side:ssh', kind: 'action', icon: Terminal, title: '打开 SSH 终端', meta: '侧边栏', run: () => onOpenSidebarTab?.('ssh') },
+        { id: 'act:prompts', kind: 'action', icon: Bookmark, title: '打开提示词模板库', meta: '/prompts', run: () => window.dispatchEvent(new CustomEvent('triodock:open-prompts')) },
+        { id: 'act:download-md', kind: 'action', icon: Download, title: '下载当前对话为 Markdown (.md)', meta: '/download', run: () => window.dispatchEvent(new CustomEvent('triodock:export-md-file')) },
+      ] : []),
+      ...(agent === 'deepseek' ? [
+        { id: 'act:dsh-providers', kind: 'action', icon: SlidersHorizontal, title: '管理 DeepSeek 供应商与模型', meta: '/providers', run: () => window.dispatchEvent(new CustomEvent('triodock:open-dsh-providers')) },
+      ] : []),
       { id: 'act:balances', kind: 'action', icon: RotateCcw, title: '刷新全部余额与额度', meta: '6 引擎', run: () => onRefreshBalances() },
       { id: 'act:theme', kind: 'action', icon: SunMoon, title: '切换深色 / 浅色主题', meta: '外观', run: () => onToggleTheme?.() },
       { id: 'floral:auto', kind: 'action', icon: Flower2, title: '主题：随引擎切换六色花语', meta: '花卉背景', run: () => onSelectFloralTheme?.('auto') },
