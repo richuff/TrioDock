@@ -939,8 +939,16 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     return out;
   }, [turns]);
   const job = turns.at(-1);
+  const latestTurnSessionId = useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const candidate = turns[i]?.sessionId || turns[i]?.resumeSessionId;
+      if (candidate) return candidate;
+    }
+    return '';
+  }, [turns]);
   const importedId = turns[0]?.importedFrom || (!job && view.taskId);
   const native = snapshot.nativeChats.find(item => item.id === importedId && item.agent === agent);
+  const activeContextSessionId = native?.sessionId || native?.id || latestTurnSessionId || job?.id || '';
   const { blocks, error: timelineError } = useTimeline(threadId);
   const blocksByTurn = useMemo(() => Map.groupBy(blocks, block => block.turnId), [blocks]);
   const localChanges = useMemo(
@@ -2371,7 +2379,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           changeCount={changeCount}
           contextProps={{
             engine: agent,
-            sessionId: (native?.sessionId || native?.id || job?.sessionId || job?.id || ''),
+            sessionId: activeContextSessionId,
+            busy: Boolean(job && inProgress.includes(job.state)),
             onOpenOverview: () => onNav('stats'),
             onPreviewFile: filePath => change({
               changesOpen: true,
@@ -2430,7 +2439,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     </div>
     <AutoCompactToast
       agent={agent}
-      sessionId={native?.sessionId || native?.id || job?.sessionId || job?.id || ''}
+      sessionId={activeContextSessionId}
       modelLabel={[catalogModel?.label || modelId || '', effectiveEffort || ''].filter(Boolean).join(' ')}
       busy={Boolean(job && inProgress.includes(job.state))}
       hasDraft={Boolean((view.prompt || '').trim())}

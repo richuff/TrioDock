@@ -54,8 +54,12 @@ export function usePopoverPlacement(anchorRef, popoverRef, { align = 'left', max
       const maxHeight = Math.max(0, Math.round(Math.min(maxHeightCap, rawMaxH)));
       const availW = Math.max(0, b.right - b.left);
       const maxWidth = Math.max(0, Math.round(Math.min(maxWidthCap, availW)));
-      // Measure the layout width (ignores existing translate) so edge clamping matches the real box.
-      const width = Math.min(maxWidth, pop.offsetWidth || maxWidth);
+      // Temporarily apply the new maxWidth so widening the viewport isn't clamped by the stale inline style.
+      const prevMaxW = pop.style.maxWidth;
+      pop.style.maxWidth = `${maxWidth}px`;
+      const measuredWidth = pop.offsetWidth;
+      pop.style.maxWidth = prevMaxW;
+      const width = Math.min(maxWidth, measuredWidth || maxWidth);
 
       const naturalLeft = align === 'right' ? r.right - width : r.left;
       const maxLeft = Math.max(b.left, b.right - width);

@@ -63,6 +63,8 @@ test('hasDelegationIntent ignores ordinary prompts that only mention an engine o
   assert.equal(hasDelegationIntent('帮我审查这段代码的并发风险'), false);
   assert.equal(hasDelegationIntent('请检查 opencode 适配器的重连逻辑'), false);
   assert.equal(hasDelegationIntent('mail me at foo@codex.com'), false);
+  assert.equal(hasDelegationIntent('文档里写的 `@codex` 触发逻辑有问题'), false);
+  assert.equal(hasDelegationIntent('看这段代码：\n```\n@codebuddy hello\n```'), false);
 });
 
 test('hasDelegationIntent detects explicit handoff and collaboration requests', () => {

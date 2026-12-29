@@ -88,7 +88,10 @@ export function detectSelfDelegation(prompt, currentAgent) {
 // True only when the user explicitly asks to hand work to / collaborate with another engine,
 // not for ordinary prompts that merely mention an engine or file name.
 export function hasDelegationIntent(prompt) {
-  const text = String(prompt || '').trim();
+  const raw = String(prompt || '').trim();
+  if (!raw) return false;
+  // Strip fenced and inline code spans so quoted code/examples mentioning @agent don't trigger hints.
+  const text = raw.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ').trim();
   if (!text) return false;
   if (LEADING_MENTION_RE.test(text)) return true;
   for (const re of [ZH_DELEGATE_RE, EN_DELEGATE_RE, AT_TARGET_RE, ZH_DIRECT_TARGET_RE, EN_DIRECT_TARGET_RE]) {

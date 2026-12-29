@@ -488,8 +488,11 @@ export function fetchOpenCodeBalance(options = {}) {
     .map(r => r.atLimit)
     .filter(n => typeof n === 'number' && n > 0)
     .sort((a, b) => a - b);
-  if (todayLimitAtMs !== null && used > 0) limitSamples.push(used);
-  limitSamples.sort((a, b) => a - b);
+  // Keep today's live hit out of the median when historical calibration already exists
+  // so a single partial/low-count day cannot drag down the baseline estimate.
+  if (limitSamples.length === 0 && todayLimitAtMs !== null && used > 0) {
+    limitSamples.push(used);
+  }
 
   const hasCalibration = limitSamples.length > 0;
   const medianLimit = hasCalibration

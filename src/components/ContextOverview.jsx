@@ -683,7 +683,7 @@ export function ContextOverview({ snapshot, onOpenConversation, onPreviewFile })
 /* ==========================================================================
    2. Right Sidebar Frosted Context Panel (1-to-1 SIDE_ID parity)
    ========================================================================== */
-export function ContextSidebarPane({ visible, engine, sessionId, onOpenOverview, onPreviewFile }) {
+export function ContextSidebarPane({ visible, engine, sessionId, busy = false, onOpenOverview, onPreviewFile }) {
   const prefs = useAgyPrefs();
   const [sess, setSess] = useState(null);
   const [overview, setOverview] = useState(null);
@@ -692,6 +692,8 @@ export function ContextSidebarPane({ visible, engine, sessionId, onOpenOverview,
   const hostRef = useRef(null);
   const contentRef = useRef(null);
   const cacheRef = useRef(new Map());
+  const reqRef = useRef(0);
+  const prevBusyRef = useRef(busy);
   const revRef = useRef('');
   const stateRef = useRef({
     heatMetric: 'tokens',
@@ -710,11 +712,13 @@ export function ContextSidebarPane({ visible, engine, sessionId, onOpenOverview,
 
   const fetchSide = useCallback(async (force = false, silent = false) => {
     if (!visible) return;
+    const reqId = ++reqRef.current;
     if (!silent) setLoading(true);
     try {
       const detailRes = sessionId
         ? await api.contextStats({ engine: engine || 'all', sessionId, force }).catch(() => null)
         : null;
+      if (reqId !== reqRef.current) return;
       const nextSess = detailRes?.session || null;
       if (nextSess && sessionId) {
         cacheRef.current.set(sessionId, nextSess);
@@ -726,10 +730,11 @@ export function ContextSidebarPane({ visible, engine, sessionId, onOpenOverview,
       } else {
         setSess(null);
         const ovRes = await api.contextStats({ days: 0, engine: engine || 'all', compact: true, force }).catch(() => null);
+        if (reqId !== reqRef.current) return;
         if (ovRes) setOverview(ovRes);
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (reqId === reqRef.current && !silent) setLoading(false);
     }
   }, [visible, engine, sessionId]);
 
@@ -740,18 +745,27 @@ export function ContextSidebarPane({ visible, engine, sessionId, onOpenOverview,
   }, [fetchSide]);
 
   useEffect(() => {
-    if (!visible || !prefs.autoRefresh) return undefined;
+    const wasBusy = prevBusyRef.current;
+    prevBusyRef.current = busy;
+    if (wasBusy && !busy && visible) {
+      void fetchSide(true, true);
+    }
+  }, [busy, visible, fetchSide]);
+
+  useEffect(() => {
+    if (!visible || (!prefs.autoRefresh && !busy)) return undefined;
+    const intervalMs = busy ? 3_000 : 25_000;
     const timer = setInterval(() => {
       if (document.hidden) return;
       const host = hostRef.current;
-      const busy = host && (
+      const interacting = host && (
         host.querySelector('.hot') ||
         (document.activeElement && host.contains(document.activeElement) && document.activeElement.matches('input,select'))
       );
-      if (!busy) void fetchSide(false, true);
-    }, 25_000);
+      if (!interacting) void fetchSide(false, true);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [visible, prefs.autoRefresh, fetchSide]);
+  }, [visible, prefs.autoRefresh, busy, fetchSide]);
 
   const paintSideContent = useCallback((forcePaint = false) => {
     const el = contentRef.current;

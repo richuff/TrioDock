@@ -1471,7 +1471,7 @@ export function sideBodyHtml(sess, overview, state = {}) {
 
   return head + kpis +
     '<div class="agy-sd-sec"><span>当前会话明细</span></div>' +
-    cardContext(sess, winSize, { inlineWinSelector: true }) +
+    cardContext(sess, winSize) +
     cardSteps(sess) +
     cardContextEvents(sess, state) +
     cardFileActivity(sess, { enablePreview: Boolean(state.enablePreview) }) +

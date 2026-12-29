@@ -468,9 +468,9 @@ export class Scheduler {
         ? buildSelfDelegationGuardNote(job.agent)
         : '';
       const browserIntent = /https?:\/\/|localhost:\d+/i.test(job.prompt || '')
-        || /(?:打开|访问|浏览|前往|跳转)\s*(?:网页|网站|网址|链接|页面|官网|浏览器|主页|登录页|课堂派|文档站)/i.test(job.prompt || '')
+        || /(?:打开|查看|看看|访问|浏览|前往|跳转)\s*(?:这个|该|此|那个)?\s*(?:网页|网站|网址|链接|页面|官网|浏览器|主页|登录页|课堂派|文档站)/i.test(job.prompt || '')
         || /\b(?:visit|browse|navigate\s+to)\b/i.test(job.prompt || '')
-        || /\bopen\s+(?:the\s+)?(?:website|webpage|web\s*page|url|site|browser|link)\b/i.test(job.prompt || '');
+        || /\b(?:open|view|check)\s+(?:the\s+|this\s+)?(?:website|webpage|web\s*page|url|site|browser|link)\b/i.test(job.prompt || '');
       const linkOpenMode = this.store.get?.('preferences')?.linkOpenMode === 'external' ? 'external' : 'sidebar';
       const browserNote = browserIntent
         ? (linkOpenMode === 'external'

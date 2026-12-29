@@ -1,12 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeftRight, BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
+  BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
   FolderOpen, Globe, Image as ImageIcon, Search, Terminal,
 } from 'lucide-react';
 import { createTwoFilesPatch, formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
 import { FilePreview } from './FilePreview';
-import { HandoffPanel } from './HandoffPopover';
 import { ContextSidebarPane } from './ContextOverview';
 import { SidebarBrowser } from './SidebarBrowser';
 import { SshSidebarPane } from './SshSidebarPane';
@@ -328,11 +327,10 @@ export function ConversationChanges({
 
   const selected = usingExternalPreview && externalEntry ? externalEntry : matchedTurnFile;
 
-  const activeSection = section || 'context';
+  const activeSection = section && section !== 'handoff' ? section : 'context';
   useEffect(() => {
     if (activeSection === 'browser' || browserProps?.url) setBrowserMounted(true);
   }, [activeSection, browserProps?.url]);
-  const hasArmedHandoff = Boolean(handoffProps?.target && handoffProps.target !== handoffProps.agent);
 
   return <aside className="conversation-changes" aria-label="右侧工作侧边栏">
     <div className="changes-title">
@@ -357,17 +355,6 @@ export function ConversationChanges({
         >
           <BarChart3 size={13} aria-hidden="true" />
           <span>上下文</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeSection === 'handoff'}
-          className={`right-sidebar-tab${activeSection === 'handoff' ? ' active' : ''}`}
-          onClick={() => onSectionChange?.('handoff')}
-        >
-          <ArrowLeftRight size={13} aria-hidden="true" />
-          <span>接力</span>
-          {hasArmedHandoff && <i className="sidebar-tab-dot" aria-hidden="true" />}
         </button>
         <button
           type="button"
@@ -419,13 +406,10 @@ export function ConversationChanges({
         visible={visible && activeSection === 'context'}
         engine={contextProps.engine}
         sessionId={contextProps.sessionId}
+        busy={Boolean(contextProps.busy)}
         onOpenOverview={contextProps.onOpenOverview}
         onPreviewFile={contextProps.onPreviewFile}
       />
-    )}
-
-    {activeSection === 'handoff' && handoffProps && (
-      <HandoffPanel {...handoffProps} />
     )}
 
     {activeSection === 'directory' && (
