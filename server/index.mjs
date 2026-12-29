@@ -15,6 +15,8 @@ const host = process.env.TRIODOCK_HOST || parseArg('--host', '127.0.0.1');
 const port = Number(process.env.TRIODOCK_PORT || parseArg('--port', '3777'));
 const dataDir = process.env.TRIODOCK_DATA_DIR || parseArg('--data-dir', join(homedir(), '.triodock-server'));
 const distDir = process.env.TRIODOCK_DIST_DIR || join(import.meta.dirname, '../dist');
+const allowedHosts = process.env.TRIODOCK_ALLOWED_HOSTS || parseArg('--allowed-hosts', '');
+const allowTailscale = process.env.TRIODOCK_ALLOW_TAILSCALE !== '0';
 
 let httpServer;
 const preview = createPreviewStore({ scheme: 'http', baseUrl: '', distDir: new URL('./', pathToFileURL(distDir).href + '/') });
@@ -26,12 +28,14 @@ const service = createTrioDockService({
     mode: 'server',
     httpEnabled: Boolean(httpServer),
     httpUrl: httpServer?.url || null,
+    host: httpServer?.host || null,
     port: httpServer?.port || null,
+    allowedHosts: httpServer?.allowedHosts || [],
   }),
 });
 
 await service.start();
-httpServer = await startHttpServer({ service, preview, distDir, host, port });
+httpServer = await startHttpServer({ service, preview, distDir, host, port, allowedHosts, allowTailscale });
 
 console.log(`TrioDock Backend Server running:`);
 console.log(`  Web UI:     ${httpServer.accessUrl}`);

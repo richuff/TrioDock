@@ -4,6 +4,7 @@ import { join, extname, normalize, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
 import { HUB_ACTIONS } from './hub.mjs';
+import { isTailscaleHost, normalizeAllowedHosts } from '../desktop/remote-access.mjs';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -11,6 +12,7 @@ const MIME_TYPES = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -36,7 +38,7 @@ const ALLOWED_WEB_ACTIONS = new Set([
   'deepseekProviders', 'deepseekSaveProvider', 'deepseekDeleteProvider', 'deepseekSyncProviders', 'deepseekSetDefaultModel', 'deepseekFetchProviderModels',
   'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff',
   'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy',
-  'balances', 'balance', 'contextStats',
+  'balances', 'balance', 'contextStats', 'remoteStatus',
   'sshStatus', 'sshStartBackend', 'sshTest', 'sshHealthCheck', 'sshSessionStart', 'sshSessionClose', 'sshExec', 'sshHistory',
   'extensionsSnapshot', 'extensionReadSkill', 'extensionSyncMcp',
   'obsidianList', 'obsidianSearch', 'obsidianRead', 'obsidianWrite', 'obsidianOpen',
@@ -72,13 +74,24 @@ function parseHostname(hostHeader) {
   }
 }
 
-function isAllowedHostHeader(hostHeader, bindHost = '127.0.0.1') {
+function isAllowedHostHeader(hostHeader, bindHost = '127.0.0.1', { allowedHosts = [], allowTailscale = true } = {}) {
   if (!hostHeader) return true;
   const host = parseHostname(hostHeader);
+  if (!host) return false;
   if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') return true;
   const normalizedBind = String(bindHost || '').toLowerCase();
-  if (normalizedBind === '0.0.0.0' || normalizedBind === '::') return Boolean(host);
-  return Boolean(host && host === normalizedBind);
+  if (normalizedBind === '0.0.0.0' || normalizedBind === '::') return true;
+  if (host === normalizedBind) return true;
+  const cleanHost = host.replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (allowTailscale && isTailscaleHost(cleanHost)) return true;
+  if (allowedHosts.includes(cleanHost)) return true;
+  return false;
+}
+
+function isHttpsRequest(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (proto === 'https') return true;
+  return Boolean(req.socket?.encrypted);
 }
 
 function isSameOriginOrLocal(req) {
@@ -87,8 +100,9 @@ function isSameOriginOrLocal(req) {
   if (!req.headers.host) return false;
   try {
     const parsed = new URL(origin);
-    const expected = new URL(`http://${req.headers.host}`);
-    return parsed.origin === expected.origin;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const expectedHost = new URL(`http://${req.headers.host}`).host.toLowerCase();
+    return parsed.host.toLowerCase() === expectedHost;
   } catch {
     return false;
   }
@@ -144,9 +158,12 @@ export async function startHttpServer({
   port = 3777,
   token,
   serveStatic = true,
+  allowedHosts = [],
+  allowTailscale = true,
 } = {}) {
   if (!service) throw new Error('startHttpServer 需要提供 service');
-  const authToken = token || service.getOrCreateWebToken();
+  let authToken = token || service.getOrCreateWebToken();
+  const normalizedAllowedHosts = normalizeAllowedHosts(allowedHosts);
   const sseClients = new Set();
 
   const safeBroadcast = chunk => {
@@ -190,16 +207,18 @@ export async function startHttpServer({
     return safeEqualHex(authToken, extractToken(req, url, allowQuery));
   }
 
-  function setAuthCookie(res) {
-    res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(authToken)}; HttpOnly; SameSite=Strict; Path=/`);
+  function setAuthCookie(res, req) {
+    const secure = req && isHttpsRequest(req) ? '; Secure' : '';
+    res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(authToken)}; HttpOnly; SameSite=Strict; Path=/${secure}`);
   }
 
   const server = createServer(async (req, res) => {
     try {
-      const url = new URL(req.url || '/', `http://${req.headers.host || `${host}:${port}`}`);
+      const scheme = isHttpsRequest(req) ? 'https' : 'http';
+      const url = new URL(req.url || '/', `${scheme}://${req.headers.host || `${host}:${port}`}`);
       const pathname = url.pathname;
 
-      if (!isAllowedHostHeader(req.headers.host, host) || !isSameOriginOrLocal(req)) {
+      if (!isAllowedHostHeader(req.headers.host, host, { allowedHosts: normalizedAllowedHosts, allowTailscale }) || !isSameOriginOrLocal(req)) {
         sendJson(res, 403, { error: '禁止跨源访问本地 TrioDock 服务' });
         return;
       }
@@ -231,7 +250,7 @@ export async function startHttpServer({
       if (req.method === 'GET' && pathname === '/' && url.searchParams.has('token')) {
         const queryToken = url.searchParams.get('token') || '';
         if (safeEqualHex(authToken, queryToken)) {
-          setAuthCookie(res);
+          setAuthCookie(res, req);
           res.writeHead(302, { Location: '/' });
           res.end();
           return;
@@ -253,7 +272,7 @@ export async function startHttpServer({
           sendJson(res, 401, { error: '访问令牌无效' });
           return;
         }
-        setAuthCookie(res);
+        setAuthCookie(res, req);
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -394,7 +413,10 @@ export async function startHttpServer({
       }
       const content = await readFile(target);
       const mime = MIME_TYPES[extname(target).toLowerCase()] || 'application/octet-stream';
-      res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': target.endsWith('index.html') ? 'no-store' : 'public, max-age=3600' });
+      const noCache = target.endsWith('index.html') || target.endsWith('sw.js') || target.endsWith('.webmanifest');
+      const headers = { 'Content-Type': mime, 'Cache-Control': noCache ? 'no-cache, no-store' : 'public, max-age=3600' };
+      if (target.endsWith('sw.js')) headers['Service-Worker-Allowed'] = '/';
+      res.writeHead(200, headers);
       res.end(content);
     } catch (error) {
       if (res.headersSent || res.writableEnded || res.destroyed) {
@@ -412,16 +434,25 @@ export async function startHttpServer({
 
   const address = server.address();
   const actualPort = typeof address === 'object' && address ? address.port : port;
-  const url = `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${actualPort}`;
-  const accessUrl = `${url}/?token=${authToken}`;
+  const url = `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host}:${actualPort}`;
 
   return {
     server,
     port: actualPort,
     host,
+    allowedHosts: normalizedAllowedHosts,
     url,
-    accessUrl,
-    token: authToken,
+    get accessUrl() { return `${url}/?token=${authToken}`; },
+    get token() { return authToken; },
+    setToken: nextToken => {
+      if (typeof nextToken === 'string' && /^[0-9a-f]{64}$/.test(nextToken)) {
+        authToken = nextToken;
+        for (const res of sseClients) {
+          try { res.end(); } catch { /* ignore */ }
+        }
+        sseClients.clear();
+      }
+    },
     close: async () => {
       clearInterval(keepalive);
       service.events.off('changed', onChanged);

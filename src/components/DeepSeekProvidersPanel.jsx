@@ -160,6 +160,8 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
       baseURL: preset.baseURL,
       apiKeyEnv: preset.apiKeyEnv,
       autoEnv: false,
+      defaultContextWindow: preset.defaultContextWindow ? String(preset.defaultContextWindow) : '',
+      defaultMaxTokens: preset.defaultMaxTokens ? String(preset.defaultMaxTokens) : '',
       models: Array.isArray(preset.models) ? preset.models.map(m => ({ ...m })) : [],
       defaultModelId: preset.models?.[0]?.id || '',
       fetchResult: null,
@@ -305,7 +307,7 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
         <div className="dsh-modal-head">
           <div>
             <h3>{editor.isNew ? '新增 DeepSeek Harness 供应商' : `编辑供应商 · ${editor.displayName || editor.id}`}</h3>
-            <p className="muted small-text">写入 DSH `llm-pi-ai` 与加密凭证库 `.credentials.yaml`，保存后立即可在模型选择器中切换。</p>
+            <p className="muted small-text">写入 DSH <code>llm-pi-ai</code> 与加密凭证库 <code>.credentials.yaml</code>，保存后立即可在模型选择器中切换。</p>
           </div>
           <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}><X size={16} /></button>
         </div>
@@ -384,7 +386,7 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
             </label>
 
             <div className="dsh-field is-full">
-              <span>API Key（保存至 DSH `.credentials.yaml`，不明文写入 `cordis.patch.yml`）</span>
+              <span>API Key（保存至 DSH <code>.credentials.yaml</code>，不明文写入 <code>cordis.patch.yml</code>）</span>
               <div className="dsh-key-row">
                 <input
                   type={editor.showKey ? 'text' : 'password'}
@@ -394,8 +396,8 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
                   placeholder={editor.clearApiKey
                     ? '保存时将清除此凭证'
                     : editor.hasExistingKey
-                      ? `已保存密钥（${editor.existingKeyPreview || '***'}），留空保持不变`
-                      : '输入 API Key（可留空，使用本地环境变量或免密钥网关）'}
+                      ? `已保存密钥（${editor.existingKeyPreview || '***'}），留空不变`
+                      : '输入 API Key（可留空，复用环境变量）'}
                   onChange={e => update({ apiKey: e.target.value })}
                 />
                 <button type="button" className="dsh-btn-ghost" title={editor.showKey ? '隐藏' : '显示'} onClick={() => update({ showKey: !editor.showKey })}>
@@ -418,7 +420,7 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
             <div className="dsh-remote-head">
               <div>
                 <strong>连接测试与自动拉取模型</strong>
-                <span className="muted small-text">请求接口 `/models` 校验连通性并一键导入模型列表</span>
+                <span className="muted small-text">请求接口 <code>/models</code>（Databricks 自动走 <code>/api/2.0/serving-endpoints</code>）校验连通性并一键导入</span>
               </div>
               <button type="button" className="dsh-btn" disabled={editor.fetching || !editor.baseURL.trim()} onClick={handleFetchRemote}>
                 <CloudDownload size={14} className={editor.fetching ? 'spinning' : undefined} />

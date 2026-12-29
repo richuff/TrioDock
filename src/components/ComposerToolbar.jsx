@@ -467,6 +467,19 @@ function PermissionMenu({ id, handoff, handoffWrite, mode, agent, view, antigrav
   );
 }
 
+function AttachMenu({ id, knowledgeAvailable, useKnowledge, onPickFiles, onPasteText, onToggleKnowledge }) {
+  const menu = useRef(null);
+  const { style: popStyle, placement } = usePopoverPlacement(null, menu, { align: 'left', maxHeightCap: 260, maxWidthCap: 260 });
+  return (
+    <div id={id} ref={menu} className="composer-popover attach-menu" role="group" aria-label="附件操作"
+      data-placement={placement} style={popStyle || undefined}>
+      <button type="button" onClick={onPickFiles}><FilePlus2 size={16} />添加文件 / 图片</button>
+      <button type="button" onClick={onPasteText}><Clipboard size={16} />粘贴剪贴板文本</button>
+      {knowledgeAvailable && <label><input type="checkbox" checked={useKnowledge} onChange={onToggleKnowledge} />引用项目知识</label>}
+    </div>
+  );
+}
+
 export function ComposerAttachments({ attachments = [], change, saving = false, disabled = false }) {
   if (!attachments.length) return null;
   return <div className="composer-attachments">
@@ -635,15 +648,20 @@ export function ComposerToolbar({
         <button className="composer-icon" type="button" aria-label="添加附件" title="添加附件"
           aria-expanded={open === 'attach'} aria-controls={open === 'attach' ? attachMenuId : undefined}
           disabled={saving || attaching} onClick={event => toggle('attach', event)}><Plus size={20} /></button>
-        {open === 'attach' && <div id={attachMenuId} className="composer-popover" role="group" aria-label="附件操作">
-          <button type="button" onClick={() => attach(api.pickAttachments)}><FilePlus2 size={16} />添加文件 / 图片</button>
-          <button type="button" onClick={() => attach(async () => [await api.pasteAttachment()])}><Clipboard size={16} />粘贴剪贴板文本</button>
-          {knowledgeAvailable && <label><input type="checkbox" checked={!!view.useKnowledge} onChange={event => {
-            const next = { useKnowledge: event.target.checked };
-            change(next);
-            savePermission?.(next);
-          }} />引用项目知识</label>}
-        </div>}
+        {open === 'attach' && (
+          <AttachMenu
+            id={attachMenuId}
+            knowledgeAvailable={knowledgeAvailable}
+            useKnowledge={!!view.useKnowledge}
+            onPickFiles={() => attach(api.pickAttachments)}
+            onPasteText={() => attach(async () => [await api.pasteAttachment()])}
+            onToggleKnowledge={event => {
+              const next = { useKnowledge: event.target.checked };
+              change(next);
+              savePermission?.(next);
+            }}
+          />
+        )}
       </div>
       {!desktopTransfer && <><div className="composer-control">
         <button className="composer-trigger permission-trigger" type="button" aria-label="执行权限"

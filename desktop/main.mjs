@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createTrioDockService } from '../server/service.mjs';
 import { startHttpServer } from '../server/http.mjs';
+import { normalizeAllowedHosts, probeTailscale, resolveBindHost } from './remote-access.mjs';
 import { createPreviewStore } from '../server/preview-builder.mjs';
 import { installPreviews, createPreview, releasePreview } from './preview.mjs';
 import { createSidebarBrowserController } from './sidebar-browser-ctl.mjs';
@@ -13,6 +14,7 @@ const distDir = join(import.meta.dirname, '../dist');
 let win;
 let service;
 let httpServer;
+let httpWarning = null;
 let quitting = false;
 let activeSidebarWebContents = null;
 
@@ -167,8 +169,17 @@ else {
         httpEnabled: Boolean(httpServer),
         httpUrl: httpServer?.url || null,
         accessUrl: httpServer?.accessUrl || null,
+        host: httpServer?.host || null,
         port: httpServer?.port || null,
+        allowedHosts: httpServer?.allowedHosts || [],
+        warning: httpWarning,
       }),
+      onWebTokenReset: nextToken => {
+        httpServer?.setToken?.(nextToken);
+      },
+      onRemoteConfigure: async (config, tailscale) => {
+        await restartEmbeddedHttp(config, tailscale);
+      },
     });
 
     service.events.on('changed', () => {
@@ -210,18 +221,66 @@ else {
 
     await service.start();
 
-    if (process.env.TRIODOCK_DISABLE_HTTP !== '1') {
+    async function restartEmbeddedHttp(config, tailscale) {
+      if (process.env.TRIODOCK_DISABLE_HTTP === '1') return;
       const port = Number(process.env.TRIODOCK_PORT || 3777);
       const webPreview = createPreviewStore({
         scheme: 'http',
         baseUrl: '',
         distDir: new URL('./', pathToFileURL(distDir).href + '/'),
       });
-      try {
-        httpServer = await startHttpServer({ service, preview: webPreview, distDir, host: '127.0.0.1', port });
-      } catch (error) {
-        console.warn('Embedded HTTP server unavailable:', error.code || error.message);
+      const resolved = resolveBindHost({
+        bindMode: config?.bindMode || 'loopback',
+        tailscaleIpv4: tailscale?.ipv4 || null,
+        envHost: process.env.TRIODOCK_HOST || '',
+      });
+      httpWarning = resolved.warning;
+      const allowedHosts = [
+        ...normalizeAllowedHosts(process.env.TRIODOCK_ALLOWED_HOSTS || ''),
+        ...normalizeAllowedHosts(config?.allowedHosts || ''),
+      ];
+      const prevServer = httpServer;
+      httpServer = null;
+      if (prevServer) {
+        try { await prevServer.close(); } catch {}
       }
+      try {
+        httpServer = await startHttpServer({
+          service,
+          preview: webPreview,
+          distDir,
+          host: resolved.host,
+          port,
+          allowedHosts,
+          allowTailscale: process.env.TRIODOCK_ALLOW_TAILSCALE !== '0',
+        });
+      } catch (error) {
+        if (resolved.host !== '127.0.0.1') {
+          httpWarning = `无法绑定 ${resolved.host}:${port}（${error.code || error.message}），已安全回退至 127.0.0.1`;
+          try {
+            httpServer = await startHttpServer({
+              service,
+              preview: webPreview,
+              distDir,
+              host: '127.0.0.1',
+              port,
+              allowedHosts,
+              allowTailscale: process.env.TRIODOCK_ALLOW_TAILSCALE !== '0',
+            });
+          } catch (fallbackError) {
+            console.warn('Embedded HTTP server unavailable:', fallbackError.code || fallbackError.message);
+          }
+        } else {
+          httpWarning = error.code || error.message;
+          console.warn('Embedded HTTP server unavailable:', error.code || error.message);
+        }
+      }
+    }
+
+    if (process.env.TRIODOCK_DISABLE_HTTP !== '1') {
+      const initialConfig = service.getRemoteConfig();
+      const initialTailscale = initialConfig.bindMode === 'tailscale' ? await probeTailscale() : null;
+      await restartEmbeddedHttp(initialConfig, initialTailscale);
     }
 
     installPreviews();

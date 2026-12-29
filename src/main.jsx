@@ -56,6 +56,7 @@ import { ExecutionTrace, RunBlocks } from './components/RunBlocks';
 import { FileDiff } from 'lucide-react';
 import { Knowledge } from './components/Knowledge';
 import { DeepSeekProvidersModal, DeepSeekProvidersPanel } from './components/DeepSeekProvidersPanel';
+import { RemoteAccessSection } from './components/RemoteAccessSection';
 import { PromptTemplatesModal, expandPromptTemplate } from './components/PromptTemplatesModal';
 import { useWorkbench, recalled, remember } from './state/workbench';
 import { FLORAL_THEMES, resolveFloralTheme } from './state/floral-themes';
@@ -74,11 +75,13 @@ import './chat-controls.css';
 import './board.css';
 import './extensions.css';
 import './deepseek-providers.css';
+import './remote-access.css';
 import './prompt-templates.css';
 import './context-panel/agy-context.css';
 import './native-shells.css';
 import './floral-themes.css';
 import './motion.css';
+import './mobile.css';
 const engineViews = { claude:ClaudeView, antigravity:AntigravityView, codex:CodexView, opencode:OpenCodeView, codebuddy:CodeBuddyView, deepseek:DeepSeekView };
 const welcomes = {
   claude:'今天，我们写点什么？',
@@ -240,10 +243,16 @@ function CreateTask({ snapshot, initial, workspace, onClose, onSubmit, perform }
   </form></Modal>;
 }
 
-function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgentView, perform, collapsed, leftCollapsing, onStartResize, onResetWidth, onEdgeReopen }) {
+function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgentView, perform, collapsed, leftCollapsing, onStartResize, onResetWidth, onEdgeReopen, onClose }) {
   const [query,setQuery]=useState('');
   const [searchOpen,setSearchOpen]=useState(false);
   const [nativeProject,setNativeProject]=useState('');
+  const railRef = useRef(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.innerWidth > 768) return;
+    const active = railRef.current?.querySelector('.rail-app.current, .rail-tool.current');
+    active?.scrollIntoView?.({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+  }, [page]);
   const readIds=useWorkbench(s=>s.byContext.read||null);
   const projectId = agentView?.workspaceId || '';
   const project=snapshot.workspaces.find(w=>w.id===projectId);
@@ -297,7 +306,7 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
           {key === 'board' && boardBadge > 0 && <span className="badge">{boardBadge}</span>}
         </button>;
   return <>
-    <aside className="rail" aria-label="Agent 工作区">
+    <aside ref={railRef} className="rail" aria-label="Agent 工作区">
       <button className="brand-mark" aria-label="回到工作台" title="回到工作台" onClick={() => onNav('board')}><Layers3 size={21} strokeWidth={2.15} /></button>
       <div className="rail-rule" />
       {Object.entries(providers).map(([key, name], index) => {
@@ -327,7 +336,10 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
       {agentView ? <>
         <div className="chat-sidebar-heading">
           <strong>{page === 'codex' ? 'Codex' : providers[page]}</strong>
-          <button className="icon-button" title="搜索对话" aria-label="搜索最近对话" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); setQuery(''); }}><Search size={16} /></button>
+          <div className="chat-sidebar-heading-actions">
+            <button className="icon-button" title="搜索对话" aria-label="搜索最近对话" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); setQuery(''); }}><Search size={16} /></button>
+            {onClose && <button type="button" className="icon-button sidebar-mobile-close" title="收起侧栏" aria-label="收起侧栏" onClick={onClose}><X size={16} /></button>}
+          </div>
         </div>
         <button className="native-new-btn" onClick={() => {
           changeAgentView({ taskId: null, changePreview: null });
@@ -369,9 +381,16 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
           }}
           pick={pick} perform={perform} />
       </> : <>
-        <div className="wordmark">TrioDock<span>工作台</span></div>
+        <div className="wordmark">
+          <div className="wordmark-text">TrioDock<span>工作台</span></div>
+          {onClose && <button type="button" className="icon-button sidebar-mobile-close" title="收起侧栏" aria-label="收起侧栏" onClick={onClose}><X size={16} /></button>}
+        </div>
         <nav aria-label="工作台页面">
           {Object.entries(pages).filter(([key]) => key !== 'settings').map(([key, meta]) => navItem(key, meta))}
+          <button type="button" className={`nav-item sidebar-mobile-settings${page === 'settings' ? ' selected' : ''}`}
+            aria-current={page === 'settings' ? 'page' : undefined} onClick={() => onNav('settings')}>
+            <Settings2 size={17} />设置
+          </button>
         </nav>
         <div className="workspace-header"><span>工作区</span><button className="icon-button tiny" title="添加工作区" aria-label="添加工作区" onClick={pick}><Plus size={16} /></button></div>
         <button className={`nav-item project ${!workspace ? 'selected-project' : ''}`} onClick={() => onNav(page === 'board' ? 'board' : 'flow', '')}><Layers3 size={15} />所有工作区</button>
@@ -668,6 +687,7 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
     </div>
     <h2 id="dsh-providers-section" className="settings-title"><Cpu size={17} />DeepSeek Harness 供应商</h2>
     <DeepSeekProvidersPanel perform={perform} />
+    <RemoteAccessSection perform={perform} />
     <h2 className="settings-title"><Link2 size={17} />接力 MCP<Button icon={RotateCcw} disabled={configuringMcp} onClick={async () => {
       setConfiguringMcp(true);
       try { await perform(() => api.configureNativeMcp()); }
@@ -976,7 +996,16 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const nativeTurns = nativeDiffs.id === native?.id ? nativeDiffs.turns : [];
   const changeTurns = [...nativeTurns, ...localChanges];
   const changeCount = changeTurns.reduce((count, turn) => count + turn.files.length, 0);
-  const changesOpen = view.changesOpen ?? localChanges.some(turn => turn.files.length > 0);
+  const [isNarrow, setIsNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 768);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia('(max-width: 768px)');
+    const sync = () => setIsNarrow(mq.matches);
+    sync();
+    mq.addEventListener?.('change', sync);
+    return () => mq.removeEventListener?.('change', sync);
+  }, []);
+  const changesOpen = view.changesOpen ?? (!isNarrow && localChanges.some(turn => turn.files.length > 0));
   useEffect(() => {
     if (!native || agent !== 'codex') return;
     let canceled = false;
@@ -2672,6 +2701,14 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           </div>}
         </div>
       </div>}
+      {changesOpen && (
+        <button
+          type="button"
+          className="mobile-backdrop"
+          aria-label="收起右侧边栏"
+          onClick={() => change({ changesOpen: false })}
+        />
+      )}
       <div className={`conversation-changes-slot${changesCollapsing ? ' is-collapsing' : ''}`} id="conversation-changes-slot" inert={!changesOpen}>
         {changesOpen && (
           <div
@@ -2701,6 +2738,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             ...(rightSidebarTab === 'review' ? { changeTurn: undefined, changeFile: undefined, changePreview: null } : {}),
           })}
           changeCount={changeCount}
+          onClose={() => change({ changesOpen: false })}
           contextProps={{
             engine: agent,
             sessionId: activeContextSessionId,
@@ -2833,7 +2871,34 @@ function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [events, setEvents] = useState([]);
-  const [collapsed,setCollapsed]=useState(false);
+  const [collapsed,setCollapsed]=useState(() => typeof window !== 'undefined' && window.innerWidth <= 768);
+  const [kbOpen, setKbOpen] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const isEditable = el => Boolean(
+      el && el.matches?.('textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]), [contenteditable="true"]'),
+    );
+    const computeKb = () => {
+      if (window.innerWidth > 768) { setKbOpen(false); return; }
+      const focused = isEditable(document.activeElement);
+      const vv = window.visualViewport;
+      const viewportShrunk = Boolean(vv && window.innerHeight - vv.height > 110);
+      const coarse = Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+      setKbOpen(focused && (viewportShrunk || coarse));
+    };
+    const onFocusIn = () => requestAnimationFrame(computeKb);
+    const onFocusOut = () => setTimeout(computeKb, 80);
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
+    window.visualViewport?.addEventListener('resize', computeKb);
+    window.addEventListener('resize', computeKb);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
+      window.visualViewport?.removeEventListener('resize', computeKb);
+      window.removeEventListener('resize', computeKb);
+    };
+  }, []);
   const [leftSidebarWidth, setLeftSidebarWidth] = useState(() => {
     const vpMax = typeof window !== 'undefined' ? Math.max(LEFT_SIDEBAR_BOUNDS.minWidth, Math.min(window.innerWidth - 360, LEFT_SIDEBAR_BOUNDS.maxWidth)) : LEFT_SIDEBAR_BOUNDS.maxWidth;
     try {
@@ -2881,20 +2946,37 @@ function App() {
     if(taskId!==undefined && stillOnOrigin)remember(key,{taskId});
     remember(key+'/'+(taskId===undefined?(stillOnOrigin?current||'new':fromTask):taskId||'new'),rest);
     if(taskId && rest.prompt==='')remember(fromKey+'/'+fromTask,{prompt:'',attachments:[]});
+    if (patch.changesOpen === true && typeof window !== 'undefined' && window.innerWidth <= 768) {
+      setCollapsed(true);
+      setQuickOpen(false);
+      setShortcutsOpen(false);
+    }
   },[snapshot]);
   const onNav = useCallback((next, project) => {
     if (project !== undefined) setWorkspace(project);
     setPage(next);
     setSelected(null);
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+      setCollapsed(true);
+      setQuickOpen(false);
+      setShortcutsOpen(false);
+    }
     void api.preferences({ lastPage: next, ...(project !== undefined ? { lastWorkspace: project } : {}) }).catch(() => {});
   }, []);
   const toggleSidebar = useCallback(() => {
     setCollapsed(prev => {
       const next = !prev;
-      void api.preferences({ sidebarCollapsed: next }).catch(() => {});
+      if (!next && typeof window !== 'undefined' && window.innerWidth <= 768) {
+        setQuickOpen(false);
+        setShortcutsOpen(false);
+        if (agent) changeAgentView(agent, { changesOpen: false });
+      }
+      if (typeof window === 'undefined' || window.innerWidth > 768) {
+        void api.preferences({ sidebarCollapsed: next }).catch(() => {});
+      }
       return next;
     });
-  }, []);
+  }, [agent, changeAgentView]);
   useEffect(() => () => {
     leftResizerCleanup.current?.();
   }, []);
@@ -3024,7 +3106,9 @@ function App() {
     hydratedPrefs.current = true;
     if (p.lastPage && (Object.hasOwn(pages, p.lastPage) || Object.hasOwn(providers, p.lastPage))) setPage(p.lastPage);
     if (typeof p.lastWorkspace === 'string') setWorkspace(p.lastWorkspace);
-    if (typeof p.sidebarCollapsed === 'boolean') setCollapsed(p.sidebarCollapsed);
+    if (typeof p.sidebarCollapsed === 'boolean' && !(typeof window !== 'undefined' && window.innerWidth <= 768)) {
+      setCollapsed(p.sidebarCollapsed);
+    }
     if (typeof p.layout?.sidebarWidth === 'number') {
       const vpMax = typeof window !== 'undefined' ? Math.max(LEFT_SIDEBAR_BOUNDS.minWidth, Math.min(window.innerWidth - 360, LEFT_SIDEBAR_BOUNDS.maxWidth)) : LEFT_SIDEBAR_BOUNDS.maxWidth;
       const w = clampSidebarWidth(p.layout.sidebarWidth, LEFT_SIDEBAR_BOUNDS, vpMax);
@@ -3051,7 +3135,18 @@ function App() {
       try {
         do {
           dirty = false;
-          const next = await perform(() => api.snapshot());
+          let next = null;
+          try {
+            next = await api.snapshot();
+          } catch (error) {
+            const raw = error?.message || String(error || '加载失败');
+            if (!isDesktop && /未授权|unauthorized|401/i.test(raw)) {
+              setAuthNeeded(true);
+              continue;
+            }
+            showNotice(raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, ''), true);
+            continue;
+          }
           if (disposed || !next) continue;
           hydratePreferences(next.preferences);
           setAuthNeeded(false);
@@ -3130,13 +3225,27 @@ function App() {
       if (!event.shiftKey && lower === 'k') {
         event.preventDefault();
         setShortcutsOpen(false);
-        setQuickOpen(prev => !prev);
+        setQuickOpen(prev => {
+          const next = !prev;
+          if (next && typeof window !== 'undefined' && window.innerWidth <= 768) {
+            setCollapsed(true);
+            if (agent) changeAgentView(agent, { changesOpen: false });
+          }
+          return next;
+        });
         return;
       }
       if (event.key === '/' || event.key === '?') {
         event.preventDefault();
         setQuickOpen(false);
-        setShortcutsOpen(prev => !prev);
+        setShortcutsOpen(prev => {
+          const next = !prev;
+          if (next && typeof window !== 'undefined' && window.innerWidth <= 768) {
+            setCollapsed(true);
+            if (agent) changeAgentView(agent, { changesOpen: false });
+          }
+          return next;
+        });
         return;
       }
       if (event.shiftKey) return;
@@ -3321,9 +3430,17 @@ function App() {
   const activeFloral = resolveFloralTheme(colorTheme, agent);
   const selectedBoardWorkspace = workspace ? snapshot.workspaces.find(item => item.id === workspace) : null;
 
-  return <NoticeContext.Provider value={notice}><div className="app-shell" data-engine={agent||"workbench"} data-floral={activeFloral.id} data-wallpaper={wallpaperStyle} data-collapsed={collapsed} data-theme={theme} data-motion={snapshot.preferences.motion} style={{ '--sidebar-width': `${leftSidebarWidth}px` }}>
+  return <NoticeContext.Provider value={notice}><div className="app-shell" data-engine={agent||"workbench"} data-floral={activeFloral.id} data-wallpaper={wallpaperStyle} data-collapsed={collapsed} data-kb-open={kbOpen ? 'true' : undefined} data-theme={theme} data-motion={snapshot.preferences.motion} style={{ '--sidebar-width': `${leftSidebarWidth}px` }}>
     <div className="floral-backdrop" aria-hidden="true" style={wallpaperStyle !== 'off' ? { backgroundImage: `url(${activeFloral.wallpaper})` } : undefined} />
-    <Sidebar key={page} {...{ perform, snapshot, page, workspace, onNav, pick, agentView, collapsed, leftCollapsing }} onStartResize={handleLeftResizerPointerDown} onResetWidth={resetLeftSidebarWidth} onEdgeReopen={handleLeftEdgeReopen} changeAgentView={patch => changeAgentView(agent, patch)} />
+    <Sidebar key={page} {...{ perform, snapshot, page, workspace, onNav, pick, agentView, collapsed, leftCollapsing }} onClose={() => setCollapsed(true)} onStartResize={handleLeftResizerPointerDown} onResetWidth={resetLeftSidebarWidth} onEdgeReopen={handleLeftEdgeReopen} changeAgentView={patch => { changeAgentView(agent, patch); if (patch.taskId !== undefined && typeof window !== 'undefined' && window.innerWidth <= 768) setCollapsed(true); }} />
+    {!collapsed && (
+      <button
+        type="button"
+        className="mobile-backdrop"
+        aria-label="收起侧边栏"
+        onClick={() => setCollapsed(true)}
+      />
+    )}
     <div className={`main-shell${agent ? ' is-native' : ''}`}>
       {!agent && <header className="titlebar"><div className="breadcrumbs"><button className="icon-button sidebar-toggle" aria-label="切换工程侧栏" aria-controls="workspace-sidebar" aria-expanded={!collapsed} onClick={toggleSidebar}><PanelLeft size={15}/></button><span>工作台</span><ChevronRight size={13} /><strong>{pages[page][0]}</strong>{(page === 'board' || page === 'flow') && selectedBoardWorkspace && <><ChevronRight size={13} /><span className="breadcrumb-filter" title={selectedBoardWorkspace.path}><span>{selectedBoardWorkspace.name}</span><button type="button" className="breadcrumb-filter-clear" aria-label="清除工作区筛选" title="切换为所有工作区" onClick={() => onNav(page, '')}><X size={11} /></button></span></>}</div>
         {isDesktop && <div className="window-actions"><button aria-label="最小化" onClick={() => api.chrome('min')}><Minus size={14} /></button><button aria-label="最大化或还原" onClick={() => api.chrome('max')}><Square size={12} /></button><button aria-label="关闭窗口" className="close" onClick={() => api.chrome('close')}><X size={16} /></button></div>}
@@ -3392,3 +3509,14 @@ createRoot(document.getElementById('root')).render(
     <App />
   </RuiTooltipProvider>,
 );
+
+if (
+  !isDesktop
+  && typeof window !== 'undefined'
+  && 'serviceWorker' in navigator
+  && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  });
+}

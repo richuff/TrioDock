@@ -309,7 +309,7 @@ function SessionDetailModal({ engine, sessionId, summary, winSize, snapshot, onO
         </div>
       </div>
     </div>,
-    document.body,
+    document.querySelector('.app-shell') || document.body,
   );
 }
 

@@ -8,6 +8,7 @@ import {
   deleteDeepSeekProvider,
   fetchDeepSeekProviderModels,
   getDeepSeekProvidersSnapshot,
+  isDatabricksBaseUrl,
   saveDeepSeekProvider,
   setDeepSeekDefaultModel,
   syncDeepSeekProvidersToAcp,
@@ -200,6 +201,71 @@ test('fetchDeepSeekProviderModels parses OpenAI and Anthropic responses using st
     assert.equal(calls[1].url, 'https://anthropic.test/v1/models');
     assert.equal(calls[1].headers['x-api-key'], 'sk-ant-inline');
     assert.equal(calls[1].headers['anthropic-version'], '2023-06-01');
+  } finally {
+    rmSync(dshHome, { recursive: true, force: true });
+  }
+});
+
+test('Databricks provider auto-normalizes URL, injects compat/defaults, and fetches serving endpoints', async () => {
+  const dshHome = makeTempDshHome();
+  try {
+    assert.equal(isDatabricksBaseUrl('https://dbc-demo.cloud.databricks.com'), true);
+    assert.equal(isDatabricksBaseUrl('https://adb-123.azuredatabricks.net/serving-endpoints'), true);
+    assert.equal(isDatabricksBaseUrl('https://api.openai.com/v1'), false);
+
+    // Save with bare workspace domain & no explicit defaults -> auto-normalizes & writes compat
+    const snap = await saveDeepSeekProvider({
+      id: 'databricks',
+      displayName: 'Databricks',
+      api: 'openai-completions',
+      baseURL: 'https://dbc-demo.cloud.databricks.com/',
+      apiKeyEnv: 'DATABRICKS_API_KEY',
+      apiKey: 'dapi-test-secret-0123456789',
+      models: [{ id: 'databricks-gpt-oss-120b', name: 'databricks-gpt-oss-120b' }],
+    }, { env: { DSH_HOME: dshHome } });
+
+    const dbProv = snap.providers.find(p => p.id === 'databricks');
+    assert.ok(dbProv);
+    assert.equal(dbProv.baseURL, 'https://dbc-demo.cloud.databricks.com/serving-endpoints');
+    assert.equal(dbProv.defaultContextWindow, 128000);
+    assert.equal(dbProv.defaultMaxTokens, 8192);
+    assert.equal(dbProv.hasApiKey, true);
+
+    const acpYaml = readFileSync(join(dshHome, 'profiles', 'acp', 'cordis.patch.yml'), 'utf8');
+    assert.equal(acpYaml.includes('supportsStore: false'), true);
+    assert.equal(acpYaml.includes('supportsDeveloperRole: false'), true);
+    assert.equal(acpYaml.includes('defaultMaxTokens: 8192'), true);
+
+    // Fetch models queries /api/2.0/serving-endpoints and filters READY chat endpoints
+    const calls = [];
+    const fakeFetch = async (url, init) => {
+      calls.push({ url, headers: init.headers });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          endpoints: [
+            { name: 'databricks-gpt-oss-120b', task: 'llm/v1/chat', state: { ready: 'READY' } },
+            { name: 'databricks-qwen35-122b-a10b', task: 'llm/v1/chat', state: { ready: 'READY' } },
+            { name: 'databricks-bge-large-en', task: 'llm/v1/embeddings', state: { ready: 'READY' } },
+            { name: 'databricks-pending-chat', task: 'llm/v1/chat', state: { ready: 'NOT_READY' } },
+          ],
+        }),
+      };
+    };
+
+    const fetched = await fetchDeepSeekProviderModels({
+      baseURL: 'https://dbc-demo.cloud.databricks.com/serving-endpoints',
+      api: 'openai-completions',
+      apiKeyEnv: 'DATABRICKS_API_KEY',
+    }, { env: { DSH_HOME: dshHome }, fetchImpl: fakeFetch });
+
+    assert.equal(fetched.ok, true);
+    assert.equal(calls[0].url, 'https://dbc-demo.cloud.databricks.com/api/2.0/serving-endpoints');
+    assert.equal(calls[0].headers.Authorization, 'Bearer dapi-test-secret-0123456789');
+    assert.deepEqual(fetched.models.map(m => m.id), ['databricks-gpt-oss-120b', 'databricks-qwen35-122b-a10b']);
+    assert.equal(fetched.models[0].contextWindow, 128000);
+    assert.equal(fetched.models[0].maxTokens, 8192);
   } finally {
     rmSync(dshHome, { recursive: true, force: true });
   }

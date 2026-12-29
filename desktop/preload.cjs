@@ -8,6 +8,7 @@ const allowed = [
   'deepseekProviders', 'deepseekSaveProvider', 'deepseekDeleteProvider', 'deepseekSyncProviders', 'deepseekSetDefaultModel', 'deepseekFetchProviderModels',
   'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff', 'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy', 'chrome',
   'balances', 'balance', 'contextStats',
+  'remoteStatus', 'remoteConfigure', 'remoteResetToken',
   'sshStatus', 'sshStartBackend', 'sshTest', 'sshHealthCheck', 'sshSessionStart', 'sshSessionClose', 'sshExec', 'sshHistory',
   'extensionsSnapshot', 'extensionReadSkill', 'extensionSyncMcp',
   'obsidianList', 'obsidianSearch', 'obsidianRead', 'obsidianWrite', 'obsidianOpen',

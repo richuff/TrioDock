@@ -2,7 +2,7 @@ import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Code2, Copy, CornerDownLeft, Eye, FileText, Image as ImageIcon, MessageSquareQuote, WrapText } from 'lucide-react';
-import { api } from '../client/api';
+import { api, isDesktop } from '../client/api';
 import { repairMarkdownTables } from '../state/markdown-tables';
 import { parseMarkdownFileHref, safeMarkdownUrl } from '../state/file-links';
 
@@ -221,7 +221,7 @@ function MarkdownLink({ href, children, ...props }) {
           e.preventDefault();
           const openMode = typeof window !== 'undefined' ? window.__triodockLinkOpenMode : 'sidebar';
           if (openMode === 'external') {
-            if (api.openExternal) {
+            if (isDesktop && api.openExternal) {
               void Promise.resolve(api.openExternal(safeHref)).catch(() => window.open(safeHref, '_blank', 'noopener,noreferrer'));
             } else {
               window.open(safeHref, '_blank', 'noopener,noreferrer');

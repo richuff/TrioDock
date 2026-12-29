@@ -33,6 +33,7 @@ import { createSshBridge } from '../desktop/ssh-bridge.mjs';
 import { createExtensionsHub } from '../desktop/extensions-hub.mjs';
 import { readGitWorkspaceDiff, readGitWorkspaceStatus } from '../desktop/git-status.mjs';
 import { generateConversationTitle } from '../desktop/title-generator.mjs';
+import { normalizeAllowedHosts, probeTailscale } from '../desktop/remote-access.mjs';
 import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
 
 const agentId = z.enum(agents);
@@ -50,6 +51,8 @@ export function createTrioDockService({
   platform = {},
   preview,
   getServerInfo = () => ({ mode, httpEnabled: false, httpUrl: null, port: null }),
+  onRemoteConfigure = null,
+  onWebTokenReset = null,
   nativeHistoryHome = process.env.TRIODOCK_NATIVE_HISTORY_HOME || homedir(),
   env = process.env,
 } = {}) {
@@ -161,6 +164,71 @@ export function createTrioDockService({
       store.set('webToken', token);
     }
     return token;
+  }
+
+  function resetWebToken() {
+    const token = createIdentity();
+    store.set('webToken', token);
+    onWebTokenReset?.(token);
+    return token;
+  }
+
+  function getRemoteConfig() {
+    const raw = prefs().remoteAccess;
+    const bindMode = raw?.bindMode === 'tailscale' || raw?.bindMode === 'all' ? raw.bindMode : 'loopback';
+    const allowedHosts = typeof raw?.allowedHosts === 'string' ? raw.allowedHosts : '';
+    return { bindMode, allowedHosts };
+  }
+
+  async function buildRemoteStatus() {
+    const serverInfo = getServerInfo();
+    const config = getRemoteConfig();
+    const tailscale = await probeTailscale({ env });
+    const port = serverInfo.port || Number(env.TRIODOCK_PORT || 3777);
+    const token = mode === 'desktop' ? getOrCreateWebToken() : null;
+    const pairingUrls = [];
+    if (token) {
+      if (tailscale.dnsName) {
+        pairingUrls.push({
+          id: 'tailscale-https',
+          label: 'Tailscale HTTPS（推荐）',
+          baseUrl: `https://${tailscale.dnsName}`,
+          url: `https://${tailscale.dnsName}/?token=${token}`,
+          recommended: true,
+        });
+      }
+      if (tailscale.ipv4) {
+        pairingUrls.push({
+          id: 'tailscale-ip',
+          label: 'Tailscale IP 直连',
+          baseUrl: `http://${tailscale.ipv4}:${port}`,
+          url: `http://${tailscale.ipv4}:${port}/?token=${token}`,
+          recommended: !tailscale.dnsName,
+        });
+      }
+      pairingUrls.push({
+        id: 'local',
+        label: '本机回环',
+        baseUrl: `http://127.0.0.1:${port}`,
+        url: `http://127.0.0.1:${port}/?token=${token}`,
+        recommended: false,
+      });
+    }
+    return {
+      mode,
+      config,
+      server: {
+        httpEnabled: Boolean(serverInfo.httpEnabled),
+        host: serverInfo.host || null,
+        port: serverInfo.port || null,
+        httpUrl: serverInfo.httpUrl || null,
+        allowedHosts: Array.isArray(serverInfo.allowedHosts) ? serverInfo.allowedHosts : normalizeAllowedHosts(config.allowedHosts),
+        warning: serverInfo.warning || null,
+      },
+      tailscale,
+      token: mode === 'desktop' ? token : null,
+      pairingUrls,
+    };
   }
 
   function refreshNativeHistory() {
@@ -353,7 +421,9 @@ export function createTrioDockService({
         mode: serverInfo.mode || mode,
         httpEnabled: Boolean(serverInfo.httpEnabled),
         httpUrl: serverInfo.httpUrl || null,
+        host: serverInfo.host || null,
         port: serverInfo.port || null,
+        warning: serverInfo.warning || null,
       },
       preferences: normalizedPrefs,
       mcpRegistration,
@@ -524,6 +594,32 @@ export function createTrioDockService({
     releasePreview: url => preview?.release(url),
     snapshot,
     serverInfo: () => getServerInfo(),
+    remoteStatus: () => buildRemoteStatus(),
+    remoteConfigure: async input => {
+      if (mode !== 'desktop' || !onRemoteConfigure) {
+        throw new Error('仅桌面端支持在线修改远程访问绑定配置');
+      }
+      const parsed = z.object({
+        bindMode: z.enum(['loopback', 'tailscale', 'all']).optional(),
+        allowedHosts: z.string().max(1000).optional(),
+      }).parse(input || {});
+      const prev = getRemoteConfig();
+      const next = {
+        bindMode: parsed.bindMode ?? prev.bindMode,
+        allowedHosts: parsed.allowedHosts !== undefined ? normalizeAllowedHosts(parsed.allowedHosts).join(', ') : prev.allowedHosts,
+      };
+      store.set('preferences', { ...prefs(), remoteAccess: next });
+      const tailscale = await probeTailscale({ env });
+      await onRemoteConfigure(next, tailscale);
+      changed();
+      return buildRemoteStatus();
+    },
+    remoteResetToken: async () => {
+      if (mode !== 'desktop') throw new Error('仅桌面端支持重置访问令牌');
+      resetWebToken();
+      changed();
+      return buildRemoteStatus();
+    },
     discover: async () => {
       await discover();
       if (!closed && commands.claude) void handlers.claudeModels(true).catch(() => {});
@@ -1464,6 +1560,8 @@ export function createTrioDockService({
     configureNativeMcp,
     refreshNativeHistory,
     getOrCreateWebToken,
+    resetWebToken,
+    getRemoteConfig,
     events,
     getWorkspaces: () => workspaces(),
     get socketPath() { return socketPath; },

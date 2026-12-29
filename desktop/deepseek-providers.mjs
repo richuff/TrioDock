@@ -80,6 +80,17 @@ export const DEEPSEEK_PROVIDER_PRESETS = [
     ],
   },
   {
+    key: 'databricks',
+    id: 'databricks',
+    displayName: 'Databricks Model Serving',
+    api: 'openai-completions',
+    baseURL: 'https://<workspace>.cloud.databricks.com/serving-endpoints',
+    apiKeyEnv: 'DATABRICKS_API_KEY',
+    defaultContextWindow: 128000,
+    defaultMaxTokens: 8192,
+    models: [],
+  },
+  {
     key: 'ollama',
     id: 'ollama',
     displayName: '本地 Ollama',
@@ -92,6 +103,34 @@ export const DEEPSEEK_PROVIDER_PRESETS = [
 
 const PROTOCOL_SET = new Set(SUPPORTED_DEEPSEEK_PROTOCOLS.map(item => item.id));
 const BUILTIN_ACP_PROVIDERS = new Set(['deepseek-official', 'deepseek-account']);
+
+export function isDatabricksBaseUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    const host = parsed.hostname.toLowerCase();
+    return host.endsWith('.databricks.com')
+      || host.endsWith('.azuredatabricks.net')
+      || host.endsWith('.gcp.databricks.com')
+      || /\/serving-endpoints(?:\/|$)/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeDatabricksBaseUrl(rawUrl) {
+  const cleaned = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!isDatabricksBaseUrl(cleaned)) return cleaned;
+  try {
+    const parsed = new URL(cleaned);
+    const path = parsed.pathname.replace(/\/+$/, '');
+    if (!path || path === '/api/2.0' || path === '/api/2.0/serving-endpoints') {
+      return `${parsed.origin}/serving-endpoints`;
+    }
+    return cleaned;
+  } catch {
+    return cleaned;
+  }
+}
 
 class RawJsExpression {
   constructor(code) {
@@ -417,11 +456,15 @@ export async function saveDeepSeekProvider(input, { env = process.env, home = ho
   if (!PROTOCOL_SET.has(api)) {
     throw new Error(`不支持的接口协议：${api}`);
   }
-  const baseURL = String(input?.baseURL || '').trim().replace(/\/+$/, '');
-  if (!baseURL || !/^https?:\/\/\S+$/i.test(baseURL)) {
+  const rawBaseURL = String(input?.baseURL || '').trim().replace(/\/+$/, '');
+  if (!rawBaseURL || !/^https?:\/\/\S+$/i.test(rawBaseURL)) {
     throw new Error('请输入有效的接口地址（需以 http:// 或 https:// 开头）');
   }
-  try { new URL(baseURL); } catch { throw new Error('接口地址不是合法的 URL'); }
+  try { new URL(rawBaseURL); } catch { throw new Error('接口地址不是合法的 URL'); }
+  const isDatabricks = isDatabricksBaseUrl(rawBaseURL);
+  const baseURL = isDatabricks && api !== 'anthropic-messages'
+    ? normalizeDatabricksBaseUrl(rawBaseURL)
+    : rawBaseURL;
 
   const displayName = String(input?.displayName || id).trim().slice(0, 80) || id;
   let apiKeyEnv = String(input?.apiKeyEnv ?? '').trim();
@@ -446,10 +489,10 @@ export async function saveDeepSeekProvider(input, { env = process.env, home = ho
   const headers = normalizeHeaders(input?.headers);
   const defaultContextWindow = Number.isFinite(Number(input?.defaultContextWindow)) && Number(input.defaultContextWindow) >= 1024
     ? Math.floor(Number(input.defaultContextWindow))
-    : undefined;
+    : (isDatabricks ? 128000 : undefined);
   const defaultMaxTokens = Number.isFinite(Number(input?.defaultMaxTokens)) && Number(input.defaultMaxTokens) >= 1
     ? Math.floor(Number(input.defaultMaxTokens))
-    : undefined;
+    : (isDatabricks ? 8192 : undefined);
   const defaultInput = Array.isArray(input?.defaultInput)
     ? [...new Set(input.defaultInput.filter(m => m === 'text' || m === 'image'))]
     : undefined;
@@ -493,6 +536,17 @@ export async function saveDeepSeekProvider(input, { env = process.env, home = ho
     else delete nextProvider.defaultMaxTokens;
     if (defaultInput && defaultInput.length) nextProvider.defaultInput = defaultInput;
     else delete nextProvider.defaultInput;
+
+    if (isDatabricks && api === 'openai-completions') {
+      const prevCompat = nextProvider.compat && typeof nextProvider.compat === 'object' && !Array.isArray(nextProvider.compat)
+        ? nextProvider.compat
+        : {};
+      nextProvider.compat = {
+        supportsStore: false,
+        supportsDeveloperRole: false,
+        ...prevCompat,
+      };
+    }
 
     providers[id] = nextProvider;
     let nextEntries = upsertPatchEntry(entries, 'llm-pi-ai', '@deepseek-ai/dsh-llm-pi-ai', {
@@ -656,11 +710,17 @@ export async function fetchDeepSeekProviderModels(input, { env = process.env, ho
   }
 
   const headers = { Accept: 'application/json', ...(normalizeHeaders(input?.headers) || {}) };
+  const isDatabricks = api !== 'anthropic-messages' && isDatabricksBaseUrl(baseURL);
   let endpoint;
   if (api === 'anthropic-messages') {
     endpoint = /\/v1$/i.test(baseURL) ? `${baseURL}/models` : `${baseURL}/v1/models`;
     if (token && !headers['x-api-key'] && !headers['X-API-Key']) headers['x-api-key'] = token;
     if (!headers['anthropic-version']) headers['anthropic-version'] = '2023-06-01';
+  } else if (isDatabricks) {
+    let origin = baseURL;
+    try { origin = new URL(baseURL).origin; } catch {}
+    endpoint = `${origin}/api/2.0/serving-endpoints`;
+    if (token && !headers.Authorization && !headers.authorization) headers.Authorization = `Bearer ${token}`;
   } else {
     endpoint = `${baseURL}/models`;
     if (token && !headers.Authorization && !headers.authorization) headers.Authorization = `Bearer ${token}`;
@@ -702,6 +762,52 @@ export async function fetchDeepSeekProviderModels(input, { env = process.env, ho
         endpoint,
         models: [],
         message: '接口未返回有效的 JSON 模型列表',
+      };
+    }
+
+    if (isDatabricks) {
+      const endpoints = Array.isArray(payload?.endpoints) ? payload.endpoints : [];
+      const seen = new Set();
+      const models = [];
+      let skippedNonChat = 0;
+      let skippedNotReady = 0;
+      for (const ep of endpoints) {
+        const id = String(ep?.name || '').trim();
+        if (!id || seen.has(id)) continue;
+        const readyState = String(ep?.state?.ready || '').trim().toUpperCase();
+        if (readyState && readyState !== 'READY') {
+          skippedNotReady += 1;
+          continue;
+        }
+        const task = String(ep?.task || '').trim().toLowerCase();
+        if (
+          /embedding|rerank/i.test(task)
+          || (!task && /(?:^|[-_/])(embedding|bge|gte|rerank)(?:$|[-_/])/i.test(id))
+        ) {
+          skippedNonChat += 1;
+          continue;
+        }
+        seen.add(id);
+        models.push({
+          id,
+          name: id,
+          contextWindow: 128000,
+          maxTokens: 8192,
+        });
+      }
+      const noteParts = [];
+      if (skippedNonChat) noteParts.push(`已跳过 ${skippedNonChat} 个向量/非对话端点`);
+      if (skippedNotReady) noteParts.push(`已忽略 ${skippedNotReady} 个未就绪端点`);
+      const suffix = noteParts.length ? `（${noteParts.join('，')}）` : '';
+      return {
+        ok: true,
+        status: response.status,
+        latencyMs,
+        endpoint,
+        models,
+        message: models.length
+          ? `连接成功（${latencyMs}ms），发现 ${models.length} 个可用对话端点${suffix}`
+          : `连接成功（${latencyMs}ms），但当前工作区暂无可用的 READY 对话端点${suffix}`,
       };
     }
 

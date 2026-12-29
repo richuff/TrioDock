@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AtSign, BarChart3, ChevronDown, ChevronRight, Code2, Copy, Download, FileDiff, FileText,
-  FolderOpen, GitBranch, Globe, Image as ImageIcon, MessageSquareQuote, RefreshCw, Search, Sparkles, Terminal,
+  FolderOpen, GitBranch, Globe, Image as ImageIcon, MessageSquareQuote, RefreshCw, Search, Sparkles, Terminal, X,
 } from 'lucide-react';
 import { createTwoFilesPatch, formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
@@ -400,6 +400,7 @@ export function ConversationChanges({
   contextProps,
   browserProps,
   sideProps,
+  onClose,
 }) {
   const activeTurn = turns.find(turn => turn.id === selectedTurn) || turns.findLast(turn => turn.files.length) || turns.at(-1);
   const [selection, setSelection] = useState(null);
@@ -445,13 +446,19 @@ export function ConversationChanges({
   const selected = usingExternalPreview && externalEntry ? externalEntry : matchedTurnFile;
 
   const activeSection = section && section !== 'handoff' ? section : 'context';
+  const tabsRef = useRef(null);
   useEffect(() => {
     if (activeSection === 'browser' || browserProps?.url) setBrowserMounted(true);
   }, [activeSection, browserProps?.url]);
+  useEffect(() => {
+    if (!visible) return;
+    const activeTab = tabsRef.current?.querySelector('.right-sidebar-tab.active');
+    activeTab?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
+  }, [activeSection, visible]);
 
   return <aside className="conversation-changes" aria-label="右侧工作侧边栏">
     <div className="changes-title">
-      <div className="right-sidebar-tabs" role="tablist" aria-label="侧边栏功能切换">
+      <div ref={tabsRef} className="right-sidebar-tabs" role="tablist" aria-label="侧边栏功能切换">
         <button
           type="button"
           role="tab"
@@ -513,6 +520,17 @@ export function ConversationChanges({
           <span>SSH</span>
         </button>
       </div>
+      {onClose && (
+        <button
+          type="button"
+          className="icon-button changes-mobile-close"
+          aria-label="关闭右侧边栏"
+          title="关闭右侧边栏"
+          onClick={onClose}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      )}
     </div>
 
     {browserMounted && (

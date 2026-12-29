@@ -63,6 +63,8 @@ function getValidSelection(root) {
 }
 
 function clampPosition(info, width = 246, height = 38) {
+  const isTouch = typeof window !== 'undefined'
+    && (window.matchMedia?.('(pointer: coarse)')?.matches || window.innerWidth <= 768);
   const half = Math.ceil(width / 2);
   const minX = info.rootLeft + half;
   const maxX = info.rootRight - half;
@@ -70,9 +72,18 @@ function clampPosition(info, width = 246, height = 38) {
     ? Math.min(Math.max(info.anchorX, minX), maxX)
     : Math.min(Math.max(info.anchorX, half + 8), Math.max(half + 8, window.innerWidth - half - 8));
 
-  const belowTop = info.maxBottom + 8;
-  const aboveTop = info.minTop - height - 8;
-  const fitsBelow = belowTop + height <= window.innerHeight - 10;
+  const bottomSafe = isTouch ? 72 : 10;
+  const gap = isTouch ? 18 : 8;
+  const belowTop = info.maxBottom + gap;
+  const aboveTop = info.minTop - height - gap;
+  const fitsBelow = belowTop + height <= window.innerHeight - bottomSafe;
+  if (isTouch) {
+    // Keep clear of Android/iOS native copy toolbar that appears above selected text.
+    const top = fitsBelow
+      ? belowTop
+      : Math.max(12, Math.min(window.innerHeight - bottomSafe - height, info.maxBottom + 12));
+    return { left: Math.round(left), top: Math.round(top), placement: 'bottom' };
+  }
   const top = fitsBelow ? belowTop : Math.max(8, aboveTop);
   const placement = fitsBelow ? 'bottom' : 'top';
   return { left: Math.round(left), top: Math.round(top), placement };
@@ -183,6 +194,7 @@ export function SelectionToolbar({ containerRef, onQuote, onSideQuestion, disabl
 
     document.addEventListener('mousedown', onMouseDown, true);
     document.addEventListener('mouseup', onMouseUp, true);
+    document.addEventListener('touchend', onMouseUp, { capture: true, passive: true });
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('keyup', onKeyUp, true);
     document.addEventListener('scroll', onScroll, true);
@@ -192,6 +204,7 @@ export function SelectionToolbar({ containerRef, onQuote, onSideQuestion, disabl
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       document.removeEventListener('mousedown', onMouseDown, true);
       document.removeEventListener('mouseup', onMouseUp, true);
+      document.removeEventListener('touchend', onMouseUp, true);
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('keyup', onKeyUp, true);
       document.removeEventListener('scroll', onScroll, true);
@@ -214,6 +227,7 @@ export function SelectionToolbar({ containerRef, onQuote, onSideQuestion, disabl
       aria-label="选中文本操作"
       style={{ left: `${state.left}px`, top: `${state.top}px` }}
       onMouseDown={e => e.preventDefault()}
+      onPointerDown={e => e.preventDefault()}
     >
       <button
         type="button"

@@ -123,8 +123,8 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
   }, [url, visible]);
 
   useEffect(() => {
-    if (!api.onBrowserActivity) return undefined;
-    return api.onBrowserActivity(payload => {
+    if (!isDesktop || typeof api.onBrowserActivity !== 'function') return undefined;
+    const detach = api.onBrowserActivity(payload => {
       if (!payload?.label) return;
       setAiActivity(payload.label);
       if (payload.action && payload.action !== 'snapshot') {
@@ -133,6 +133,7 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
       clearTimeout(activityTimerRef.current);
       activityTimerRef.current = setTimeout(() => setAiActivity(''), 2600);
     });
+    return typeof detach === 'function' ? detach : undefined;
   }, []);
   useEffect(() => () => clearTimeout(activityTimerRef.current), []);
 
@@ -237,7 +238,7 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
   const handleOpenExternal = () => {
     const target = normalizeBrowserUrl(inputVal || url);
     if (!target) return;
-    if (api.openExternal) {
+    if (isDesktop && api.openExternal) {
       void Promise.resolve(api.openExternal(target)).catch(() => window.open(target, '_blank', 'noopener,noreferrer'));
     } else {
       window.open(target, '_blank', 'noopener,noreferrer');
@@ -293,10 +294,13 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
           className="sidebar-browser-url"
           value={inputVal}
           onChange={e => setInputVal(e.target.value)}
-          placeholder="输入网址或 localhost:端口 后回车…"
+          placeholder="输入网址或 localhost:端口…"
           aria-label="网页地址"
           spellCheck={false}
         />
+        <button type="submit" className="icon-button tiny sidebar-browser-go" title="前往" aria-label="前往该网址">
+          <ArrowRight size={13} />
+        </button>
         {url && (
           <div className="sidebar-browser-zoom" role="group" aria-label="网页缩放">
             <button

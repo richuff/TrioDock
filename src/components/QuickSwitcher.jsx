@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight, BarChart3, Blocks, Bookmark, Download, FileDiff, Flower2, FolderOpen, Globe, Inbox,
   Keyboard, Layers3, MessageSquare, MessageSquareQuote, Pin, RotateCcw, Search, Settings2,
-  SlidersHorizontal, SquarePen, SunMoon, Terminal,
+  SlidersHorizontal, SquarePen, SunMoon, Terminal, X,
 } from 'lucide-react';
 import { conversationsFor } from '../state/conversations';
 import { FLORAL_THEMES } from '../state/floral-themes';
@@ -155,6 +155,14 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
             onChange={e => setQuery(e.target.value)}
           />
           <kbd>Esc</kbd>
+          <button
+            type="button"
+            className="quick-switcher-close"
+            aria-label="关闭快速切换"
+            onClick={onClose}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
         </label>
         <div className="quick-switcher-list" ref={listRef} role="listbox">
           {items.length === 0 ? (

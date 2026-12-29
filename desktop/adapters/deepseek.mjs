@@ -41,8 +41,8 @@ export function resolveSystemNodeExecutable({ env = globalThis.process.env, pref
 }
 
 const maxResult = 120000;
-const INIT_TIMEOUT_MS = 60000;
-const SESSION_TIMEOUT_MS = 60000;
+const INIT_TIMEOUT_MS = 120000;
+const SESSION_TIMEOUT_MS = 90000;
 const PROMPT_TIMEOUT_MS = 1200000;
 
 function flattenConfigOptions(options) {
@@ -185,6 +185,18 @@ function formatDeepSeekError(message) {
   const raw = String(message || 'DeepSeek Harness 执行失败');
   if (/MISSING_CREDENTIAL|INVALID_CREDENTIAL|api.?key|401|unauthorized/i.test(raw)) {
     return `${raw}（请在「设置 → DeepSeek 供应商」检查对应供应商的 API Key 或凭证变量名）`;
+  }
+  if (/ENDPOINT_NOT_FOUND/i.test(raw)) {
+    return `${raw}（所选端点在当前工作区不存在，请在「设置 → DeepSeek 供应商」重新拉取可用模型）`;
+  }
+  if (/unknown field\s*["']?store["']?|max_new_tokens.*max_output_tokens|max_tokens.*cannot exceed/i.test(raw)) {
+    return `${raw}（请在「设置 → DeepSeek 供应商」重新保存该供应商以写入兼容参数与安全的最大输出上限）`;
+  }
+  if (/text-delta text must be a string/i.test(raw)) {
+    return `${raw}（该端点返回了数组格式的流式思考内容，当前 DSH OpenAI 兼容层暂不支持，请切换同供应商其他对话模型）`;
+  }
+  if (/endpoint\b.*deprecated|is deprecated/i.test(raw)) {
+    return `${raw}（该模型端点已被服务端下线，请在「设置 → DeepSeek 供应商」移除或改选其他端点）`;
   }
   return raw;
 }

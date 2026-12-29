@@ -3,6 +3,7 @@ export type TrioDockApi = Record<string, any> & {
   subscribe: (callback: () => void) => () => void;
   onClaudeTerminal: (callback: (payload: any) => void) => () => void;
   onOpenBrowser: (callback: (payload: any) => void) => () => void;
+  onBrowserActivity?: (callback: (payload: any) => void) => () => void;
 };
 
 const desktopBridge = typeof window !== 'undefined' ? (window as any).triodock : undefined;
@@ -229,6 +230,9 @@ function createWebApi(): TrioDockApi {
         sourceRefCount = Math.max(0, sourceRefCount - 1);
         releaseEventSource();
       };
+    },
+    onBrowserActivity() {
+      return () => {};
     },
   };
 

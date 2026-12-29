@@ -45,6 +45,7 @@
     "electron": "^45.0.0",
     "electron-builder": "^26.15.0",
     "mermaid": "^12.3.0",
+    "qrcode-generator": "^2.0.4",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "sucrase": "^3.35.1",
