@@ -709,6 +709,7 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
         </div>
       </div>
       <div className="settings-row"><strong>网页打开方式</strong><select aria-label="网页打开方式" value={preferences.linkOpenMode || 'sidebar'} onChange={event => save({ linkOpenMode: event.target.value })}><option value="sidebar">在侧边栏内置浏览器打开（CLI 默认）</option><option value="external">在系统外部浏览器打开</option></select></div>
+      <label className="settings-row"><strong>AI 自动总结对话标题</strong><input type="checkbox" checked={preferences.autoTitle !== false} onChange={event => save({ autoTitle: event.target.checked })} /></label>
       <div className="settings-row"><strong>花卉背景浓度</strong><select aria-label="花卉背景浓度" value={preferences.wallpaperStyle || 'soft'} onChange={event => save({ wallpaperStyle: event.target.value })}><option value="soft">标准（通透画意）</option><option value="subtle">轻柔（淡雅留白）</option><option value="off">关闭背景图</option></select></div>
       <label className="settings-row"><strong>界面动画</strong><input type="checkbox" checked={preferences.motion} onChange={event => save({ motion: event.target.checked })} /></label>
       <div className="settings-row"><strong>键盘快捷键</strong><Button onClick={onOpenShortcuts}>查看全部快捷键（Ctrl+/）</Button></div>
@@ -1792,10 +1793,11 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             onSelect={runSlashCommand}
           />
         )}
-        {!slashMatch && mentionFileQuery !== null && mentionFileQuery !== mentionDismissed && (mentionState.loading || mentionState.items.length > 0) && (
+        {!slashMatch && mentionFileQuery !== null && mentionFileQuery !== mentionDismissed && (mentionState.loading || mentionState.items.length > 0 || mentionFileQuery.length > 0) && (
           <MentionMenu
             items={mentionState.items}
             loading={mentionState.loading}
+            query={mentionFileQuery}
             activeIndex={Math.min(mentionState.index, Math.max(0, mentionState.items.length - 1))}
             onHover={idx => setMentionState(prev => ({ ...prev, index: idx }))}
             onSelect={insertMentionFile}
@@ -2136,7 +2138,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           aria-label={changesOpen ? '收起右侧边栏' : '打开右侧边栏'}
           aria-controls="conversation-changes-slot"
           aria-expanded={changesOpen}
-          title={changesOpen ? '收起右侧边栏' : '打开右侧边栏（审阅 / 接力 / 目录）'}
+          title={changesOpen ? '收起右侧边栏' : '打开右侧边栏（审阅 / 上下文 / 目录 / 网页 / SSH）'}
           onClick={() => change({ changesOpen: !changesOpen })}
         >
           <PanelRight size={15} aria-hidden="true" />

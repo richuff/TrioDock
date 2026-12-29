@@ -22,7 +22,9 @@ button svg { flex-shrink: 0; }
   --line: #e7e3db; --canvas: #faf9f6; --surface: #fffefa; --side: #f4f0e9; --rail: #eae5dc;
   --hover: #efeae0; --selection: #eae3d8; --feature: #f6ece3; --feature-border: #ebd9c9;
   --green: #427759; --green-bg: #eaf3eb; --red: #ab4747; --red-bg: #faece8; --gold: #8d612c; --gold-bg: #faf0dd;
-  --lift: 0 18px 70px #332a2128; background: var(--canvas); color: var(--ink);
+  --lift: 0 18px 70px #332a2128;
+  --z-sticky: 10; --z-composer: 30; --z-menu: 45; --z-popover: 60; --z-header-popover: 70; --z-modal: 900; --z-context-menu: 950;
+  background: var(--canvas); color: var(--ink);
 }
 @media (prefers-color-scheme: dark) {
   .app-shell[data-theme='system'] { color-scheme: dark;

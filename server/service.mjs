@@ -21,11 +21,12 @@ import { createBalanceService } from '../desktop/usage.mjs';
 import { collectContextStatsAsync } from '../desktop/context-stats-async.mjs';
 import { createSshBridge } from '../desktop/ssh-bridge.mjs';
 import { createExtensionsHub } from '../desktop/extensions-hub.mjs';
+import { generateConversationTitle } from '../desktop/title-generator.mjs';
 import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
 
 const agentId = z.enum(agents);
 const id = z.string().uuid();
-const defaults = { theme: 'system', colorTheme: 'auto', wallpaperStyle: 'soft', motion: true, linkOpenMode: 'sidebar' };
+const defaults = { theme: 'system', colorTheme: 'auto', wallpaperStyle: 'soft', motion: true, linkOpenMode: 'sidebar', autoTitle: true };
 
 export function createTrioDockService({
   dataDir,
@@ -695,6 +696,7 @@ export function createTrioDockService({
         colorTheme: z.enum(['auto', 'wisteria', 'sakura', 'iris', 'gardenia', 'lotus']),
         wallpaperStyle: z.enum(['soft', 'subtle', 'off']),
         linkOpenMode: z.enum(['sidebar', 'external']),
+        autoTitle: z.boolean(),
         lastPage: prefPage,
         lastWorkspace: z.string().max(120),
         sidebarCollapsed: z.boolean(),
@@ -1244,6 +1246,29 @@ export function createTrioDockService({
       claudeReady: () => Boolean(commands.claude),
       claudeKey: () => commands.claude ? claudeKey() : '',
       releaseMcp: jobId => taskTokens.delete(jobId),
+      onNewConversation: job => {
+        if (closed || prefs().autoTitle === false) return;
+        const convKey = job.conversationId || job.id;
+        if (prefs().conversationTitles?.[convKey]) return;
+        void generateConversationTitle({
+          prompt: job.prompt,
+          commands: { ...commands },
+          nodePath,
+          packagedRuntime,
+        }).then(summary => {
+          if (closed || !summary) return;
+          const current = prefs();
+          if (current.autoTitle === false) return;
+          const titles = current.conversationTitles && typeof current.conversationTitles === 'object'
+            ? { ...current.conversationTitles }
+            : {};
+          // Respect manual rename if the user already renamed while AI was summarizing.
+          if (titles[convKey]) return;
+          titles[convKey] = summary;
+          store.set('preferences', { ...current, conversationTitles: titles });
+          changed();
+        }).catch(() => {});
+      },
     });
     claudeTerminal = createClaudeTerminal({
       executable: () => commands.claude,

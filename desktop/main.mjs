@@ -117,7 +117,12 @@ function createWindow() {
   win.on('focus', () => {
     if (win && !win.isDestroyed()) win.flashFrame(false);
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    if (win && !win.isDestroyed()) {
+      win.maximize();
+      win.show();
+    }
+  });
   return win.loadFile(join(distDir, 'index.html'));
 }
 

@@ -1,15 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeftRight, BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
+  BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
   FolderOpen, Globe, Image as ImageIcon, Search, Terminal,
 } from 'lucide-react';
 import { createTwoFilesPatch, formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
 import { FilePreview } from './FilePreview';
-import { HandoffPanel } from './HandoffPopover';
 import { ContextSidebarPane } from './ContextOverview';
 import { SidebarBrowser } from './SidebarBrowser';
 import { SshSidebarPane } from './SshSidebarPane';
+
+const TEMP_PATH_RE = /(?:^|\/)(?:appdata\/local\/temp|tmp|var\/tmp|\.gemini\/cache|\.triodock\/tmp)(?:\/|$)/i;
+
+function isTempScratchPath(filePath) {
+  const norm = String(filePath || '').replaceAll('\\', '/').toLowerCase();
+  return TEMP_PATH_RE.test(norm);
+}
 
 function patchFiles(text) {
   if (!text) return [];
@@ -53,7 +59,30 @@ export function turnFiles(blocks) {
       files.set(path, { ...block, path });
     }
   }
-  return files.size > 0 ? [...files.values()] : aggregate?.patch?.text ? [aggregate] : [];
+  for (const block of blocks) {
+    if (block.kind !== 'tool' || block.failed) continue;
+    const toolName = String(block.name || '').trim();
+    if (!/^(?:write|write_file|create_file|write_to_file)$/i.test(toolName)) continue;
+    const input = block.input && typeof block.input === 'object' ? block.input : null;
+    const rawPath = input?.path || input?.file_path || input?.filePath || input?.TargetFile || '';
+    if (!rawPath) continue;
+    const path = String(rawPath).replaceAll('\\', '/').replace(/^\.\//, '');
+    if (isTempScratchPath(path) || files.has(path)) continue;
+    const content = typeof input.content === 'string'
+      ? input.content
+      : (typeof input.Content === 'string' ? input.Content : (typeof input.CodeContent === 'string' ? input.CodeContent : null));
+    const patch = content !== null ? synthesizePatch(path, '', content) : null;
+    files.set(path, {
+      kind: 'diff',
+      path,
+      change: 'created',
+      before: '',
+      ...(content !== null ? { after: content } : {}),
+      ...(patch ? { patch } : {}),
+    });
+  }
+  const filtered = [...files.values()].filter(f => !isTempScratchPath(f.path));
+  return filtered.length > 0 ? filtered : (aggregate?.patch?.text && !isTempScratchPath(aggregate.path) ? [aggregate] : []);
 }
 
 export function diffCounts(patch) {
@@ -300,11 +329,10 @@ export function ConversationChanges({
     if (onSelectFile) onSelectFile(filePath);
   };
 
-  const activeSection = section || 'review';
+  const activeSection = section && section !== 'handoff' ? section : 'context';
   useEffect(() => {
     if (activeSection === 'browser' || browserProps?.url) setBrowserMounted(true);
   }, [activeSection, browserProps?.url]);
-  const hasArmedHandoff = Boolean(handoffProps?.target && handoffProps.target !== handoffProps.agent);
 
   return <aside className="conversation-changes" aria-label="右侧工作侧边栏">
     <div className="changes-title">
@@ -329,17 +357,6 @@ export function ConversationChanges({
         >
           <BarChart3 size={13} aria-hidden="true" />
           <span>上下文</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeSection === 'handoff'}
-          className={`right-sidebar-tab${activeSection === 'handoff' ? ' active' : ''}`}
-          onClick={() => onSectionChange?.('handoff')}
-        >
-          <ArrowLeftRight size={13} aria-hidden="true" />
-          <span>接力</span>
-          {hasArmedHandoff && <i className="sidebar-tab-dot" aria-hidden="true" />}
         </button>
         <button
           type="button"
@@ -396,29 +413,12 @@ export function ConversationChanges({
       />
     )}
 
-    {activeSection === 'handoff' && handoffProps && (
-      <HandoffPanel {...handoffProps} />
-    )}
-
     {activeSection === 'directory' && (
       <WorkspaceDirectoryPane visible={visible && activeSection === 'directory'} directoryProps={directoryProps} />
     )}
 
     {activeSection === 'review' && (
       <>
-        {turns.length > 0 && (
-          <div className="changes-review-bar">
-            <select className="changes-turn-select" aria-label="选择变更轮次" value={activeTurn?.id || ''} onChange={event => {
-              setUsingExternalPreview(false);
-              onClearPreview?.();
-              selectTurn(event.target.value);
-              setSelection(null);
-            }}>
-              {turns.map((turn, index) => <option key={turn.id} value={turn.id}>{'第 ' + (index + 1) + ' 轮 · ' + turn.files.length + ' 个文件'}</option>)}
-            </select>
-          </div>
-        )}
-
         {loading && <p role="status" className="muted small-text">正在读取变更…</p>}
         {!loading && !selected && (
           <div className="sidebar-empty-hint">
@@ -430,35 +430,13 @@ export function ConversationChanges({
           </div>
         )}
 
-        {selected && <>
-          {activeTurn?.files?.length > 0 && (
-            <div className="changes-files">
-              {activeTurn.files.map(file => {
-                const counts = diffCounts(file.patch);
-                const isSelected = !usingExternalPreview && selected.path === file.path;
-                return <button
-                  type="button"
-                  key={file.path}
-                  aria-pressed={isSelected}
-                  title={file.path}
-                  className={`change-file-item ${isSelected ? 'selected' : ''}`}
-                  onClick={() => handleSelectFile(file.path)}
-                >
-                  {getFileIcon(file.path, 13)}
-                  <span>{file.path}</span>
-                  <small className="changes-add">+{counts.added}</small>
-                  <small className="changes-remove">−{counts.removed}</small>
-                </button>;
-              })}
-            </div>
-          )}
-
+        {selected && (
           <div className="changes-content-pane">
             <div className="changes-preview">
               <FilePreview file={selected} activeWorkspace={activeWorkspace} />
             </div>
           </div>
-        </>}
+        )}
       </>
     )}
   </aside>;

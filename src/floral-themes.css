@@ -355,7 +355,7 @@
 }
 
 /* Unified Liquid Glass for floating popovers, command palettes, and menus */
-.app-shell[data-floral] :is(.slash-menu, .mention-menu, .composer-popover, .composer-project-popover, .quick-switcher, .transcript-find-bar, .shortcut-sheet) {
+.app-shell[data-floral] :is(.slash-menu, .mention-menu, .composer-popover, .composer-project-popover, .balance-popover, .quick-switcher, .transcript-find-bar, .shortcut-sheet) {
   background: light-dark(
     color-mix(in srgb, var(--surface) 95%, transparent),
     color-mix(in srgb, var(--surface) 96%, transparent)
@@ -365,6 +365,9 @@
   box-shadow:
     inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.94), rgba(255, 255, 255, 0.14)),
     var(--lift);
+}
+.app-shell[data-floral] .composer-project-popover:is(.engine-antigravity, .engine-codebuddy) {
+  border-color: color-mix(in srgb, var(--accent) 28%, light-dark(rgba(255, 255, 255, 0.84), rgba(255, 255, 255, 0.11)));
 }
 
 /* Remove tiny native stepper arrows & nested border noise */

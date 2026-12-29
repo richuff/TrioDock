@@ -125,6 +125,18 @@ export class Scheduler {
     });
     this.hub?.syncJob?.(job, { manual: '等待在 Claude Desktop 中发送', permission: '等待批准写入', queued: '任务已加入队列' }[state]);
     if (state === 'permission') this.notify?.({ kind: 'permission', job, title: job.title, agent: job.agent });
+    const isNewUserConversation = Boolean(
+      principal.agent === 'user'
+      && !continuation
+      && !linkedFrom
+      && !importedThread
+      && !job.pipelineId
+      && !job.conversationId
+      && String(data.prompt || '').trim().length >= 10,
+    );
+    if (isNewUserConversation && typeof this.onNewConversation === 'function') {
+      try { this.onNewConversation(job); } catch {}
+    }
     if (!deferStart) { this.changed(); this.pump(); }
     return job;
   }

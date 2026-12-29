@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { api } from '../client/api';
 import { formatThroughput, formatTtft } from '../state/telemetry';
+import { usePopoverPlacement } from './usePopoverPlacement';
 
 const claudeEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 const claudeFallbackModels = [
@@ -65,10 +66,12 @@ function ModelMenu({
     target.focus({ preventScroll: true });
   }, []);
 
+  const { style: popStyle, placement } = usePopoverPlacement(null, menu, { align: 'right', maxHeightCap: 380, maxWidthCap: 340 });
+
   function navigate(event) {
     if (event.target?.closest?.('input')) return;
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-    const items = [...menu.current.querySelectorAll('button:not(:disabled)')];
+    const items = [...menu.current.querySelectorAll('.model-option:not(:disabled)')];
     if (!items.length) return;
     event.preventDefault();
     const index = items.indexOf(document.activeElement);
@@ -95,6 +98,7 @@ function ModelMenu({
     : '由执行器选择';
 
   return <div id={id} ref={menu} className={`composer-popover model-menu engine-${agent}`} role="menu" aria-label={name + ' 模型'}
+    data-placement={placement} style={popStyle || undefined}
     tabIndex={-1} onKeyDown={navigate}>
     <div className="model-menu-heading" role="presentation">
       <span>选择模型</span>
@@ -128,6 +132,12 @@ function ModelMenu({
               event.preventDefault();
               event.stopPropagation();
               if (filteredModels?.[0]) choose(filteredModels[0].id);
+            } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.nativeEvent.isComposing) {
+              const items = [...(menu.current?.querySelectorAll('.model-option:not(:disabled)') || [])];
+              if (items.length) {
+                event.preventDefault();
+                items[event.key === 'ArrowDown' ? 0 : items.length - 1].focus();
+              }
             }
           }}
         />
@@ -155,6 +165,7 @@ function ModelMenu({
 
 function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
   const menu = useRef(null);
+  const { style: popStyle, placement } = usePopoverPlacement(null, menu, { align: 'right', maxHeightCap: 320, maxWidthCap: 250 });
   const activeExplicit = efforts.includes(viewEffort) ? viewEffort : '';
   const defaultLabel = defaultEffort ? (effortLabels[defaultEffort] || defaultEffort) : '';
 
@@ -197,6 +208,7 @@ function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
 
   return (
     <div id={id} ref={menu} className={`composer-popover effort-menu engine-${agent}`} role="menu" aria-label="推理档位"
+      data-placement={placement} style={popStyle || undefined}
       tabIndex={-1} onKeyDown={navigate}>
       <div className="model-menu-heading" role="presentation">
         <span>推理档位</span>
@@ -205,6 +217,40 @@ function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
         {option('', defaultLabel ? `默认 (${defaultLabel})` : '默认', '跟随当前模型推荐')}
         {efforts.map(level => option(level, effortLabels[level] || level, effortDescriptions[level]))}
       </div>
+    </div>
+  );
+}
+
+function PermissionMenu({ id, handoff, handoffWrite, mode, agent, view, antigravityReady, change, savePermission, onClose }) {
+  const menu = useRef(null);
+  const { style: popStyle, placement } = usePopoverPlacement(null, menu, { align: 'left', maxHeightCap: 340, maxWidthCap: 345 });
+  return (
+    <div id={id} ref={menu} className="composer-popover permission-menu" role="group" aria-label="执行权限选项"
+      data-placement={placement} style={popStyle || undefined}>
+      {handoff
+        ? <p>{handoffWrite ? '接力任务已开启隔离写入权限。' : '接力任务当前采用只读权限。'}</p>
+        : <>
+          <div className="permission-menu-heading">如何批准执行操作？</div>
+          {permissionModes.map(({ id: modeId, title, description, icon: Icon }) =>
+            <button key={modeId} type="button" aria-label={title} aria-pressed={mode === modeId} data-permission={modeId} className="permission-option"
+              onClick={() => {
+                const next = modeId === 'read-only'
+                  ? { write: false, review: 'request-review' }
+                  : { write: true, review: modeId };
+                change(next);
+                savePermission?.(next);
+                onClose();
+              }}>
+              <Icon size={18} aria-hidden="true" />
+              <span className="permission-description"><strong>{title}</strong><small>{description}</small></span>
+              {mode === modeId && <Check className="permission-selected" size={16} aria-hidden="true" />}
+            </button>)}
+          {agent === 'codex' && <label><input type="checkbox" disabled={!view.write || (!antigravityReady && !view.followUp)} checked={Boolean(view.write && view.followUp)} onChange={event => {
+            const next = { followUp: event.target.checked };
+            change(next);
+            savePermission?.(next);
+          }} />完成后交给 Antigravity 复核</label>}
+        </>}
     </div>
   );
 }
@@ -392,33 +438,20 @@ export function ComposerToolbar({
           data-permission={handoff ? (handoffWrite ? 'workspace-write' : 'read-only') : mode} onClick={event => toggle('permissions', event)}>
           <PermissionIcon size={16} aria-hidden="true" /><span>{permission}</span><ChevronDown size={13} aria-hidden="true" />
         </button>
-        {open === 'permissions' && <div id={permissionMenuId} className="composer-popover permission-menu" role="group" aria-label="执行权限选项">
-          {handoff
-            ? <p>{handoffWrite ? '接力任务已开启隔离写入权限，可在右侧边栏「接力」页修改。' : '接力任务当前采用只读权限，可在右侧边栏「接力」页修改。'}</p>
-            : <>
-              <div className="permission-menu-heading">如何批准执行操作？</div>
-              {permissionModes.map(({ id, title, description, icon: Icon }) =>
-                <button key={id} type="button" aria-label={title} aria-pressed={mode === id} data-permission={id} className="permission-option"
-                  onClick={() => {
-                    const next = id === 'read-only'
-                      ? { write: false, review: 'request-review' }
-                      : { write: true, review: id };
-                    change(next);
-                    savePermission?.(next);
-                    setOpen('');
-                    opener.current?.focus();
-                  }}>
-                  <Icon size={18} aria-hidden="true" />
-                  <span className="permission-description"><strong>{title}</strong><small>{description}</small></span>
-                  {mode === id && <Check className="permission-selected" size={16} aria-hidden="true" />}
-                </button>)}
-              {agent === 'codex' && <label><input type="checkbox" disabled={!view.write || (!antigravityReady && !view.followUp)} checked={Boolean(view.write && view.followUp)} onChange={event => {
-                const next = { followUp: event.target.checked };
-                change(next);
-                savePermission?.(next);
-              }} />完成后交给 Antigravity 复核</label>}
-            </>}
-        </div>}
+        {open === 'permissions' && (
+          <PermissionMenu
+            id={permissionMenuId}
+            handoff={handoff}
+            handoffWrite={handoffWrite}
+            mode={mode}
+            agent={agent}
+            view={view}
+            antigravityReady={antigravityReady}
+            change={change}
+            savePermission={savePermission}
+            onClose={() => { setOpen(''); opener.current?.focus(); }}
+          />
+        )}
       </div>
       {!desktopTransfer && telemetry?.hasAny && (() => {
         const ttftText = formatTtft(telemetry.ttftMs);

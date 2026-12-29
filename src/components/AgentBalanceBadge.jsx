@@ -70,9 +70,13 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
   const popoverId = useId();
+  const popoverRef = useRef(null);
 
   useEffect(() => {
     if (!open) return;
+    requestAnimationFrame(() => {
+      popoverRef.current?.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+    });
     const onPointerDown = event => {
       if (!rootRef.current?.contains(event.target)) setOpen(false);
     };
@@ -127,6 +131,7 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
       {open && (
         <div
           id={popoverId}
+          ref={popoverRef}
           className={`balance-popover engine-${agent}`}
           role="dialog"
           aria-label={`${name} 余额详情`}

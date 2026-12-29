@@ -7,12 +7,14 @@ function fileIcon(name) {
   return FileCode2;
 }
 
-export function MentionMenu({ items, loading, activeIndex, onHover, onSelect }) {
-  if (!loading && !items.length) return null;
+export function MentionMenu({ items, loading, query = '', activeIndex, onHover, onSelect }) {
+  if (!loading && !items.length && !query) return null;
   return (
     <div className="mention-menu" role="listbox" aria-label="委派 Agent 或引用项目文件">
       {loading && !items.length ? (
         <div className="mention-menu-empty">正在搜索…</div>
+      ) : !items.length ? (
+        <div className="mention-menu-empty">未找到匹配的 Agent 或文件：{query}</div>
       ) : items.map((item, idx) => {
         if (item.kind === 'agent') {
           return (

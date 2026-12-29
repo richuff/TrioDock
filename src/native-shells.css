@@ -815,17 +815,14 @@ main,
   top: 2px !important;
   right: 2px !important;
   bottom: auto !important;
-  min-width: 16px;
-  height: 16px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 4px !important;
   border-radius: 999px !important;
   background: #dc2626 !important;
   color: #ffffff !important;
-  box-shadow: 0 0 0 2px var(--rail);
   font-variant-numeric: tabular-nums;
   border: 2px solid var(--rail);
-  min-width: 17px;
-  height: 17px;
   line-height: 13px !important;
   font-size: 9.5px !important;
   font-weight: 700 !important;
@@ -1580,7 +1577,7 @@ main,
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  z-index: 65;
+  z-index: var(--z-header-popover, 70);
   width: min(326px, calc(100vw - 32px));
   padding: 14px 15px;
   display: grid;
@@ -2054,11 +2051,11 @@ main,
   position: relative;
   z-index: 1;
 }
-/* 8. Open composer popovers DOWNWARD on centered welcome screen (fixes top clipping!) */
-.conversation-content.is-welcome .composer-popover {
+/* 8. Welcome screen composer popovers use dynamic data-placement + maxHeight via usePopoverPlacement */
+.conversation-content.is-welcome .composer-popover:not([data-placement]) {
   bottom: auto;
   top: calc(100% + 8px);
-  max-height: min(380px, max(200px, calc(100dvh - 420px)));
+  max-height: min(380px, calc(100dvh - 24px));
   min-height: 0;
   overflow-y: auto;
   display: flex;
@@ -2108,7 +2105,6 @@ main,
 .conversation-content.is-welcome .composer-popover .model-menu-list {
   flex: 1 1 auto;
   min-height: 0;
-  max-height: min(280px, max(120px, calc(100dvh - 540px)));
 }
 .composer-model .model-menu.engine-claude {
   border-radius: 16px;
