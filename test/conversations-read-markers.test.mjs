@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { countUnreadThreads, getReadMarker, isThreadUnread } from '../src/state/conversations.js';
+import { conversationsFor, countUnreadThreads, getReadMarker, isThreadUnread, partitionInboxJobs } from '../src/state/conversations.js';
 
 test('getReadMarker prefers live readIds over persisted savedMarkers', () => {
   assert.equal(getReadMarker('j1', { j1: 't2' }, { j1: 't1' }), 't2');
@@ -38,4 +38,16 @@ test('countUnreadThreads deduplicates multi-turn conversations and clears after 
     ...jobs,
   ];
   assert.equal(countUnreadThreads('codebuddy', withT3, [], {}, null, { t2: '2026-12-27T02:00:00Z' }), 2);
+});
+
+test('sideQuestion jobs stay isolated from conversations, unread badges, and inbox', () => {
+  const jobs = [
+    { id: 'main-1', conversationId: 'main-1', agent: 'codebuddy', state: 'done', title: 'main chat', updated: '2026-12-29T08:00:00Z', created: '2026-12-29T07:55:00Z' },
+    { id: 'sq-1', conversationId: 'sq-1', agent: 'codebuddy', state: 'failed', title: '侧问：这是什么', sideQuestion: true, sideParentId: 'main-1', updated: '2026-12-29T08:10:00Z', created: '2026-12-29T08:05:00Z' },
+  ];
+  const threads = conversationsFor('codebuddy', jobs, [], {});
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].id, 'main-1');
+  assert.equal(countUnreadThreads('codebuddy', jobs, [], {}, null, {}), 1);
+  assert.equal(partitionInboxJobs(jobs, {}, null, {}).total, 0);
 });

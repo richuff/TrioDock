@@ -10,6 +10,7 @@ import {
   fetchClaudeBalance,
   fetchCodeBuddyBalance,
   fetchCodexBalance,
+  fetchDeepSeekBalance,
   fetchOpenCodeBalance,
 } from '../desktop/usage.mjs';
 
@@ -276,6 +277,80 @@ test('fetchAntigravityBalance parses RetrieveUserQuotaSummary from explicitly in
     assert.equal(res.bars.length, 2);
     assert.equal(res.bars[0].label, 'Gemini · 5小时');
     assert.equal(res.bars[1].remainPct, 19);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('fetchDeepSeekBalance returns loginUrl when missing key and parses official balance API when present', async () => {
+  const home = makeTempHome();
+  try {
+    const missing = await fetchDeepSeekBalance({ home, env: {} });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.needsLogin, true);
+    assert.equal(missing.badge, '去登录');
+    assert.equal(missing.loginUrl, 'https://platform.deepseek.com/usage');
+
+    const okRes = await fetchDeepSeekBalance({
+      home,
+      env: { DEEPSEEK_API_KEY: 'sk-test-ds-key' },
+      fetchImpl: async (url, init) => {
+        assert.equal(url, 'https://api.deepseek.com/user/balance');
+        assert.equal(init.headers.Authorization, 'Bearer sk-test-ds-key');
+        return {
+          ok: true,
+          json: async () => ({
+            is_available: true,
+            balance_infos: [
+              { currency: 'CNY', total_balance: '18.50', granted_balance: '2.00', topped_up_balance: '16.50' },
+            ],
+          }),
+        };
+      },
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.badge, '¥18.5');
+    assert.equal(okRes.status, 'ok');
+    assert.equal(okRes.source, 'deepseek-billing');
+
+    // DSH Account Platform grant via x-dsh-auth-token takes priority
+    mkdirSync(join(home, '.dsh'), { recursive: true });
+    writeFileSync(join(home, '.dsh', '.credentials.yaml'), [
+      'version: 1',
+      'records:',
+      '  deepseek-account-platform/default:',
+      '    kind: bearer',
+      '    payload:',
+      '      token: fake-account-tok',
+      '      issuer: https://platform.deepseek.com',
+      '',
+    ].join('\n'), 'utf8');
+    const acctRes = await fetchDeepSeekBalance({
+      home,
+      env: {},
+      fetchImpl: async (url, init) => {
+        assert.equal(url, 'https://platform.deepseek.com/api/v0/users/get_user_summary');
+        assert.equal(init.headers['x-dsh-auth-token'], 'fake-account-tok');
+        return {
+          ok: true,
+          json: async () => ({
+            code: 0,
+            data: {
+              biz_code: 0,
+              biz_data: {
+                normal_wallets: [{ currency: 'CNY', balance: '0.250266' }],
+                bonus_wallets: [{ currency: 'CNY', balance: '0' }],
+                total_costs: [{ currency: 'CNY', amount: '129.7497' }],
+              },
+            },
+          }),
+        };
+      },
+    });
+    assert.equal(acctRes.ok, true);
+    assert.equal(acctRes.badge, '¥0.25');
+    assert.equal(acctRes.status, 'warn');
+    assert.ok(acctRes.details.some(d => d.label.includes('累计消费') && d.value === '¥129.75'));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

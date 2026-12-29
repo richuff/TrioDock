@@ -6,15 +6,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
+import { readDshCredentials, resolveDshHome } from './deepseek-providers.mjs';
 
 const execFileAsync = promisify(execFile);
 const DAY_MS = 86_400_000;
 const CACHE_TTL_MS = 60_000;
 const FETCH_TIMEOUT_MS = 8_000;
 const CODEBUDDY_BASE_URL = 'https://www.codebuddy.cn';
+const DEEPSEEK_LOGIN_URL = 'https://platform.deepseek.com/usage';
 const CANONICAL_B64_44 = /^[A-Za-z0-9+/]{43}=$/;
 const OPENCODE_ESTIMATE_LIMIT = 200;
-const AGENTS = ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy'];
+const AGENTS = ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'deepseek'];
+
+export const AGENT_LOGIN_URLS = {
+  deepseek: DEEPSEEK_LOGIN_URL,
+  claude: 'https://console.anthropic.com/settings/billing',
+  codex: 'https://chatgpt.com/#settings/Subscription',
+  antigravity: 'https://antigravity.google/',
+  opencode: 'https://opencode.ai/',
+  codebuddy: 'https://www.codebuddy.cn/',
+};
 
 function round1(value) {
   const n = Number(value);
@@ -1139,6 +1150,176 @@ export async function fetchAntigravityBalance(options = {}) {
   };
 }
 
+export async function fetchDeepSeekBalance(options = {}) {
+  const home = options.home || os.homedir();
+  const env = options.env || process.env;
+  const fetchImpl = options.fetchImpl || fetch;
+  const fetchedAt = new Date().toISOString();
+  const dshHome = (home !== os.homedir() && !env?.DSH_HOME)
+    ? path.join(home, '.dsh')
+    : resolveDshHome({ env, home });
+
+  let creds = { records: {}, refs: {} };
+  try {
+    creds = await readDshCredentials(dshHome);
+  } catch { /* ignore */ }
+
+  let lastAuthError = '';
+
+  // 1. Prefer DeepSeek Account Platform grant already signed in inside DSH (.credentials.yaml)
+  const accountRec = creds?.records?.['deepseek-account-platform/default'];
+  const accountToken = typeof accountRec?.payload?.token === 'string' ? accountRec.payload.token.trim() : '';
+  const rawIssuer = typeof accountRec?.payload?.issuer === 'string' ? accountRec.payload.issuer.trim() : 'https://platform.deepseek.com';
+  const issuerOk = (() => {
+    try {
+      const u = new URL(rawIssuer);
+      return u.protocol === 'https:' && u.hostname === 'platform.deepseek.com';
+    } catch { return false; }
+  })();
+
+  if (accountToken && issuerOk) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetchImpl('https://platform.deepseek.com/api/v0/users/get_user_summary', {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'x-dsh-auth-token': accountToken },
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const payload = await res.json();
+        const topCode = Number(payload?.code ?? -1);
+        const bizCode = Number(payload?.data?.biz_code ?? 0);
+        if (topCode === 0 && bizCode === 0) {
+          const biz = payload?.data?.biz_data || {};
+          const normalWallets = Array.isArray(biz.normal_wallets) ? biz.normal_wallets : [];
+          const bonusWallets = Array.isArray(biz.bonus_wallets) ? biz.bonus_wallets : [];
+          const totalCosts = Array.isArray(biz.total_costs) ? biz.total_costs : [];
+          const primaryNormal = normalWallets.find(w => w?.currency === 'CNY') || normalWallets[0];
+          const primaryBonus = bonusWallets.find(w => w?.currency === (primaryNormal?.currency || 'CNY')) || bonusWallets[0];
+          const primaryCost = totalCosts.find(w => w?.currency === (primaryNormal?.currency || 'CNY')) || totalCosts[0];
+          const normalVal = primaryNormal ? Number(primaryNormal.balance) : 0;
+          const bonusVal = primaryBonus ? Number(primaryBonus.balance) : 0;
+          const totalVal = (Number.isFinite(normalVal) ? normalVal : 0) + (Number.isFinite(bonusVal) ? bonusVal : 0);
+          const currency = String(primaryNormal?.currency || primaryBonus?.currency || 'CNY').toUpperCase();
+          const symbol = currency === 'USD' ? '$' : currency === 'CNY' ? '¥' : `${currency} `;
+          const badge = `${symbol}${round2(totalVal)}`;
+          const status = totalVal <= 0 ? 'danger' : (totalVal < 5 ? 'warn' : 'ok');
+          const details = [];
+          if (primaryNormal) details.push({ label: `充值余额 (${currency})`, value: `${symbol}${round2(normalVal)}` });
+          if (primaryBonus && Number.isFinite(bonusVal)) details.push({ label: `赠送余额 (${currency})`, value: `${symbol}${round2(bonusVal)}` });
+          if (primaryCost && Number.isFinite(Number(primaryCost.amount))) {
+            const cCur = String(primaryCost.currency || currency).toUpperCase();
+            const cSym = cCur === 'USD' ? '$' : cCur === 'CNY' ? '¥' : `${cCur} `;
+            details.push({ label: `累计消费 (${cCur})`, value: `${cSym}${round2(Number(primaryCost.amount))}` });
+          }
+          details.push({ label: '凭证来源', value: 'DeepSeek Account（DSH 登录态）' });
+          return {
+            agent: 'deepseek', ok: true, loginUrl: DEEPSEEK_LOGIN_URL,
+            kind: 'quota', source: 'deepseek-billing', isOfficial: true,
+            badge, status,
+            bars: [],
+            summary: `官方账户可用余额 ${badge}（充值 ${symbol}${round2(normalVal)}）`,
+            details,
+            note: '以上为 DeepSeek 官方账户余额；第三方供应商（YC / va 等）额度请在对应平台查看。',
+            error: null, hint: null, fetchedAt,
+          };
+        }
+        if (topCode === 40003) lastAuthError = 'DSH 内置 DeepSeek 账号登录已失效';
+      } else if (res.status === 401 || res.status === 403) {
+        lastAuthError = 'DSH 内置 DeepSeek 账号登录已失效';
+      }
+    } catch {
+      lastAuthError = '无法连接 DeepSeek 账号余额接口';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 2. Fallback to DEEPSEEK_API_KEY (env or DSH .credentials.yaml refs)
+  let apiKey = String(env?.DEEPSEEK_API_KEY || '').trim();
+  let keySource = apiKey ? '环境变量 DEEPSEEK_API_KEY' : '';
+  if (!apiKey) {
+    const fromCred = typeof creds?.refs?.DEEPSEEK_API_KEY === 'string' ? creds.refs.DEEPSEEK_API_KEY.trim() : '';
+    if (fromCred) {
+      apiKey = fromCred;
+      keySource = 'DSH .credentials.yaml';
+    }
+  }
+
+  if (!apiKey) {
+    return {
+      agent: 'deepseek', ok: false, needsLogin: true, loginUrl: DEEPSEEK_LOGIN_URL,
+      kind: 'quota', source: 'deepseek-billing', isOfficial: true,
+      badge: '去登录', status: lastAuthError ? 'danger' : 'muted', bars: [], details: [],
+      error: lastAuthError || '未检测到 DeepSeek 登录态或 DEEPSEEK_API_KEY',
+      hint: '点击「前往登录」打开 DeepSeek 开放平台查看余额，或在 DSH 中登录官方账号 / 配置 DEEPSEEK_API_KEY。',
+      fetchedAt,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl('https://api.deepseek.com/user/balance', {
+      method: 'GET',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return {
+        agent: 'deepseek', ok: false, needsLogin: true, loginUrl: DEEPSEEK_LOGIN_URL,
+        kind: 'quota', source: 'deepseek-billing', isOfficial: true,
+        badge: '去登录', status: res.status === 401 || res.status === 403 ? 'danger' : 'muted',
+        bars: [], details: [],
+        error: res.status === 401 || res.status === 403 ? 'DeepSeek 登录凭证已失效或无权限' : `余额查询失败（HTTP ${res.status}）`,
+        hint: '点击「前往登录」打开 DeepSeek 开放平台重新确认账号与余额。',
+        fetchedAt,
+      };
+    }
+    const payload = await res.json();
+    const infos = Array.isArray(payload?.balance_infos) ? payload.balance_infos : [];
+    const primary = infos.find(item => item?.currency === 'CNY') || infos[0];
+    const totalVal = primary ? Number(primary.total_balance) : NaN;
+    const currency = String(primary?.currency || 'CNY').toUpperCase();
+    const symbol = currency === 'USD' ? '$' : currency === 'CNY' ? '¥' : `${currency} `;
+    const badge = Number.isFinite(totalVal) ? `${symbol}${round2(totalVal)}` : (payload?.is_available ? '可用' : '余额不足');
+    const status = !payload?.is_available || (Number.isFinite(totalVal) && totalVal <= 0)
+      ? 'danger'
+      : (Number.isFinite(totalVal) && totalVal < 5 ? 'warn' : 'ok');
+    const details = [];
+    for (const item of infos) {
+      const cur = String(item?.currency || '').toUpperCase();
+      const sym = cur === 'USD' ? '$' : cur === 'CNY' ? '¥' : `${cur} `;
+      details.push({ label: `${cur} 总余额`, value: `${sym}${item.total_balance ?? '0'}` });
+      if (item.topped_up_balance !== undefined) details.push({ label: `${cur} 充值余额`, value: `${sym}${item.topped_up_balance}` });
+      if (item.granted_balance !== undefined) details.push({ label: `${cur} 赠送余额`, value: `${sym}${item.granted_balance}` });
+    }
+    if (keySource) details.push({ label: '凭证来源', value: keySource });
+    return {
+      agent: 'deepseek', ok: true, loginUrl: DEEPSEEK_LOGIN_URL,
+      kind: 'quota', source: 'deepseek-billing', isOfficial: true,
+      badge, status,
+      bars: [],
+      summary: Number.isFinite(totalVal) ? `官方账户可用余额 ${symbol}${round2(totalVal)}` : '官方账户状态正常',
+      details,
+      note: '以上为 DeepSeek 官方 API 余额；第三方供应商（YC / va 等）额度请在对应平台查看。',
+      error: null, hint: null, fetchedAt,
+    };
+  } catch (err) {
+    return {
+      agent: 'deepseek', ok: false, needsLogin: true, loginUrl: DEEPSEEK_LOGIN_URL,
+      kind: 'quota', source: 'deepseek-billing', isOfficial: true,
+      badge: '去登录', status: 'muted', bars: [], details: [],
+      error: err?.name === 'AbortError' ? 'DeepSeek 余额接口请求超时' : '无法连接 DeepSeek 余额接口',
+      hint: '点击「前往登录」打开 DeepSeek 开放平台查看。',
+      fetchedAt,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function createBalanceService(deps = {}) {
   const cache = new Map();
   const inFlight = new Map();
@@ -1161,6 +1342,7 @@ export function createBalanceService(deps = {}) {
     }
     if (agent === 'claude') return fetchClaudeBalance({ home, env, fetchImpl });
     if (agent === 'antigravity') return fetchAntigravityBalance({ home, env, fetchImpl, command: commands.antigravity, skipCli: deps.skipCli });
+    if (agent === 'deepseek') return fetchDeepSeekBalance({ home, env, fetchImpl });
     throw new Error(`未知引擎: ${agent}`);
   }
 
@@ -1174,8 +1356,9 @@ export function createBalanceService(deps = {}) {
     seqMap.set(agent, seq);
     const promise = queryAgent(agent)
       .catch(err => ({
-        agent, ok: false, kind: 'quota', source: 'error', isOfficial: false,
-        badge: '查询失败', status: 'muted', bars: [], details: [],
+        agent, ok: false, needsLogin: true, loginUrl: AGENT_LOGIN_URLS[agent] || null,
+        kind: 'quota', source: 'error', isOfficial: false,
+        badge: '去登录', status: 'muted', bars: [], details: [],
         error: String(err?.message || '查询失败'), fetchedAt: new Date().toISOString(),
       }))
       .then(value => {

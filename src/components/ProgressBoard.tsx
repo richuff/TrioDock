@@ -2,7 +2,7 @@ import React, { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   Activity, ArrowDown, ArrowRightLeft, ArrowUp, ArrowUpDown, Check,
   CheckCircle2, ChevronDown, ChevronRight, Clock3, Columns3, Copy, Download,
-  FileCode2, History, Plus, Radio, Search, Table2, Trash2, TrendingUp, Users, X,
+  FileCode2, History, Pencil, Plus, Radio, Search, Table2, Trash2, TrendingUp, Users, X,
 } from 'lucide-react';
 import { api } from '../client/api';
 import {
@@ -27,6 +27,7 @@ const clientLabels: Record<string, string> = {
   codex: 'Codex',
   opencode: 'OpenCode',
   codebuddy: 'CodeBuddy',
+  deepseek: 'DeepSeek',
   custom: '外部 Agent',
   user: '用户',
 };
@@ -145,6 +146,10 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
   const [draftProgress, setDraftProgress] = useState('0');
   const [draftNext, setDraftNext] = useState('');
   const [savingReport, setSavingReport] = useState(false);
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
+  const [draftGoalTitle, setDraftGoalTitle] = useState('');
+  const [draftGoalDesc, setDraftGoalDesc] = useState('');
+  const [savingGoal, setSavingGoal] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -176,10 +181,28 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
       return;
     }
     setExpandedRowId(task.id);
+    setEditingGoalId(null);
     setDraftNote('');
     setDraftProgress(String(Number(task.progress) || 0));
     setDraftNext(task.handoffTo || '');
   };
+
+  async function handleSaveGoal(event: React.FormEvent, task: any) {
+    event.preventDefault();
+    const nextTitle = draftGoalTitle.trim();
+    if (!nextTitle || savingGoal) return;
+    setSavingGoal(true);
+    try {
+      await perform(() => api.hubUpdateTask({
+        taskId: task.id,
+        title: nextTitle,
+        description: draftGoalDesc.trim(),
+      }), '已更新任务目标');
+      setEditingGoalId(null);
+    } finally {
+      setSavingGoal(false);
+    }
+  }
 
   const selectedWs = useMemo(
     () => snapshot.workspaces.find((item: any) => item.id === workspace),
@@ -361,7 +384,7 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
               <strong title={titleText}>{titleText}</strong>
               {mergedCount > 1 && <span className="board-merged-tag" title={`已合并 ${mergedCount} 条重复目标`}>×{mergedCount}</span>}
             </div>
-            {descText && <small className="board-cell-sub" title={descText}>{descText}</small>}
+            {descText && !/^\/[a-z][\w-]*(?:\s.*)?$/i.test(descText) && <small className="board-cell-sub" title={descText}>{descText}</small>}
           </td>
           <td className="col-progress">
             <div className="board-excel-progress" aria-label={`进度 ${progress}%`}>
@@ -422,8 +445,50 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
               <div className="board-excel-detail">
                 <div className="board-detail-main">
                   <div className="board-detail-block">
-                    <span className="board-detail-label">目标 / 说明</span>
-                    <p>{cleanBoardText(task.description) || titleText}</p>
+                    <div className="board-goal-head">
+                      <span className="board-detail-label">目标 / 说明</span>
+                      {editingGoalId !== task.id && (
+                        <button
+                          type="button"
+                          className="board-edit-goal-btn"
+                          onClick={() => {
+                            setEditingGoalId(task.id);
+                            setDraftGoalTitle(titleText);
+                            setDraftGoalDesc(cleanBoardText(task.description));
+                          }}
+                        >
+                          <Pencil size={11} aria-hidden="true" />编辑
+                        </button>
+                      )}
+                    </div>
+                    {editingGoalId === task.id ? (
+                      <form className="board-goal-edit-form" onSubmit={e => void handleSaveGoal(e, task)}>
+                        <input
+                          className="board-report-input"
+                          value={draftGoalTitle}
+                          onChange={e => setDraftGoalTitle(e.target.value)}
+                          placeholder="任务目标标题"
+                          maxLength={140}
+                          required
+                        />
+                        <textarea
+                          className="board-report-input board-goal-textarea"
+                          rows={2}
+                          value={draftGoalDesc}
+                          onChange={e => setDraftGoalDesc(e.target.value)}
+                          placeholder="任务目标说明（可选）"
+                          maxLength={4000}
+                        />
+                        <div className="board-goal-edit-actions">
+                          <RuiButton type="button" size="sm" onClick={() => setEditingGoalId(null)}>取消</RuiButton>
+                          <RuiButton type="submit" variant="primary" size="sm" disabled={savingGoal || !draftGoalTitle.trim()}>
+                            <Check size={12} />{savingGoal ? '保存中…' : '保存目标'}
+                          </RuiButton>
+                        </div>
+                      </form>
+                    ) : (
+                      <p>{cleanBoardText(task.description) || titleText}</p>
+                    )}
                   </div>
 
                   <form className="board-report-form" onSubmit={e => void handleSaveReport(e, task)}>
@@ -439,11 +504,13 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
                       <label className="board-progress-input" title="完成进度百分比">
                         <span>进度</span>
                         <input
-                          type="number"
-                          min={0}
-                          max={100}
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={3}
+                          aria-label="完成进度百分比"
                           value={draftProgress}
-                          onChange={e => setDraftProgress(e.target.value)}
+                          onChange={e => setDraftProgress(e.target.value.replace(/\D+/g, '').slice(0, 3))}
                         />
                         <span>%</span>
                       </label>

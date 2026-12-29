@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Code2, Copy, Eye, FileText, Image as ImageIcon, Pencil, RotateCcw } from 'lucide-react';
+import { ArrowRightLeft, Check, Code2, Copy, Eye, FileText, Image as ImageIcon, Pencil, Quote, RotateCcw } from 'lucide-react';
 import { RenderedMarkdown } from './RenderedMarkdown';
 import { api } from '../client/api';
 
@@ -108,14 +108,38 @@ function parseUserAttachments(raw) {
   return { body: body.trim(), attachments };
 }
 
-export const ChatMessage = memo(function ChatMessage({ role, name, text, copy, onEdit, onResend, children, streaming, agent }) {
+export const ChatMessage = memo(function ChatMessage({
+  role, name, text, copy, onEdit, onResend, onQuote, onRegenerate, onHandoffReply, handoffTargets, children, streaming, agent,
+}) {
   const [copied, setCopied] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const handoffRef = useRef(null);
   const timerRef = useRef(null);
   const parsedUser = useMemo(() => role === 'user' ? parseUserAttachments(text) : null, [role, text]);
 
   useEffect(() => () => {
     if (timerRef.current) clearTimeout(timerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (!handoffOpen) return undefined;
+    const close = e => { if (!handoffRef.current?.contains(e.target)) setHandoffOpen(false); };
+    const onKey = e => { if (e.key === 'Escape') setHandoffOpen(false); };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [handoffOpen]);
+
+  const pickSelectedOrFull = () => {
+    try {
+      const sel = window.getSelection?.()?.toString().trim();
+      if (sel && text && text.includes(sel)) return sel;
+    } catch { /* ignore */ }
+    return text;
+  };
 
   const handleCopy = () => {
     if (!copy || !text) return;
@@ -201,17 +225,73 @@ export const ChatMessage = memo(function ChatMessage({ role, name, text, copy, o
         </div>
       )}
       {children}
-      {text && copy && (
+      {text && !streaming && (copy || onQuote || onRegenerate || (onHandoffReply && handoffTargets?.length > 0)) && (
         <div className="chat-message-actions" role="toolbar" aria-label="回复操作">
-          <button
-            type="button"
-            className={'chat-copy icon-button tiny' + (copied ? ' is-copied' : '')}
-            aria-label={copied ? '已复制回复' : '复制回复'}
-            title={copied ? '已复制' : '复制回复'}
-            onClick={handleCopy}
-          >
-            {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-          </button>
+          {copy && (
+            <button
+              type="button"
+              className={'chat-copy icon-button tiny' + (copied ? ' is-copied' : '')}
+              aria-label={copied ? '已复制回复' : '复制回复'}
+              title={copied ? '已复制' : '复制'}
+              onClick={handleCopy}
+            >
+              {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+            </button>
+          )}
+          {onQuote && (
+            <button
+              type="button"
+              className="chat-copy icon-button tiny"
+              aria-label="引用追问"
+              title="引用追问（有选中文字时仅引用选中部分）"
+              onClick={() => onQuote(pickSelectedOrFull())}
+            >
+              <Quote size={13} aria-hidden="true" />
+            </button>
+          )}
+          {onRegenerate && (
+            <button
+              type="button"
+              className="chat-copy icon-button tiny"
+              aria-label="重新生成"
+              title="重新生成本轮回复"
+              onClick={onRegenerate}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+            </button>
+          )}
+          {onHandoffReply && handoffTargets?.length > 0 && (
+            <div className="chat-handoff-wrap" ref={handoffRef}>
+              <button
+                type="button"
+                className="chat-copy icon-button tiny"
+                aria-label="转交给其他 Agent"
+                aria-expanded={handoffOpen}
+                title="携带本条回复转交给其他 Agent"
+                onClick={() => setHandoffOpen(v => !v)}
+              >
+                <ArrowRightLeft size={13} aria-hidden="true" />
+              </button>
+              {handoffOpen && (
+                <div className="chat-handoff-menu" role="menu" aria-label="转交目标 Agent">
+                  <span className="chat-handoff-head">转交并引用到</span>
+                  {handoffTargets.map(target => (
+                    <button
+                      key={target.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHandoffOpen(false);
+                        onHandoffReply(target.id, pickSelectedOrFull());
+                      }}
+                    >
+                      <span>{target.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </article>

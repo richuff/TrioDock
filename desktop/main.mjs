@@ -185,7 +185,7 @@ else {
       }
     });
     const attentionAgentNames = {
-      claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy',
+      claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy', deepseek: 'DeepSeek',
     };
     service.events.on('job-attention', payload => {
       if (!win || win.isDestroyed() || win.isFocused()) return;

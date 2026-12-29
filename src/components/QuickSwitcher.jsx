@@ -9,6 +9,7 @@ const ENGINES = [
   ['codex', 'Codex'],
   ['opencode', 'OpenCode'],
   ['codebuddy', 'CodeBuddy'],
+  ['deepseek', 'DeepSeek'],
 ];
 
 const ENGINE_LABELS = Object.fromEntries(ENGINES);
@@ -31,9 +32,9 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
     const actions = [
       { id: 'act:new', kind: 'action', icon: SquarePen, title: agent ? `在 ${ENGINE_LABELS[agent]} 新建对话` : '新建任务', meta: 'Ctrl+N', run: () => onNewChat() },
       { id: 'act:board', kind: 'action', icon: Layers3, title: '打开进度看板', meta: '工作台', run: () => onNav('board') },
-      { id: 'act:balances', kind: 'action', icon: RotateCcw, title: '刷新全部余额与额度', meta: '5 引擎', run: () => onRefreshBalances() },
+      { id: 'act:balances', kind: 'action', icon: RotateCcw, title: '刷新全部余额与额度', meta: '6 引擎', run: () => onRefreshBalances() },
       { id: 'act:theme', kind: 'action', icon: SunMoon, title: '切换深色 / 浅色主题', meta: '外观', run: () => onToggleTheme?.() },
-      { id: 'floral:auto', kind: 'action', icon: Flower2, title: '主题：随引擎切换五色花语', meta: '花卉背景', run: () => onSelectFloralTheme?.('auto') },
+      { id: 'floral:auto', kind: 'action', icon: Flower2, title: '主题：随引擎切换六色花语', meta: '花卉背景', run: () => onSelectFloralTheme?.('auto') },
       ...FLORAL_THEMES.map(item => ({
         id: `floral:${item.id}`,
         kind: 'action',

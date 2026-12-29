@@ -52,6 +52,7 @@ const ENGINE_OPTIONS = [
   ['codex', 'Codex', ENGINE_META.codex.color],
   ['opencode', 'OpenCode', ENGINE_META.opencode.color],
   ['codebuddy', 'CodeBuddy', ENGINE_META.codebuddy.color],
+  ['deepseek', 'DeepSeek', ENGINE_META.deepseek.color],
 ];
 
 function useAgyPrefs() {
@@ -1014,7 +1015,10 @@ function modelFamily(raw) {
     .toLowerCase();
 }
 
-export function AutoCompactToast({ agent, sessionId, modelLabel, busy, hasDraft, onRunCompact }) {
+const COMPACT_COMMAND_AGENTS = new Set(['claude', 'codebuddy']);
+
+export function AutoCompactToast({ agent, sessionId, modelLabel, busy, hasDraft, compactSupported, onRunCompact }) {
+  const canAutoCompact = typeof compactSupported === 'boolean' ? compactSupported : COMPACT_COMMAND_AGENTS.has(agent);
   const prefs = useAgyPrefs();
   const stateRef = useRef({
     convKey: '',
@@ -1105,6 +1109,10 @@ export function AutoCompactToast({ agent, sessionId, modelLabel, busy, hasDraft,
       return;
     }
     if (!prefs.acEnabled) return;
+    if (!canAutoCompact) {
+      showNotice(t('当前执行器接口不支持 /compact 命令，已跳过自动压缩'), 2800);
+      return;
+    }
     if (prefs.acScope === 'family' && modelFamily(prev) === modelFamily(modelLabel)) return;
     if (Date.now() - st.lastCompactAt < 15_000) return;
 
@@ -1165,7 +1173,7 @@ export function AutoCompactToast({ agent, sessionId, modelLabel, busy, hasDraft,
     })();
 
     return () => { cancelled = true; };
-  }, [agent, sessionId, modelLabel, busy, hasDraft, prefs.acEnabled, prefs.acScope, prefs.acMinTokens, onRunCompact, cancelPending, hideToast, showNotice]);
+  }, [agent, sessionId, modelLabel, busy, hasDraft, canAutoCompact, prefs.acEnabled, prefs.acScope, prefs.acMinTokens, onRunCompact, cancelPending, hideToast, showNotice]);
 
   useEffect(() => () => { cancelPending(); hideToast(); }, [cancelPending, hideToast]);
   return null;

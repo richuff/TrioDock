@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
-export const agents = ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy'];
+export const agents = ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'deepseek'];
 export const activeStates = ['queued', 'running', 'approval', 'stopping'];
 export const labels = {
   claude: 'Claude Desktop',
@@ -9,6 +9,7 @@ export const labels = {
   codex: 'Codex',
   opencode: 'OpenCode',
   codebuddy: 'CodeBuddy',
+  deepseek: 'DeepSeek',
 };
 
 export class Store {

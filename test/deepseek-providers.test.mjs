@@ -1,0 +1,275 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
+import {
+  deleteDeepSeekProvider,
+  fetchDeepSeekProviderModels,
+  getDeepSeekProvidersSnapshot,
+  saveDeepSeekProvider,
+  setDeepSeekDefaultModel,
+  syncDeepSeekProvidersToAcp,
+} from '../desktop/deepseek-providers.mjs';
+import { readDeepSeekModelInfo } from '../desktop/discovery.mjs';
+import { mergeNativeHistory, readNativeHistory, scanNativeHistory } from '../desktop/native-history.mjs';
+import { collectContextStats } from '../desktop/context-stats.mjs';
+
+function makeTempDshHome() {
+  const root = mkdtempSync(join(tmpdir(), 'triodock-dsh-test-'));
+  mkdirSync(join(root, 'profiles', 'web'), { recursive: true });
+  mkdirSync(join(root, 'profiles', 'acp'), { recursive: true });
+  return root;
+}
+
+test('DeepSeek provider CRUD, Web->ACP sync, secret masking, and !!js preservation', async () => {
+  const dshHome = makeTempDshHome();
+  try {
+    writeFileSync(join(dshHome, '.credentials.yaml'), [
+      'version: 1',
+      'records:',
+      '  deepseek-account-platform/default:',
+      '    kind: bearer',
+      '    payload:',
+      '      token: secret-account-tok',
+      'refs:',
+      '  YC_API_KEY: sk-yc-1234567890',
+      '',
+    ].join('\n'), 'utf8');
+
+    writeFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), [
+      '- id: custom-js-entry',
+      '  name: "@deepseek-ai/test"',
+      '  disabled: !!js "!ctx.get(\'flag\')"',
+      '- id: dsh-connect-workbuddy',
+      '  name: dsh-connect-workbuddy',
+      '  config:',
+      '    enabled: true',
+      '- id: agent-default-model',
+      '  name: "@deepseek-ai/dsh-agent-default-model"',
+      '  config:',
+      '    provider: workbuddy',
+      '    model: deepseek-v4.1-flash',
+      '- id: llm-pi-ai',
+      '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+      '  config:',
+      '    providers:',
+      '      yc:',
+      '        displayName: YC',
+      '        apiKeyEnv: YC_API_KEY',
+      '        api: openai-completions',
+      '        baseURL: http://127.0.0.1:5559/v1',
+      '        compat:',
+      '          supportsStore: false',
+      '        models:',
+      '          - id: deepseek-v4.1-flash',
+      '            name: deepseek-v4.1-flash',
+      '',
+    ].join('\n'), 'utf8');
+
+    writeFileSync(join(dshHome, 'profiles', 'acp', 'cordis.patch.yml'), '[]\n', 'utf8');
+
+    const env = { DSH_HOME: dshHome };
+    const snap0 = await getDeepSeekProvidersSnapshot({ env });
+    assert.equal(snap0.providers.length, 1);
+    assert.equal(snap0.providers[0].id, 'yc');
+    assert.equal(snap0.providers[0].inWeb, true);
+    assert.equal(snap0.providers[0].inAcp, false);
+    assert.equal(snap0.providers[0].hasApiKey, true);
+    assert.equal(snap0.providers[0].apiKeyPreview, 'sk-***90');
+    assert.equal(JSON.stringify(snap0).includes('sk-yc-1234567890'), false);
+    assert.equal(JSON.stringify(snap0).includes('secret-account-tok'), false);
+    assert.equal(snap0.unsyncedWebProviders.length, 1);
+
+    // Sync Web -> ACP without leaking dsh-connect-workbuddy or web-only workbuddy default
+    const snapSynced = await syncDeepSeekProvidersToAcp({ env });
+    assert.equal(snapSynced.syncedCount, 1);
+    assert.equal(snapSynced.unsyncedWebProviders.length, 0);
+    const acpRaw = readFileSync(join(dshHome, 'profiles', 'acp', 'cordis.patch.yml'), 'utf8');
+    assert.equal(acpRaw.includes('dsh-connect-workbuddy'), false);
+    assert.equal(acpRaw.includes('workbuddy'), false);
+    assert.equal(acpRaw.includes('yc:'), true);
+
+    // Add a new custom provider with API key and set as default
+    const snapAdded = await saveDeepSeekProvider({
+      id: 'openrouter',
+      displayName: 'OpenRouter',
+      api: 'openai-completions',
+      baseURL: 'https://openrouter.ai/api/v1/',
+      apiKeyEnv: 'OPENROUTER_API_KEY',
+      apiKey: 'sk-or-v1-supersecretkey99',
+      models: [
+        { id: 'deepseek/deepseek-chat', name: 'DeepSeek Chat', contextWindow: 131072 },
+      ],
+      setAsDefault: true,
+      defaultModelId: 'deepseek/deepseek-chat',
+    }, { env });
+
+    assert.equal(snapAdded.providers.length, 2);
+    const orProv = snapAdded.providers.find(p => p.id === 'openrouter');
+    assert.ok(orProv);
+    assert.equal(orProv.baseURL, 'https://openrouter.ai/api/v1');
+    assert.equal(orProv.hasApiKey, true);
+    assert.equal(orProv.apiKeyPreview, 'sk-***99');
+    assert.equal(orProv.inAcp, true);
+    assert.equal(orProv.inWeb, true);
+    assert.equal(snapAdded.defaultModel.provider, 'openrouter');
+    assert.equal(snapAdded.defaultModel.model, 'deepseek/deepseek-chat');
+
+    // Verify !!js and records survived untouched
+    const webRawAfter = readFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), 'utf8');
+    assert.equal(webRawAfter.includes('!<tag:yaml.org,2002:js>') || webRawAfter.includes('!!js'), true);
+    assert.equal(webRawAfter.includes('dsh-connect-workbuddy'), true);
+    const credsAfter = readFileSync(join(dshHome, '.credentials.yaml'), 'utf8');
+    assert.equal(credsAfter.includes('secret-account-tok'), true);
+    assert.equal(credsAfter.includes('OPENROUTER_API_KEY'), true);
+
+    // Verify editing YC preserves unknown advanced field `compat`
+    await saveDeepSeekProvider({
+      id: 'yc',
+      displayName: 'YC Updated',
+      api: 'openai-completions',
+      baseURL: 'http://127.0.0.1:5559/v1',
+      apiKeyEnv: 'YC_API_KEY',
+      models: [{ id: 'deepseek-v4.1-flash', name: 'deepseek-v4.1-flash' }],
+    }, { env });
+    const webRawAfterEdit = readFileSync(join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), 'utf8');
+    assert.equal(webRawAfterEdit.includes('supportsStore: false'), true);
+
+    // Model discovery reflects custom provider/model IDs and default
+    const modelInfo = await readDeepSeekModelInfo({ env });
+    assert.equal(modelInfo.defaultModelId, 'openrouter/deepseek/deepseek-chat');
+    assert.ok(modelInfo.models.some(m => m.id === 'openrouter/deepseek/deepseek-chat' && m.isDefault));
+    assert.ok(modelInfo.models.some(m => m.id === 'yc/deepseek-v4.1-flash'));
+
+    // Set default to built-in account model
+    const snapDef = await setDeepSeekDefaultModel({ provider: 'deepseek-account', model: 'deepseek-v4-pro' }, { env });
+    assert.equal(snapDef.defaultModel.provider, 'deepseek-account');
+    assert.equal(snapDef.defaultModel.model, 'deepseek-v4-pro');
+
+    // Delete openrouter + credential
+    const snapDel = await deleteDeepSeekProvider('openrouter', { removeCredential: true, env });
+    assert.equal(snapDel.providers.length, 1);
+    const credsFinal = readFileSync(join(dshHome, '.credentials.yaml'), 'utf8');
+    assert.equal(credsFinal.includes('OPENROUTER_API_KEY'), false);
+    assert.equal(credsFinal.includes('YC_API_KEY'), true);
+  } finally {
+    rmSync(dshHome, { recursive: true, force: true });
+  }
+});
+
+test('fetchDeepSeekProviderModels parses OpenAI and Anthropic responses using stored credential', async () => {
+  const dshHome = makeTempDshHome();
+  try {
+    writeFileSync(join(dshHome, '.credentials.yaml'), 'version: 1\nrefs:\n  TEST_KEY: sk-test-abc\n', 'utf8');
+    const calls = [];
+    const fakeFetch = async (url, init) => {
+      calls.push({ url, headers: init.headers });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          data: [
+            { id: 'model-a', context_length: 128000 },
+            { id: 'model-b', display_name: 'Model B' },
+          ],
+        }),
+      };
+    };
+
+    const res1 = await fetchDeepSeekProviderModels({
+      baseURL: 'https://example.test/v1',
+      api: 'openai-completions',
+      apiKeyEnv: 'TEST_KEY',
+    }, { env: { DSH_HOME: dshHome }, fetchImpl: fakeFetch });
+
+    assert.equal(res1.ok, true);
+    assert.equal(res1.models.length, 2);
+    assert.equal(res1.models[0].contextWindow, 128000);
+    assert.equal(calls[0].url, 'https://example.test/v1/models');
+    assert.equal(calls[0].headers.Authorization, 'Bearer sk-test-abc');
+
+    const res2 = await fetchDeepSeekProviderModels({
+      baseURL: 'https://anthropic.test',
+      api: 'anthropic-messages',
+      apiKey: 'sk-ant-inline',
+    }, { env: { DSH_HOME: dshHome }, fetchImpl: fakeFetch });
+
+    assert.equal(res2.ok, true);
+    assert.equal(calls[1].url, 'https://anthropic.test/v1/models');
+    assert.equal(calls[1].headers['x-api-key'], 'sk-ant-inline');
+    assert.equal(calls[1].headers['anthropic-version'], '2023-06-01');
+  } finally {
+    rmSync(dshHome, { recursive: true, force: true });
+  }
+});
+
+test('DeepSeek zstd session logs import into native history and context stats', async () => {
+  const dshHome = makeTempDshHome();
+  const wsDir = mkdtempSync(join(tmpdir(), 'triodock-dsh-ws-'));
+  try {
+    const sessId = 'session-11111111-2222-3333-4444-555555555555';
+    const sessPath = join(dshHome, 'sessions', '--test-ws--', sessId);
+    mkdirSync(sessPath, { recursive: true });
+    const now = Date.now();
+    const lines = [
+      JSON.stringify({ type: 'session', version: 4, id: sessId, createdAt: now - 5000, cwd: wsDir, delegationDepth: 0 }),
+      JSON.stringify({ type: 'session/title', seq: 1, time: now - 4500, data: { title: '测试 DeepSeek 历史导入' } }),
+      JSON.stringify({ type: 'request/context', seq: 2, time: now - 4200, data: { provider: 'yc', model: 'deepseek-v4.1-flash', contextWindow: 128000 } }),
+      JSON.stringify({ type: 'user/message', seq: 3, time: now - 4000, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '帮我检查一下当前仓库状态' }] } }),
+      JSON.stringify({ type: 'assistant/message', seq: 4, time: now - 2000, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'reasoning', text: 'checking repo' }, { type: 'text', text: '仓库状态正常。' }] }, usage: { inputTokens: 400, outputTokens: 200, cacheReadTokens: 1600, totalTokens: 2200 } } }),
+      JSON.stringify({ type: 'tool/call', seq: 5, time: now - 1800, data: { turn: 1, step: 1, callId: 'c1', name: 'pwsh', arguments: JSON.stringify({ command: 'git status' }) } }),
+      JSON.stringify({ type: 'tool/result', seq: 6, time: now - 1500, data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'clean' }], isError: false } } }),
+    ].join('\n') + '\n';
+    writeFileSync(join(sessPath, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(lines, 'utf8')));
+
+    const scanRes = await scanNativeHistory({
+      home: dshHome,
+      codexRoot: join(dshHome, '_no_codex'),
+      claudeRoot: join(dshHome, '_no_claude'),
+      opencodeRoot: join(dshHome, '_no_oc'),
+      codebuddyRoot: join(dshHome, '_no_cb'),
+      deepseekRoot: dshHome,
+      previous: [],
+    });
+    let seq = 0;
+    const merged = await mergeNativeHistory(scanRes, {
+      home: dshHome,
+      workspaces: [],
+      previous: [],
+      uuid: () => `ws-${++seq}`,
+    });
+    const dshChats = merged.chats.filter(c => c.agent === 'deepseek');
+    assert.equal(dshChats.length, 1);
+    assert.equal(dshChats[0].title, '测试 DeepSeek 历史导入');
+    assert.equal(dshChats[0].nativeId, sessId);
+
+    const history = await readNativeHistory(dshChats[0]);
+    assert.equal(history.items.length, 2);
+    assert.equal(history.items[0].role, 'user');
+    assert.equal(history.items[1].role, 'assistant');
+    assert.equal(history.items[1].text, '仓库状态正常。');
+    assert.equal(history.telemetry.inputTokens, 400);
+    assert.equal(history.telemetry.outputTokens, 200);
+    assert.equal(history.telemetry.cacheReadTokens, 1600);
+
+    const stats = collectContextStats({ engine: 'deepseek', home: dshHome, env: { DSH_HOME: dshHome }, force: true });
+    assert.equal(stats.totals.sessions, 1);
+    assert.equal(stats.totals.inputTokens, 400);
+    assert.equal(stats.totals.outputTokens, 200);
+    assert.equal(stats.totals.cacheReadTokens, 1600);
+    assert.equal(stats.byEngine.deepseek.sessions, 1);
+
+    const detail = collectContextStats({ engine: 'deepseek', sessionId: sessId, home: dshHome, env: { DSH_HOME: dshHome }, force: true });
+    assert.ok(detail.session);
+    assert.equal(detail.session.engine, 'deepseek');
+    assert.equal(detail.session.context.used, 2000);
+    assert.equal(detail.session.stepRecords.length, 1);
+    assert.equal(detail.session.execRecords.length, 1);
+    assert.equal(detail.session.execRecords[0].prog, 'git');
+  } finally {
+    rmSync(dshHome, { recursive: true, force: true });
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});

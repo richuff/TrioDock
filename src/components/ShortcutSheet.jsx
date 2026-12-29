@@ -17,6 +17,8 @@ export const SHORTCUT_GROUPS = [
       { keys: ['Ctrl', 'B'], label: '展开 / 收起左侧工程与历史侧栏' },
       { keys: ['Ctrl', '\\'], label: '展开 / 收起右侧审阅 / 接力 / 目录侧栏' },
       { keys: ['Ctrl', 'F'], label: '在当前对话内容中搜索并跳转' },
+      { keys: ['Ctrl', 'L'], label: '引用当前选中的对话文本到输入框' },
+      { keys: ['Ctrl', 'E'], label: '用选中文本在右侧边栏打开侧问' },
     ],
   },
   {

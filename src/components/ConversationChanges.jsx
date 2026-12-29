@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  BarChart3, ChevronDown, Code2, Copy, Download, FileDiff, FileText,
-  FolderOpen, Globe, Image as ImageIcon, Search, Terminal,
+  AtSign, BarChart3, ChevronDown, ChevronRight, Code2, Copy, Download, FileDiff, FileText,
+  FolderOpen, GitBranch, Globe, Image as ImageIcon, MessageSquareQuote, RefreshCw, Search, Sparkles, Terminal,
 } from 'lucide-react';
 import { createTwoFilesPatch, formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
@@ -9,6 +9,7 @@ import { FilePreview } from './FilePreview';
 import { ContextSidebarPane } from './ContextOverview';
 import { SidebarBrowser } from './SidebarBrowser';
 import { SshSidebarPane } from './SshSidebarPane';
+import { SideQuestionPane } from './SideQuestionPane';
 
 const DOT_TEMP_RE = /(?:^|\/)\.(?:gemini\/cache|triodock\/tmp)\//i;
 const APPDATA_TEMP_RE = /(?:^|\/)appdata\/local\/temp\//i;
@@ -167,12 +168,37 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
   const [query, setQuery] = useState('');
   const [files, setFiles] = useState([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
+  const [gitStatus, setGitStatus] = useState(null);
+  const [loadingGit, setLoadingGit] = useState(false);
+  const [gitOpen, setGitOpen] = useState(true);
+
+  const refreshGit = () => {
+    if (!workspace?.id || !api.gitWorkspaceStatus) return;
+    setLoadingGit(true);
+    Promise.resolve(api.gitWorkspaceStatus(workspace.id))
+      .then(res => setGitStatus(res && typeof res === 'object' ? res : null))
+      .catch(() => setGitStatus(null))
+      .finally(() => setLoadingGit(false));
+  };
 
   useEffect(() => {
     setQuery('');
     setFiles([]);
     setLoadingFiles(false);
+    setGitStatus(null);
+    setLoadingGit(false);
   }, [workspace?.id]);
+
+  useEffect(() => {
+    if (!visible || !workspace?.id || !api.gitWorkspaceStatus) return;
+    let alive = true;
+    setLoadingGit(true);
+    Promise.resolve(api.gitWorkspaceStatus(workspace.id))
+      .then(res => { if (alive) setGitStatus(res && typeof res === 'object' ? res : null); })
+      .catch(() => { if (alive) setGitStatus(null); })
+      .finally(() => { if (alive) setLoadingGit(false); });
+    return () => { alive = false; };
+  }, [visible, workspace?.id]);
 
   useEffect(() => {
     if (!visible || !workspace?.id || !api.listWorkspaceFiles) {
@@ -189,6 +215,20 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
     }, 120);
     return () => { alive = false; clearTimeout(timer); };
   }, [visible, workspace?.id, query]);
+
+  const mentionFile = relPath => {
+    window.dispatchEvent(new CustomEvent('triodock:insert-composer', { detail: { text: `@${relPath} ` } }));
+  };
+
+  const askAiForCommit = () => {
+    if (!gitStatus?.files?.length) return;
+    const summary = gitStatus.files
+      .slice(0, 25)
+      .map(f => `- [${f.label}] ${f.path}${f.additions || f.deletions ? ` (+${f.additions} -${f.deletions})` : ''}`)
+      .join('\n');
+    const prompt = `请查看当前工作区 Git 变更（分支 ${gitStatus.branch || 'HEAD'}，共 ${gitStatus.totalChanged} 个文件），帮我快速审查风险并生成一条简洁清晰的中文 Git 提交信息：\n${summary}`;
+    window.dispatchEvent(new CustomEvent('triodock:insert-composer', { detail: { text: prompt } }));
+  };
 
   return (
     <div className="sidebar-pane-body directory-sidebar-pane" role="region" aria-label="项目目录与文件">
@@ -218,6 +258,62 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
             </div>
           </div>
 
+          {gitStatus?.isRepo && (
+            <div className="directory-git-card">
+              <div className="directory-git-head">
+                <button type="button" className="directory-git-toggle" onClick={() => setGitOpen(v => !v)} aria-expanded={gitOpen}>
+                  {gitOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <GitBranch size={12} aria-hidden="true" />
+                  <strong>{gitStatus.branch || 'HEAD'}</strong>
+                  {gitStatus.ahead > 0 && <em className="git-ahead-pill">↑{gitStatus.ahead}</em>}
+                  {gitStatus.behind > 0 && <em className="git-ahead-pill">↓{gitStatus.behind}</em>}
+                  <span className={`git-count-pill${gitStatus.totalChanged > 0 ? ' is-dirty' : ''}`}>
+                    {gitStatus.totalChanged > 0 ? `${gitStatus.totalChanged} 项变更` : '工作区干净'}
+                  </span>
+                </button>
+                <div className="directory-git-actions">
+                  {gitStatus.totalChanged > 0 && (
+                    <button type="button" className="directory-mini-btn" title="引用变更列表并让 AI 审查 / 写提交信息" onClick={askAiForCommit}>
+                      <Sparkles size={12} />
+                    </button>
+                  )}
+                  <button type="button" className="directory-mini-btn" title="刷新 Git 状态" disabled={loadingGit} onClick={refreshGit}>
+                    <RefreshCw size={12} className={loadingGit ? 'spinning' : undefined} />
+                  </button>
+                </div>
+              </div>
+              {gitOpen && gitStatus.files?.length > 0 && (
+                <div className="directory-git-list">
+                  {gitStatus.files.slice(0, 40).map(item => (
+                    <div key={item.path} className="directory-file-wrap">
+                      <button
+                        type="button"
+                        className="directory-file-row git-row"
+                        title={`预览 ${item.path}`}
+                        onClick={() => directoryProps.onOpenFile?.(item.path)}
+                      >
+                        <em className={`git-status-badge is-${item.status}`}>{item.label}</em>
+                        <span className="directory-file-path">{item.path}</span>
+                        {(item.additions > 0 || item.deletions > 0) && (
+                          <span className="git-numstat">
+                            {item.additions > 0 && <i className="is-add">+{item.additions}</i>}
+                            {item.deletions > 0 && <i className="is-del">-{item.deletions}</i>}
+                          </span>
+                        )}
+                      </button>
+                      <button type="button" className="directory-at-btn" title={`引用 @${item.path} 到输入框`} onClick={() => mentionFile(item.path)}>
+                        <AtSign size={11} />
+                      </button>
+                    </div>
+                  ))}
+                  {gitStatus.files.length > 40 && (
+                    <p className="muted small-text directory-empty">还有 {gitStatus.files.length - 40} 个变更文件…</p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="directory-browser">
             <div className="directory-search-wrap">
               <Search size={13} aria-hidden="true" />
@@ -236,16 +332,20 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
                 <p className="muted small-text directory-empty">{query ? '未找到匹配的文件。' : '当前目录暂无可预览文件。'}</p>
               )}
               {!loadingFiles && files.map(item => (
-                <button
-                  key={item.path}
-                  type="button"
-                  className="directory-file-row"
-                  title={`预览 ${item.path}`}
-                  onClick={() => directoryProps.onOpenFile?.(item.path)}
-                >
-                  {getFileIcon(item.path, 13)}
-                  <span className="directory-file-path">{item.path}</span>
-                </button>
+                <div key={item.path} className="directory-file-wrap">
+                  <button
+                    type="button"
+                    className="directory-file-row"
+                    title={`预览 ${item.path}`}
+                    onClick={() => directoryProps.onOpenFile?.(item.path)}
+                  >
+                    {getFileIcon(item.path, 13)}
+                    <span className="directory-file-path">{item.path}</span>
+                  </button>
+                  <button type="button" className="directory-at-btn" title={`引用 @${item.path} 到输入框`} onClick={() => mentionFile(item.path)}>
+                    <AtSign size={11} />
+                  </button>
+                </div>
               ))}
             </div>
           </div>
@@ -284,6 +384,7 @@ export function ConversationChanges({
   directoryProps,
   contextProps,
   browserProps,
+  sideProps,
 }) {
   const activeTurn = turns.find(turn => turn.id === selectedTurn) || turns.findLast(turn => turn.files.length) || turns.at(-1);
   const [selection, setSelection] = useState(null);
@@ -369,6 +470,16 @@ export function ConversationChanges({
         <button
           type="button"
           role="tab"
+          aria-selected={activeSection === 'side'}
+          className={`right-sidebar-tab${activeSection === 'side' ? ' active' : ''}`}
+          onClick={() => onSectionChange?.('side')}
+        >
+          <MessageSquareQuote size={12} aria-hidden="true" />
+          <span>侧问</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeSection === 'browser'}
           className={`right-sidebar-tab${activeSection === 'browser' ? ' active' : ''}`}
           onClick={() => onSectionChange?.('browser')}
@@ -394,6 +505,13 @@ export function ConversationChanges({
         visible={visible && activeSection === 'browser'}
         initialUrl={browserProps?.url}
         nonce={browserProps?.nonce}
+      />
+    )}
+
+    {sideProps && (
+      <SideQuestionPane
+        visible={visible && activeSection === 'side'}
+        {...sideProps}
       />
     )}
 

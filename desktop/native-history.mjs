@@ -4,12 +4,14 @@ import { basename, dirname, isAbsolute, join, parse, relative, sep } from 'node:
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { zstdDecompressSync } from 'node:zlib';
 import { worker } from './process.mjs';
 import { cleanChatTitle, isNoiseRawMessage, stripInjectedXml } from './history-classifier.mjs';
 
 const CLEAN_VERSION = 3;
 const codebuddySkippedCache = new Map();
 const claudeSkippedCache = new Map();
+const deepseekSkippedCache = new Map();
 const nativeTelemetryCache = new Map();
 const NATIVE_TELEMETRY_MAX = 40;
 const agyTranscriptCache = new Map();
@@ -400,13 +402,101 @@ async function codebuddyHistory(root, previous) {
   return { projects: [], chats };
 }
 
-export async function scanNativeHistory({ home, codexRoot, claudeRoot, opencodeRoot, codebuddyRoot, exportFolder, previous = [] }) {
+async function deepseekHistory(root, previous) {
+  if (!root || typeof zstdDecompressSync !== 'function') return { projects: [], chats: [] };
+  const wsState = await json(join(root, 'storages', 'workspace.json'));
+  const archivedIds = new Set(Array.isArray(wsState?.global?.archivedSessionIds) ? wsState.global.archivedSessionIds : []);
+  const projects = objects(wsState?.tables?.workspaces)
+    .filter(item => typeof item?.path === 'string' && item.path.trim())
+    .map(item => ({ path: item.path, name: item.title || undefined }));
+  const chats = [];
+  const known = new Map(previous.filter(entry => entry.source === 'deepseek').map(entry => [entry.log, entry]));
+
+  for await (const log of files(join(root, 'sessions'), name => name === 'session.v4.jsonl.zstd', 3)) {
+    const info = await stat(log);
+    if (!info.size || info.size > 32 * 1024 * 1024) continue;
+    const modified = info.mtimeMs;
+    const size = info.size;
+    const skipped = deepseekSkippedCache.get(log);
+    if (skipped?.modified === modified && skipped?.size === size && skipped?.cleanVersion === CLEAN_VERSION) continue;
+    const cached = known.get(log);
+    if (cached?.modified === modified && cached?.size === size && cached?.cleanVersion === CLEAN_VERSION) {
+      chats.push({ ...cached, archived: archivedIds.has(cached.nativeId) });
+      continue;
+    }
+
+    let rawText = '';
+    try {
+      rawText = zstdDecompressSync(await readFile(log)).toString('utf8');
+    } catch {
+      continue;
+    }
+
+    let nativeId = basename(dirname(log));
+    let cwd = '';
+    let createdAt = 0;
+    let isSubagent = false;
+    let sessionTitle = '';
+    let firstUser = '';
+    let firstUserTime = 0;
+    for (const line of rawText.split(/\r?\n/)) {
+      if (!line) continue;
+      const rec = decode(line);
+      if (!rec || typeof rec !== 'object') continue;
+      if (rec.type === 'session') {
+        if (typeof rec.id === 'string' && rec.id) nativeId = rec.id;
+        if (typeof rec.cwd === 'string' && rec.cwd) cwd = rec.cwd;
+        if (Number.isFinite(Number(rec.createdAt))) createdAt = Number(rec.createdAt);
+        if (rec.origin === 'subagent' || rec.parentSession) {
+          isSubagent = true;
+          break;
+        }
+      } else if (rec.type === 'session/title') {
+        const t = typeof rec.data?.title === 'string' ? rec.data.title.trim() : '';
+        if (t) sessionTitle = t;
+      } else if (rec.type === 'user/message' && !firstUser) {
+        const kind = rec.data?.source?.kind || 'user';
+        if (kind !== 'user') continue;
+        const txt = textParts(rec.data?.content);
+        if (txt.trim() && !isNoiseRawMessage(txt)) {
+          firstUser = txt;
+          if (Number.isFinite(Number(rec.time))) firstUserTime = Number(rec.time);
+        }
+      }
+    }
+
+    if (isSubagent || !firstUser || !validId(nativeId)) {
+      deepseekSkippedCache.set(log, { modified, size, cleanVersion: CLEAN_VERSION });
+      continue;
+    }
+
+    const preview = stripInjectedXml(firstUser) || firstUser;
+    chats.push({
+      source: 'deepseek',
+      nativeId,
+      path: cwd,
+      archived: archivedIds.has(nativeId),
+      modified,
+      size,
+      cleanVersion: CLEAN_VERSION,
+      log,
+      title: cleanChatTitle(sessionTitle || preview, preview, 'DeepSeek 对话'),
+      preview,
+      updated: date(modified),
+      created: date(createdAt || firstUserTime || modified),
+    });
+  }
+  return { projects, chats };
+}
+
+export async function scanNativeHistory({ home, codexRoot, claudeRoot, opencodeRoot, codebuddyRoot, deepseekRoot, exportFolder, previous = [] }) {
   return Promise.allSettled([
     codexHistory(codexRoot),
     claudeHistory([join(home, '.claude'), claudeRoot].filter(Boolean), exportFolder, previous),
     Promise.resolve().then(() => agyHistory(join(home, '.gemini'))),
     Promise.resolve().then(() => opencodeHistory(opencodeRoot || join(home, '.local', 'share', 'opencode'))),
     codebuddyHistory(codebuddyRoot || join(home, '.codebuddy'), previous),
+    deepseekHistory(deepseekRoot, previous),
   ]);
 }
 
@@ -422,7 +512,7 @@ async function nativeProject(path, home, { allowDriveRoot = false } = {}) {
 }
 
 export async function mergeNativeHistory(results, { home, workspaces, previous, uuid }) {
-  const agents = ['codex', 'claude', 'antigravity', 'opencode', 'codebuddy'];
+  const agents = ['codex', 'claude', 'antigravity', 'opencode', 'codebuddy', 'deepseek'];
   const entries = new Map(workspaces.map(entry => [entry.path.toLowerCase(), { ...entry, nativeAgents: [] }]));
   const resolved = new Map();
   async function canonical(path, allowDriveRoot = false) {
@@ -436,7 +526,7 @@ export async function mergeNativeHistory(results, { home, workspaces, previous, 
     if (!fullPath) return null;
     const key = fullPath.toLowerCase();
     const fallbackName = basename(fullPath) || fullPath.replace(/[\\/]+$/, '') || fullPath;
-    if (!entries.has(key)) entries.set(key, { id: uuid(), path: fullPath, name: titleFor(name, fallbackName), shared: ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy'], nativeAgents: [] });
+    if (!entries.has(key)) entries.set(key, { id: uuid(), path: fullPath, name: titleFor(name, fallbackName), shared: ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'deepseek'], nativeAgents: [] });
     const workspace = entries.get(key);
     if (!workspace.nativeAgents.includes(agent)) workspace.nativeAgents.push(agent);
     return workspace;
@@ -553,6 +643,34 @@ async function* transcript(chat) {
         yield attachmentMessage('user', stripInjectedXml(text));
       } else {
         yield attachmentMessage('assistant', fromParts || textParts(data?.content));
+      }
+    }
+  } else if (chat.source === 'deepseek') {
+    if (!chat.log || typeof zstdDecompressSync !== 'function') return;
+    let rawText = '';
+    try {
+      rawText = zstdDecompressSync(await readFile(chat.log)).toString('utf8');
+    } catch {
+      return;
+    }
+    for (const line of rawText.split(/\r?\n/)) {
+      if (!line) continue;
+      const rec = decode(line);
+      if (!rec || typeof rec !== 'object') continue;
+      if (rec.type === 'user/message') {
+        const kind = rec.data?.source?.kind || 'user';
+        if (kind !== 'user') continue;
+        const txt = textParts(rec.data?.content);
+        const cleaned = stripInjectedXml(txt) || txt;
+        if (cleaned.trim()) yield attachmentMessage('user', cleaned);
+      } else if (rec.type === 'assistant/message') {
+        const blocks = Array.isArray(rec.data?.message?.content) ? rec.data.message.content : [];
+        const reply = blocks
+          .filter(part => part && part.type === 'text' && typeof part.text === 'string')
+          .map(part => part.text)
+          .join('\n')
+          .trim();
+        if (reply) yield attachmentMessage('assistant', reply);
       }
     }
   } else {
@@ -1017,6 +1135,54 @@ async function readClaudeNativeTelemetry(chat) {
   return result;
 }
 
+async function readDeepSeekNativeTelemetry(chat) {
+  if (!chat?.log || typeof zstdDecompressSync !== 'function') return null;
+  let info;
+  try { info = await stat(chat.log); } catch { return null; }
+  const cacheKey = `deepseek:${chat.log}:${info.mtimeMs}:${info.size}`;
+  const cached = getCachedNativeTelemetry(cacheKey);
+  if (cached !== undefined) return cached;
+  let rawText = '';
+  try { rawText = zstdDecompressSync(await readFile(chat.log)).toString('utf8'); } catch { return null; }
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let requests = 0;
+  let lastModel = '';
+  for (const line of rawText.split(/\r?\n/)) {
+    if (!line) continue;
+    const rec = decode(line);
+    if (!rec || typeof rec !== 'object') continue;
+    if (rec.type === 'request/context' && rec.data?.model) {
+      lastModel = rec.data.provider ? `${rec.data.provider}/${rec.data.model}` : String(rec.data.model);
+    } else if (rec.type === 'request/header' && rec.data?.header?.config?.model) {
+      const cfg = rec.data.header.config;
+      lastModel = cfg.provider ? `${cfg.provider}/${cfg.model}` : String(cfg.model);
+    } else if (rec.type === 'assistant/message' && rec.data?.usage) {
+      const u = rec.data.usage;
+      const inT = Number(u.inputTokens ?? 0) || 0;
+      const outT = Number(u.outputTokens ?? 0) || 0;
+      const cacheT = Number(u.cacheReadTokens ?? 0) || 0;
+      if (inT || outT || cacheT) {
+        inputTokens += inT;
+        outputTokens += outT;
+        cacheReadTokens += cacheT;
+        requests += 1;
+      }
+    }
+  }
+  const result = requests > 0 ? {
+    totalTokens: inputTokens + outputTokens + cacheReadTokens,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    requests,
+    model: lastModel || null,
+  } : null;
+  setCachedNativeTelemetry(cacheKey, result);
+  return result;
+}
+
 export async function readNativeHistory(chat, before, { agy, home } = {}) {
   const antigravity = chat.source.startsWith('agy-');
   if (typeof before === 'number' && before <= 0) {
@@ -1027,6 +1193,7 @@ export async function readNativeHistory(chat, before, { agy, home } = {}) {
     || (chat.source === 'opencode' ? readOpenCodeNativeTelemetry(chat)
       : chat.source === 'codex' ? await readCodexNativeTelemetry(chat)
       : chat.source === 'claude-code' ? await readClaudeNativeTelemetry(chat)
+      : chat.source === 'deepseek' ? await readDeepSeekNativeTelemetry(chat)
       : null);
   const pageSize = 40;
   const page = [];

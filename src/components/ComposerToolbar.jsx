@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp, Check, ChevronDown, Clipboard, Code2, ExternalLink,
-  FilePlus2, FileText, Hand, Image as ImageIcon, Lock, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, Square, X,
+  FilePlus2, FileText, Hand, Image as ImageIcon, Lock, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Square, X,
 } from 'lucide-react';
 import { api } from '../client/api';
 import { formatThroughput, formatTtft } from '../state/telemetry';
@@ -14,8 +14,9 @@ const claudeFallbackModels = [
   { id: 'haiku', label: 'Claude Haiku', description: '快速响应与轻量任务', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
   { id: 'opusplan', label: 'Claude Opus Plan', description: '规划用 Opus，执行用 Sonnet', efforts: claudeEfforts, defaultEffort: 'high' },
 ];
-const effortLabels = { minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' };
+const effortLabels = { off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' };
 const effortDescriptions = {
+  off: '关闭深度思考，直接作答',
   minimal: '最简思考，速度最快',
   low: '快速响应，适合轻量任务',
   medium: '平衡响应速度与推理深度',
@@ -30,6 +31,50 @@ const permissionModes = [
   { id: 'full-access', title: '完全访问权限', description: '允许在沙箱外运行命令，仍受执行器规则约束。', icon: ShieldAlert },
 ];
 
+const BUILTIN_PROVIDER_LABELS = {
+  'deepseek-account': 'DeepSeek Account',
+  'deepseek-official': 'DeepSeek Official',
+};
+const PROVIDER_COLORS = {
+  'deepseek-account': '#4f46e5',
+  'deepseek-official': '#2563eb',
+  yc: '#0d9488',
+  va: '#d97706',
+};
+const PROVIDER_PALETTE = ['#0d9488', '#d97706', '#7c3aed', '#db2777', '#059669', '#0284c7', '#ea580c', '#475569'];
+
+function providerAccentColor(providerId) {
+  const key = String(providerId || '').toLowerCase();
+  if (PROVIDER_COLORS[key]) return PROVIDER_COLORS[key];
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+  return PROVIDER_PALETTE[Math.abs(hash) % PROVIDER_PALETTE.length];
+}
+
+function resolveModelProviderMeta(model, agent) {
+  if (model?.providerId) {
+    return {
+      providerId: model.providerId,
+      providerLabel: model.providerLabel || BUILTIN_PROVIDER_LABELS[model.providerId] || model.providerId,
+      providerSynced: model.providerSynced !== false,
+      providerKind: model.providerKind || (model.providerId.startsWith('deepseek-') ? 'builtin' : 'custom'),
+    };
+  }
+  if (agent === 'deepseek' && typeof model?.id === 'string' && model.id.includes('/')) {
+    const pid = model.id.slice(0, model.id.indexOf('/'));
+    const desc = String(model.description || '');
+    const unsynced = /未同步/.test(desc);
+    const descHead = desc.split('·')[0]?.replace(/（内置.*?）/g, '').trim();
+    return {
+      providerId: pid,
+      providerLabel: BUILTIN_PROVIDER_LABELS[pid] || (descHead && !/^[\d.]+[KM]$/i.test(descHead) ? descHead : pid),
+      providerSynced: !unsynced,
+      providerKind: pid.startsWith('deepseek-') ? 'builtin' : 'custom',
+    };
+  }
+  return null;
+}
+
 function formatModelDescription(model) {
   if (model?.description && model?.isDefault) return `${model.description} · 本机默认`;
   if (model?.description) return model.description;
@@ -39,23 +84,88 @@ function formatModelDescription(model) {
 
 function ModelMenu({
   id, name, agent, models, usingFallback, modelId, loading, error, ready, handoff,
-  retry, choose,
+  retry, choose, onManageProviders,
 }) {
   const menu = useRef(null);
   const [filter, setFilter] = useState('');
+  const [activeProvider, setActiveProvider] = useState('all');
   const defaultModel = models?.find(model => model.isDefault);
   const missingModel = Boolean(modelId && !models?.some(model =>
     model.id === modelId || (model.variantIds && Object.values(model.variantIds).includes(modelId))));
   const showSearch = Boolean(models && models.length > 8 && !handoff);
+
+  const providerGroups = useMemo(() => {
+    if (!models?.length) return [];
+    const map = new Map();
+    for (const model of models) {
+      const meta = resolveModelProviderMeta(model, agent);
+      if (!meta) return [];
+      let group = map.get(meta.providerId);
+      if (!group) {
+        group = {
+          id: meta.providerId,
+          label: meta.providerLabel,
+          synced: meta.providerSynced,
+          kind: meta.providerKind,
+          color: providerAccentColor(meta.providerId),
+          count: 0,
+        };
+        map.set(meta.providerId, group);
+      }
+      group.count += 1;
+      if (!meta.providerSynced) group.synced = false;
+    }
+    return map.size >= 2 ? [...map.values()] : [];
+  }, [models, agent]);
+
+  const useGrouping = providerGroups.length >= 2 && !handoff;
+
+  useEffect(() => {
+    if (activeProvider !== 'all' && !providerGroups.some(g => g.id === activeProvider)) {
+      setActiveProvider('all');
+    }
+  }, [activeProvider, providerGroups]);
+
   const filteredModels = useMemo(() => {
     if (!models) return null;
     const term = filter.trim().toLowerCase();
-    if (!term) return models;
-    return models.filter(model =>
-      (model.label || '').toLowerCase().includes(term)
-      || (model.id || '').toLowerCase().includes(term)
-      || (model.description || '').toLowerCase().includes(term));
-  }, [models, filter]);
+    return models.filter(model => {
+      if (useGrouping && activeProvider !== 'all') {
+        const meta = resolveModelProviderMeta(model, agent);
+        if (meta?.providerId !== activeProvider) return false;
+      }
+      if (!term) return true;
+      const meta = resolveModelProviderMeta(model, agent);
+      return (model.label || '').toLowerCase().includes(term)
+        || (model.id || '').toLowerCase().includes(term)
+        || (model.description || '').toLowerCase().includes(term)
+        || (meta?.providerLabel || '').toLowerCase().includes(term)
+        || (meta?.providerId || '').toLowerCase().includes(term);
+    });
+  }, [models, filter, useGrouping, activeProvider, agent]);
+
+  const groupedSections = useMemo(() => {
+    if (!useGrouping || !filteredModels) return null;
+    const map = new Map();
+    for (const model of filteredModels) {
+      const meta = resolveModelProviderMeta(model, agent);
+      const gid = meta?.providerId || 'other';
+      let section = map.get(gid);
+      if (!section) {
+        section = {
+          id: gid,
+          label: meta?.providerLabel || gid,
+          synced: meta ? meta.providerSynced : true,
+          kind: meta?.providerKind || 'custom',
+          color: providerAccentColor(gid),
+          models: [],
+        };
+        map.set(gid, section);
+      }
+      section.models.push(model);
+    }
+    return [...map.values()];
+  }, [useGrouping, filteredModels, agent]);
 
   useEffect(() => {
     const current = menu.current;
@@ -66,7 +176,11 @@ function ModelMenu({
     target.focus({ preventScroll: true });
   }, []);
 
-  const { style: popStyle, placement } = usePopoverPlacement(null, menu, { align: 'right', maxHeightCap: 380, maxWidthCap: 340 });
+  const { style: popStyle, placement } = usePopoverPlacement(null, menu, {
+    align: 'right',
+    maxHeightCap: 430,
+    maxWidthCap: useGrouping ? 376 : 340,
+  });
 
   function navigate(event) {
     if (event.target?.closest?.('input')) return;
@@ -81,13 +195,40 @@ function ModelMenu({
     items[next].focus();
   }
 
-  function option(value, label, description) {
+  function option(value, label, description, provColor = null, provTag = null) {
     const checked = value === modelId;
-    return <button key={value || '__default__'} type="button" className="model-option" role="menuitemradio" aria-checked={checked} tabIndex={-1}
-      onClick={() => choose(value)}>
-      <span>{label}{description && <small>{description}</small>}</span>
+    return <button
+      key={value || '__default__'}
+      type="button"
+      className={`model-option${provColor ? ' is-grouped' : ''}`}
+      style={provColor ? { '--prov-color': provColor } : undefined}
+      role="menuitemradio"
+      aria-checked={checked}
+      tabIndex={-1}
+      onClick={() => choose(value)}
+    >
+      <span className="model-option-main">
+        <span className="model-option-title">
+          {label}
+          {provTag && <em className="model-option-prov-tag">{provTag}</em>}
+        </span>
+        {description && <small>{description}</small>}
+      </span>
       {checked && <Check size={17} aria-hidden="true" />}
     </button>;
+  }
+
+  function renderGroupedModel(model, section) {
+    let desc = formatModelDescription(model) || '';
+    if (agent === 'deepseek') {
+      desc = desc
+        .split('·')
+        .map(part => part.trim())
+        .filter(part => part && part !== section.label && part !== section.id && part !== '未同步到 ACP')
+        .join(' · ');
+      if (model.isDefault && !/默认/.test(desc)) desc = desc ? `${desc} · 本机默认` : '本机默认';
+    }
+    return option(model.id, model.label || model.id, desc || undefined, section.color, null);
   }
 
   const defaultDescription = defaultModel
@@ -95,26 +236,44 @@ function ModelMenu({
     : agent === 'claude' ? '使用本机 Claude Code 默认模型'
     : agent === 'opencode' ? '使用本机 OpenCode 默认模型'
     : agent === 'codebuddy' ? '使用本机 CodeBuddy 默认模型'
+    : agent === 'deepseek' ? '使用本机 DeepSeek Harness 默认模型'
     : '由执行器选择';
 
-  return <div id={id} ref={menu} className={`composer-popover model-menu engine-${agent}`} role="menu" aria-label={name + ' 模型'}
+  const defaultProvMeta = defaultModel && useGrouping ? resolveModelProviderMeta(defaultModel, agent) : null;
+
+  return <div id={id} ref={menu} className={`composer-popover model-menu engine-${agent}${useGrouping ? ' is-grouped-menu' : ''}`} role="menu" aria-label={name + ' 模型'}
     data-placement={placement} style={popStyle || undefined}
     tabIndex={-1} onKeyDown={navigate}>
     <div className="model-menu-heading" role="presentation">
       <span>选择模型</span>
       {!handoff && (
-        <button
-          type="button"
-          className="model-menu-refresh"
-          role="menuitem"
-          tabIndex={-1}
-          aria-label="刷新模型列表"
-          title={ready ? '刷新模型列表' : '连接执行器后可刷新模型列表'}
-          disabled={loading || !ready}
-          onClick={retry}
-        >
-          <RotateCcw size={13} className={loading ? 'spinning' : undefined} aria-hidden="true" />
-        </button>
+        <div className="model-menu-head-actions">
+          {agent === 'deepseek' && onManageProviders && (
+            <button
+              type="button"
+              className="model-menu-providers-btn"
+              role="menuitem"
+              tabIndex={-1}
+              title="管理 DeepSeek Harness 供应商与自定义模型"
+              onClick={onManageProviders}
+            >
+              <SlidersHorizontal size={12} aria-hidden="true" />
+              <span>供应商</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="model-menu-refresh"
+            role="menuitem"
+            tabIndex={-1}
+            aria-label="刷新模型列表"
+            title={ready ? '刷新模型列表' : '连接执行器后可刷新模型列表'}
+            disabled={loading || !ready}
+            onClick={retry}
+          >
+            <RotateCcw size={13} className={loading ? 'spinning' : undefined} aria-hidden="true" />
+          </button>
+        </div>
       )}
     </div>
     {showSearch && (
@@ -124,7 +283,7 @@ function ModelMenu({
           type="text"
           className="model-search-input"
           value={filter}
-          placeholder={`搜索 ${models.length} 个模型…`}
+          placeholder={`搜索 ${models.length} 个模型或供应商…`}
           aria-label="筛选模型"
           onChange={event => setFilter(event.target.value)}
           onKeyDown={event => {
@@ -143,10 +302,63 @@ function ModelMenu({
         />
       </label>
     )}
+    {useGrouping && (
+      <div className="model-provider-tabs" role="tablist" aria-label="按供应商筛选">
+        <button
+          type="button"
+          className={`model-prov-tab${activeProvider === 'all' ? ' is-active' : ''}`}
+          role="tab"
+          aria-selected={activeProvider === 'all'}
+          onClick={() => setActiveProvider('all')}
+        >
+          <span>全部</span>
+          <em>{models.length}</em>
+        </button>
+        {providerGroups.map(group => {
+          const active = activeProvider === group.id;
+          return (
+            <button
+              key={group.id}
+              type="button"
+              className={`model-prov-tab${active ? ' is-active' : ''}${!group.synced ? ' is-unsynced' : ''}`}
+              style={{ '--prov-color': group.color }}
+              role="tab"
+              aria-selected={active}
+              title={group.synced ? `${group.label}（${group.count} 个模型）` : `${group.label}（${group.count} 个模型 · 尚未同步到 ACP）`}
+              onClick={() => setActiveProvider(active ? 'all' : group.id)}
+            >
+              <i className="model-prov-dot" aria-hidden="true" />
+              <span>{group.label}</span>
+              <em>{group.count}</em>
+            </button>
+          );
+        })}
+      </div>
+    )}
     {!handoff && <div className="model-menu-list" role="presentation">
-      {!filter.trim() && option('', '默认', defaultDescription)}
+      {!filter.trim() && activeProvider === 'all' && option('', '默认', defaultDescription, defaultProvMeta ? providerAccentColor(defaultProvMeta.providerId) : null, defaultProvMeta?.providerLabel || null)}
       {!filter.trim() && missingModel && option(modelId, modelId, '自定义模型')}
-      {filteredModels?.map(model => option(model.id, model.label || model.id, formatModelDescription(model)))}
+      {groupedSections
+        ? groupedSections.map(section => (
+          <section
+            key={section.id}
+            className={`model-provider-section${!section.synced ? ' is-unsynced' : ''}`}
+            style={{ '--prov-color': section.color }}
+            aria-label={section.label}
+          >
+            <div className="model-provider-header" role="presentation">
+              <span className="model-provider-header-left">
+                <i className="model-prov-dot" aria-hidden="true" />
+                <strong>{section.label}</strong>
+                {section.kind === 'builtin' && <em className="model-prov-badge is-builtin">内置</em>}
+                {!section.synced && <em className="model-prov-badge is-warn">未同步 ACP</em>}
+              </span>
+              <span className="model-prov-count">{section.models.length}</span>
+            </div>
+            {section.models.map(model => renderGroupedModel(model, section))}
+          </section>
+        ))
+        : filteredModels?.map(model => option(model.id, model.label || model.id, formatModelDescription(model)))}
       {filteredModels && !filteredModels.length && <p className="model-empty-search">没有匹配的模型</p>}
     </div>}
     {handoff && <p role="status">接力任务使用目标执行器的默认模型。</p>}
@@ -306,7 +518,7 @@ export function ComposerAttachments({ attachments = [], change, saving = false, 
 export function ComposerToolbar({
   agent, name, view, change, saveModel, savePermission, handoff, handoffWrite = false, workspace,
   antigravityReady, ready, executor, catalog, saving, canSend, perform,
-  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop, telemetry, onOpenContext, draftBudget,
+  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop, telemetry, onOpenContext, draftBudget, onManageProviders,
 }) {
   const [open, setOpen] = useState('');
   const [attaching, setAttaching] = useState(false);
@@ -350,6 +562,7 @@ export function ComposerToolbar({
       antigravity: api.antigravityModels,
       opencode: api.opencodeModels,
       codebuddy: api.codebuddyModels,
+      deepseek: api.deepseekModels,
     }[agent];
     if (typeof fetchModels !== 'function') return;
     void fetchModels(force).catch(() => {}); // The shared catalog publishes the error and last good list.
@@ -527,6 +740,7 @@ export function ComposerToolbar({
           loading={Boolean(catalog?.loading)}
           error={catalog?.error}
           retry={() => loadModels(true)}
+          onManageProviders={onManageProviders ? () => { setOpen(''); onManageProviders(); } : undefined}
           choose={modelId => {
             saveModel?.(modelId === currentModelId ? { modelId } : { modelId, effort: '' });
             setOpen('');

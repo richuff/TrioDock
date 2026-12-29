@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { activeStates, agents } from './store.mjs';
 import { run } from './process.mjs';
-import { runAntigravity, runClaude, runCodeBuddy, runCodex, runOpenCode } from './adapters.mjs';
+import { runAntigravity, runClaude, runCodeBuddy, runCodex, runDeepSeek, runOpenCode } from './adapters.mjs';
 import { buildSelfDelegationGuardNote, detectSelfDelegation, hasDelegationIntent } from './delegation.mjs';
 
 const taskId = z.string().uuid();
@@ -17,6 +17,8 @@ const taskInput = z.object({
   modelId: z.string().trim().min(1).max(160).optional(), effort: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
   review: taskReview.optional(),
   write: z.boolean().optional(), followUp: z.boolean().optional(),
+  sideQuestion: z.boolean().optional(),
+  sideParentId: z.string().max(170).optional(),
 });
 const retryable = ['failed', 'interrupted', 'canceled'];
 const CJK_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF\u3040-\u30FF]/g;
@@ -123,7 +125,9 @@ export class Scheduler {
       this.recordHandoff(created);
       return created;
     });
-    this.hub?.syncJob?.(job, { manual: '等待在 Claude Desktop 中发送', permission: '等待批准写入', queued: '任务已加入队列' }[state]);
+    if (!job.sideQuestion) {
+      this.hub?.syncJob?.(job, { manual: '等待在 Claude Desktop 中发送', permission: '等待批准写入', queued: '任务已加入队列' }[state]);
+    }
     if (state === 'permission') this.notify?.({ kind: 'permission', job, title: job.title, agent: job.agent });
     const isNewUserConversation = Boolean(
       principal.agent === 'user'
@@ -131,6 +135,7 @@ export class Scheduler {
       && !linkedFrom
       && !importedThread
       && !job.pipelineId
+      && !job.sideQuestion
       && (!job.conversationId || job.conversationId === job.id)
       && String(data.prompt || '').trim().length >= 10,
     );
@@ -224,15 +229,21 @@ export class Scheduler {
         ? conversation.filter(item => !item.write).flatMap(item => [item.sessionId, item.resumeSessionId]).filter(Boolean)
         : [],
     );
-    const resumed = conversation.find(item => item.sessionId && (item.agent === 'codex' || item.agent === 'claude' || item.agent === 'codebuddy' || item.resumable) &&
-      !poisonedCodeBuddySessions.has(item.sessionId) &&
-      (!write || item.agent !== 'antigravity' || (!changesAgyWorkspace && item.resumeTransport === 'acp' && item.cwd === parent.cwd)));
+    const resumed = conversation.find(item => {
+      const sid = item.sessionId || (item.importedFrom ? item.resumeSessionId : '');
+      return sid && (item.agent === 'codex' || item.agent === 'claude' || item.agent === 'codebuddy' || item.agent === 'deepseek' || item.resumable) &&
+        !poisonedCodeBuddySessions.has(sid) &&
+        (!write || item.agent !== 'antigravity' || (!changesAgyWorkspace && item.resumeTransport === 'acp' && item.cwd === parent.cwd));
+    });
+    const resumedSessionId = resumed ? (resumed.sessionId || resumed.resumeSessionId) : undefined;
     const permissionUpgraded = Boolean(parent.agent === 'codebuddy' && write && !resumed && poisonedCodeBuddySessions.size > 0);
     const previous = !resumed ? {
       ...parent, sessionId: undefined, resumeTransport: undefined,
-    } : resumed.id === parent.id ? parent : {
+    } : resumed.id === parent.id ? {
+      ...parent, sessionId: resumedSessionId,
+    } : {
       ...parent,
-      sessionId: resumed.sessionId,
+      sessionId: resumedSessionId,
       resumeTransport: resumed.resumeTransport,
       cwd: resumed.cwd ?? parent.cwd,
       isolated: resumed.isolated ?? parent.isolated,
@@ -260,6 +271,7 @@ export class Scheduler {
       modelId: Object.hasOwn(settings,'modelId') ? settings.modelId : parent.modelId, effort: Object.hasOwn(settings,'effort') ? settings.effort : parent.effort, review,
       agent: parent.agent, workspaceId: parent.workspaceId, prompt,
       title: prompt.split(/\r?\n/)[0].slice(0, 100), write, followUp: settings.followUp,
+      ...(parent.sideQuestion ? { sideQuestion: true, ...(parent.sideParentId ? { sideParentId: parent.sideParentId } : {}) } : {}),
     }, undefined, { requireAutomatic: true, continuation: previous, seed, permissionUpgraded });
   }
 
@@ -279,7 +291,7 @@ export class Scheduler {
         native: { engine: current.agent, profileId: 'triodock-' + current.agent, nativeId: data.sessionId } });
       return current;
     });
-    if (data.state || message) this.hub?.syncJob?.(modified, message);
+    if ((data.state || message) && !modified.sideQuestion) this.hub?.syncJob?.(modified, message);
     this.changed();
     return modified;
   }
@@ -402,6 +414,7 @@ export class Scheduler {
         controls: controls => { worker.controls = controls; },
         log, stream, launch: this.launch, claudeProfile: this.claudeProfile,
         nodePath: typeof this.nodePath === 'function' ? this.nodePath() : this.nodePath,
+        systemNodePath: typeof this.systemNodePath === 'function' ? this.systemNodePath() : this.systemNodePath,
         packagedRuntime: Boolean(this.packagedRuntime),
         session: sessionId => { if (sessionId) this.update(id, { sessionId }); },
         output: output => {
@@ -485,8 +498,9 @@ export class Scheduler {
       const delegateNote = !selfGuardNote && Boolean(mcpNodePath && mcpShared) && hasDelegationIntent(job.prompt)
         ? '系统偏好：如需与其它 Agent（Claude / Antigravity / Codex / OpenCode / CodeBuddy）协作、复核或委派子任务，必须优先调用 TrioDock MCP 工具 delegate_to_<agent>（或 delegate_task，先用 list_workspaces 获取 workspaceId），并用 task_status / task_result 跟踪结果；严禁通过 shell/PowerShell 直接调用本地 CLI 或自写临时脚本（如 run_codebuddy.py / codebuddy -p），否则 TrioDock 无法展示子任务进度、实时流和工位状态。只有 MCP 调用明确返回错误时才说明具体报错，不要静默绕开。\n\n'
         : '';
-      const prefixNote = upgradeNote + selfGuardNote + browserNote + delegateNote;
-      const codexPrefix = selfGuardNote + browserNote + delegateNote;
+      const isSlashCommand = /^\/[a-z][\w-]*(?:\s|$)/i.test(String(job.prompt || '').trim());
+      const prefixNote = isSlashCommand ? '' : (upgradeNote + selfGuardNote + browserNote + delegateNote);
+      const codexPrefix = isSlashCommand ? '' : (selfGuardNote + browserNote + delegateNote);
       const codexJob = codexPrefix ? { ...job, prompt: codexPrefix + job.prompt } : job;
       const externalPrompt = job.agent !== 'codex' && !job.resumeSessionId && job.importedSeed?.length
         ? { ...job, prompt: prefixNote + '此前对话（仅供上下文）：\n' + JSON.stringify(job.importedSeed) + '\n\n用户本轮消息：\n' + job.prompt }
@@ -498,6 +512,7 @@ export class Scheduler {
       if (job.agent === 'claude') output = await runClaude(command, externalPrompt, context, this.claudeKey(), this.taskMcp(job));
       if (job.agent === 'opencode') output = await runOpenCode(command, externalPrompt, context, this.taskMcp(job));
       if (job.agent === 'codebuddy') output = await runCodeBuddy(command, externalPrompt, context, this.taskMcp(job));
+      if (job.agent === 'deepseek') output = await runDeepSeek(command, externalPrompt, context, this.taskMcp(job));
       if (worker.canceled) return;
       clearOutputTimer();
       const changes = job.isolated && job.write ? await this.collectChanges(job, log) : '';
@@ -507,7 +522,7 @@ export class Scheduler {
       if (!worker.canceled && !this.closed) {
         try {
           this.update(id, { state: 'failed', error: error.message, output: worker.output, telemetry: buildTelemetry(worker.output), approval: null }, error.message);
-          this.notify?.({ kind: 'failed', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: error.message });
+          if (!worker.job.sideQuestion) this.notify?.({ kind: 'failed', job: this.store.job(id), title: worker.job.title, agent: worker.job.agent, detail: error.message });
         } catch { /* ignore store/notify error during teardown */ }
       }
     } finally {
@@ -577,8 +592,10 @@ export class Scheduler {
       this.hub?.syncJob?.(next, '等待 Antigravity 复核');
     });
     const doneJob = this.store.job(job.id);
-    this.hub?.syncJob?.(doneJob, '任务已完成');
-    this.notify?.({ kind: 'done', job: doneJob, title: doneJob.title, agent: doneJob.agent });
+    if (!doneJob.sideQuestion) {
+      this.hub?.syncJob?.(doneJob, '任务已完成');
+      this.notify?.({ kind: 'done', job: doneJob, title: doneJob.title, agent: doneJob.agent });
+    }
     this.changed();
   }
 

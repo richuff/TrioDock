@@ -1,5 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { getDeepSeekProvidersSnapshot } from './deepseek-providers.mjs';
 import { run, systemTool } from './process.mjs';
 
 const desktopLabels = {
@@ -8,6 +10,7 @@ const desktopLabels = {
   antigravity: 'Antigravity 桌面端',
   opencode: 'OpenCode 桌面端',
   codebuddy: 'CodeBuddy 桌面端',
+  deepseek: 'DeepSeek Harness',
 };
 const claudeEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 const haikuEfforts = ['low', 'medium', 'high'];
@@ -86,6 +89,11 @@ export const codebuddySupportedModels = [
   'glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.2', 'space-bunny',
   'minimax-m3.1-flash', 'kimi-k3.1-pro', 'kimi-k3-1', 'kimi-k2.8-preview',
   'deepseek-v4-pro', 'step-5', 'mimo-v2.6-pro',
+];
+
+export const deepseekSupportedModels = [
+  'deepseek-v4.1-flash', 'deepseek-v4-flash', 'deepseek-v4-pro',
+  'deepseek-chat', 'deepseek-reasoner',
 ];
 
 function cleanModelValue(value) {
@@ -223,6 +231,102 @@ export async function readCodeBuddyModelInfo({ home, env = process.env } = {}) {
   return { models, defaultModelId, source };
 }
 
+function formatContextWindowTag(tokens) {
+  const n = Number(tokens);
+  if (!Number.isFinite(n) || n < 1024) return '';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+  return `${Math.round(n / 1000)}K`;
+}
+
+const DEEPSEEK_ACP_EFFORTS = ['off', 'low', 'high', 'max'];
+
+export async function readDeepSeekModelInfo({ env = process.env, home = homedir() } = {}) {
+  const snap = await getDeepSeekProvidersSnapshot({ env, home }).catch(() => null);
+  const defaultProvider = snap?.defaultModel?.provider || '';
+  const defaultModel = snap?.defaultModel?.model || '';
+  const defaultModelId = defaultProvider && defaultModel ? `${defaultProvider}/${defaultModel}` : defaultModel;
+  const source = snap?.acpPatchExists
+    ? join(snap.dshHome, 'profiles', 'acp', 'cordis.patch.yml')
+    : (snap?.webPatchExists ? join(snap.dshHome, 'profiles', 'web', 'cordis.patch.yml') : 'default');
+
+  const models = [];
+  const seen = new Set();
+  const push = (id, label, description, extra = {}) => {
+    const clean = cleanModelValue(id);
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    models.push({
+      id: clean,
+      label: cleanModelValue(label) || clean,
+      ...(description ? { description } : {}),
+      efforts: DEEPSEEK_ACP_EFFORTS,
+      defaultEffort: 'high',
+      isDefault: clean === defaultModelId || (!defaultProvider && clean === defaultModel),
+      ...extra,
+    });
+  };
+
+  // 1. Built-in ACP providers first (cleanly grouped)
+  const hasAccount = snap?.builtins?.some(b => b.id === 'deepseek-account' && b.ready);
+  const accountDesc = hasAccount ? '内置账号' : '内置账号 · 需登录';
+  push('deepseek-account/deepseek-flash', 'DeepSeek-V4.1-Flash', accountDesc, {
+    providerId: 'deepseek-account',
+    providerLabel: 'DeepSeek Account',
+    providerKind: 'builtin',
+    providerSynced: true,
+  });
+  push('deepseek-account/deepseek-v4-pro', 'DeepSeek-V4-Pro', accountDesc, {
+    providerId: 'deepseek-account',
+    providerLabel: 'DeepSeek Account',
+    providerKind: 'builtin',
+    providerSynced: true,
+  });
+  push('deepseek-official/deepseek-v4-flash', 'deepseek-v4-flash', '官方 API Key', {
+    providerId: 'deepseek-official',
+    providerLabel: 'DeepSeek Official',
+    providerKind: 'builtin',
+    providerSynced: true,
+  });
+
+  // 2. Custom llm-pi-ai providers (ACP-synced providers first, then unsynced web providers)
+  const sortedProviders = [...(snap?.providers || [])].sort((a, b) => Number(b.inAcp) - Number(a.inAcp));
+  for (const prov of sortedProviders) {
+    const provLabel = prov.displayName || prov.id;
+    for (const m of (prov.models || [])) {
+      const fullId = `${prov.id}/${m.id}`;
+      const cw = formatContextWindowTag(m.contextWindow || prov.defaultContextWindow);
+      const parts = [];
+      if (cw) parts.push(cw);
+      if (m.name && m.name !== m.id) parts.push(m.id);
+      if (!prov.inAcp) parts.push('未同步到 ACP');
+      push(fullId, m.name || m.id, parts.join(' · '), {
+        providerId: prov.id,
+        providerLabel: provLabel,
+        providerKind: 'custom',
+        providerSynced: Boolean(prov.inAcp),
+      });
+    }
+  }
+
+  // 3. Ensure explicitly configured default route is always present even if omitted from catalog
+  if (defaultModelId && !seen.has(defaultModelId)) {
+    const provObj = snap?.providers?.find(p => p.id === defaultProvider);
+    const modObj = provObj?.models?.find(m => m.id === defaultModel);
+    const provLabel = provObj?.displayName || (defaultProvider === 'deepseek-account' ? 'DeepSeek Account' : defaultProvider === 'deepseek-official' ? 'DeepSeek Official' : defaultProvider) || '默认';
+    push(defaultModelId, modObj?.name || defaultModel, '当前默认', {
+      providerId: defaultProvider || 'default',
+      providerLabel: provLabel,
+      providerKind: provObj ? 'custom' : 'builtin',
+      providerSynced: provObj ? Boolean(provObj.inAcp) : true,
+    });
+  }
+
+  if (!models.length) {
+    for (const id of deepseekSupportedModels) push(id, id, '');
+  }
+  return { models, defaultModelId, source };
+}
+
 export async function windowsCatalog() {
   if (process.platform !== 'win32') return {};
   async function query(script) {
@@ -316,6 +420,10 @@ export async function findExecutors(overrides, catalog, env = process.env, exist
       ...folders.map(folder => [join(folder, 'node_modules/@tencent-ai/codebuddy-code/bin/codebuddy'), 'npm 安装']),
       ...fromPath('codebuddy'),
       ...(windows && user ? [[join(user, '.local/bin/codebuddy.exe'), '默认安装目录']] : []),
+    ],
+    deepseek: [
+      ...folders.map(folder => [join(folder, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), 'npm 安装']),
+      ...(windows ? [['D:\\npm-global\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js', 'npm 安装']] : []),
     ],
     desktopAutomation: windows ? [...fromPath('agent-desktop'), ...folders.map(folder => [
       join(folder, `node_modules/agent-desktop/bin/agent-desktop-win32-${process.arch}.exe`), 'npm 安装',

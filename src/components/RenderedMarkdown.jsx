@@ -1,7 +1,7 @@
 import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Code2, Copy, FileText, Image as ImageIcon } from 'lucide-react';
+import { Check, Code2, Copy, CornerDownLeft, FileText, Image as ImageIcon, WrapText } from 'lucide-react';
 import { api } from '../client/api';
 import { repairMarkdownTables } from '../state/markdown-tables';
 import { parseMarkdownFileHref, safeMarkdownUrl } from '../state/file-links';
@@ -55,6 +55,7 @@ function MermaidDiagram({ source }) {
 
 function MarkdownPre({ node, children, diagrams = true, ...props }) {
   const [copied, setCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
   const timerRef = useRef(null);
   useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
   const code = node?.children[0];
@@ -75,14 +76,40 @@ function MarkdownPre({ node, children, diagrams = true, ...props }) {
       timerRef.current = setTimeout(() => setCopied(false), 1500);
     }).catch(() => {});
   };
+  const handleInsert = () => {
+    if (!source) return;
+    const fenced = '```' + (lang || '') + '\n' + source.slice(0, 4000) + '\n```';
+    window.dispatchEvent(new CustomEvent('triodock:insert-composer', { detail: { text: fenced } }));
+  };
   if (!source) return <pre {...props}>{children}</pre>;
   return (
-    <div className="markdown-code-block">
+    <div className={`markdown-code-block${wrapped ? ' is-wrapped' : ''}`}>
       <div className="markdown-code-head">
         <span>{lang || 'text'}</span>
-        <button type="button" className="markdown-code-copy" aria-label={copied ? '已复制代码' : '复制代码'} onClick={handleCopy}>
-          {copied ? <><Check size={12} />已复制</> : <><Copy size={12} />复制</>}
-        </button>
+        <div className="markdown-code-actions">
+          <button
+            type="button"
+            className={`markdown-code-copy${wrapped ? ' is-active' : ''}`}
+            aria-label={wrapped ? '关闭自动换行' : '开启自动换行'}
+            aria-pressed={wrapped}
+            title={wrapped ? '关闭自动换行' : '自动换行'}
+            onClick={() => setWrapped(v => !v)}
+          >
+            <WrapText size={12} />换行
+          </button>
+          <button
+            type="button"
+            className="markdown-code-copy"
+            aria-label="引用代码块到输入框"
+            title="引用到输入框"
+            onClick={handleInsert}
+          >
+            <CornerDownLeft size={12} />引用
+          </button>
+          <button type="button" className="markdown-code-copy" aria-label={copied ? '已复制代码' : '复制代码'} onClick={handleCopy}>
+            {copied ? <><Check size={12} />已复制</> : <><Copy size={12} />复制</>}
+          </button>
+        </div>
       </div>
       <pre {...props}>{children}</pre>
     </div>

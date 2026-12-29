@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createRoot } from 'react-dom/client';
 import {
   Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, BarChart3, Bell, Blocks, Check, CheckCheck, ChevronRight,
-  CircleHelp, Clock3, Code2, Command, Copy, Download, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
+  CircleHelp, Clock3, Code2, Command, Copy, Cpu, Download, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
   Layers3, Link2, ListTree, Minus, PanelRight, Plus, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
   Terminal, Workflow, X,
 } from 'lucide-react';
@@ -17,6 +17,7 @@ import { AntigravityView } from './views/AntigravityView';
 import { CodexView, GitStatus } from './views/CodexView';
 import { OpenCodeView } from './views/OpenCodeView';
 import { CodeBuddyView } from './views/CodeBuddyView';
+import { DeepSeekView } from './views/DeepSeekView';
 import { useTimeline } from './components/useTimeline';
 import { PipelineMap } from './components/PipelineMap';
 import { PipelineEditor } from './components/PipelineEditor';
@@ -25,6 +26,7 @@ import { ComposerProjectPicker } from './components/ComposerProjectPicker';
 import { computeSessionTelemetry, estimateTokenCount } from './state/telemetry';
 import { AgentBalanceBadge, AgentBalanceSummary } from './components/AgentBalanceBadge';
 import { TranscriptFindBar } from './components/TranscriptFindBar';
+import { SelectionToolbar } from './components/SelectionToolbar';
 import { ShortcutSheet } from './components/ShortcutSheet';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import { SlashMenu, filterSlashCommands } from './components/SlashMenu';
@@ -51,6 +53,8 @@ import { ChangeSummary, ConversationChanges, turnFiles } from './components/Conv
 import { ExecutionTrace, RunBlocks } from './components/RunBlocks';
 import { FileDiff } from 'lucide-react';
 import { Knowledge } from './components/Knowledge';
+import { DeepSeekProvidersModal, DeepSeekProvidersPanel } from './components/DeepSeekProvidersPanel';
+import { PromptTemplatesModal } from './components/PromptTemplatesModal';
 import { useWorkbench, recalled, remember } from './state/workbench';
 import { FLORAL_THEMES, resolveFloralTheme } from './state/floral-themes';
 import {
@@ -67,17 +71,20 @@ import './workbench.css';
 import './chat-controls.css';
 import './board.css';
 import './extensions.css';
+import './deepseek-providers.css';
+import './prompt-templates.css';
 import './context-panel/agy-context.css';
 import './native-shells.css';
 import './floral-themes.css';
 import './motion.css';
-const engineViews = { claude:ClaudeView, antigravity:AntigravityView, codex:CodexView, opencode:OpenCodeView, codebuddy:CodeBuddyView };
+const engineViews = { claude:ClaudeView, antigravity:AntigravityView, codex:CodexView, opencode:OpenCodeView, codebuddy:CodeBuddyView, deepseek:DeepSeekView };
 const welcomes = {
   claude:'今天，我们写点什么？',
   antigravity:'今天想一起完成什么？',
   codex:'今天要构建什么？',
   opencode:'今天在终端里构建什么？',
   codebuddy:'让 CodeBuddy 一起写代码。',
+  deepseek:'让 DeepSeek Harness 开始工作。',
 };
 const starters = {
   claude:['整理项目说明','起草设计文档','解释一段代码','优化文案结构'],
@@ -93,9 +100,10 @@ const starters = {
     { title:'补充单元测试', desc:'覆盖关键边界与异常路径' },
   ],
   codebuddy:['分析当前项目结构','排查最近改动风险','补充接口注释与类型','编写单元测试'],
+  deepseek:['梳理当前仓库结构','排查最近改动隐患','编写并运行单元测试','优化性能瓶颈'],
 };
 
-const providers = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy' };
+const providers = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy', deepseek: 'DeepSeek' };
 const agentDefaults = { taskId: null, prompt: '', workspaceId: '' };
 const agentHelp = {
   claude: { mode: 'Claude Code CLI', intro: '在工作台直接对话、读写代码与执行命令，并支持本机项目与会话导入。', setup: '在设置中扫描或选择 Claude Code CLI 后即可使用（自动读取本机配置）。' },
@@ -103,6 +111,7 @@ const agentHelp = {
   codex: { mode: 'Codex App Server', intro: '调查问题，或在独立 Git worktree 中修改代码。', setup: '在设置中选择 Codex CLI，并登录 TrioDock 的独立执行器。' },
   opencode: { mode: 'OpenCode CLI', intro: '极简终端原生编程 Agent，自动导入 ~/.local/share/opencode 历史并支持多模型切换。', setup: '在设置中扫描或选择 opencode.exe 后即可使用（复用本机 OpenCode 配置）。' },
   codebuddy: { mode: 'CodeBuddy CLI', intro: '腾讯 CodeBuddy 编程助手，兼容流式 JSON 会话与 ~/.codebuddy 历史导入。', setup: '在设置中扫描或选择 CodeBuddy CLI 后即可使用（复用本机 CodeBuddy 配置）。' },
+  deepseek: { mode: 'DeepSeek Harness ACP', intro: '本机 DeepSeek Harness（dsh）ACP v1 会话引擎，支持多轮续聊、MCP 协作与实时工具流。', setup: '在设置中扫描或选择 @deepseek-ai/dsh/lib/bin.js 后即可使用（复用本机 DSH_HOME 配置）。' },
 };
 const pages = { board: ['进度看板', LayoutGrid], stats: ['上下文总览', BarChart3], flow: ['工作流', Workflow], agents: ['Agent', Activity], extensions: ['扩展与知识库', Blocks], inbox: ['收件箱', Inbox], settings: ['设置', Settings2] };
 const states = {
@@ -124,6 +133,7 @@ function Logo({ agent, size = '' }) {
     {agent === 'codex' && <Terminal strokeWidth={2.25} />}
     {agent === 'opencode' && <Code2 strokeWidth={2.3} />}
     {agent === 'codebuddy' && <Sparkles strokeWidth={2.15} />}
+    {agent === 'deepseek' && <Cpu strokeWidth={2.15} />}
   </span>;
 }
 
@@ -321,7 +331,7 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
           changeAgentView({ taskId: null, changePreview: null });
           requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
         }}>
-          {(page === 'claude' || page === 'codebuddy') && <><span className="new-icon-dot"><Plus size={14} strokeWidth={2.6} /></span><span>新建对话</span><kbd>Ctrl+N</kbd></>}
+          {(page === 'claude' || page === 'codebuddy' || page === 'deepseek') && <><span className="new-icon-dot"><Plus size={14} strokeWidth={2.6} /></span><span>新建对话</span><kbd>Ctrl+N</kbd></>}
           {page === 'antigravity' && <><SquarePen size={14} /><span>新建对话</span><kbd>Ctrl+N</kbd></>}
           {page === 'codex' && <><SquarePen size={14} /><span>新线程</span><kbd>Ctrl+N</kbd></>}
           {page === 'opencode' && <><SquarePen size={14} /><span>新建会话</span><kbd>Ctrl+N</kbd></>}
@@ -376,6 +386,7 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
             : page === 'claude' ? (snapshot.connections.claude?.automatic ? 'Claude Code · 已连接' : 'Claude Desktop')
             : page === 'opencode' ? (snapshot.connections.opencode?.automatic ? 'OpenCode · 已就绪' : '待配置')
             : page === 'codebuddy' ? (snapshot.connections.codebuddy?.automatic ? 'CodeBuddy · 已就绪' : '待配置')
+            : page === 'deepseek' ? (snapshot.connections.deepseek?.automatic ? 'DeepSeek · 已就绪' : '待配置')
             : (snapshot.connections.antigravity?.automatic ? 'Antigravity · 已就绪' : '待配置'))
           : (running ? `${running} 项任务进行中` : '本地工作台')}
         {agentView && page === 'claude' && snapshot.connections.claude?.desktop && (
@@ -476,7 +487,7 @@ function FlowRuns({ jobs, jobsById, onSelect }) {
 
 function WorkflowPage({ snapshot, workspace, balances, onCreate, onSelect, open, settings, perform }) {
   const [editing,setEditing]=useState(false);
-  const jobs = snapshot.jobs.filter(job => !workspace || job.workspaceId === workspace);
+  const jobs = snapshot.jobs.filter(job => !job.sideQuestion && (!workspace || job.workspaceId === workspace));
   const jobsById = new Map(jobs.map(job => [job.id, job]));
   const active = jobs.some(job => canCancel.includes(job.state) && (job.followUp || job.pipelineId || handoffSource(job, jobsById)));
   return <section className="page" key="workflow">
@@ -632,6 +643,7 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
       </div><div className="actions">
         <Button disabled={testing[agent]} onClick={() => connect(agent)}>{testing[agent] ? '测试中…' : '测试'}</Button>
         <Button onClick={() => perform(() => api.pickExecutable(agent))}>选 CLI</Button>
+        {agent === 'deepseek' && <Button onClick={() => document.getElementById('dsh-providers-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>供应商</Button>}
         {agent === 'codex' && cli && !automatic && (pendingLogin
           ? <Button onClick={() => perform(() => api.cancelCodexLogin())}>取消登录</Button>
           : <Button disabled={requestingLogin} onClick={async () => {
@@ -652,6 +664,8 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
         </div>
       </form>
     </div>
+    <h2 id="dsh-providers-section" className="settings-title"><Cpu size={17} />DeepSeek Harness 供应商</h2>
+    <DeepSeekProvidersPanel perform={perform} />
     <h2 className="settings-title"><Link2 size={17} />接力 MCP<Button icon={RotateCcw} disabled={configuringMcp} onClick={async () => {
       setConfiguringMcp(true);
       try { await perform(() => api.configureNativeMcp()); }
@@ -705,7 +719,7 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
               <span className="theme-card-title">
                 <i className="theme-card-dot" />
                 <span>随引擎切换</span>
-                <span className="theme-card-flower">五色花语</span>
+                <span className="theme-card-flower">六色花语</span>
               </span>
               <small>按当前 Agent 自动切换专属花境</small>
             </span>
@@ -794,7 +808,7 @@ function Detail({ job, jobs, events, perform, onClose, onSelect, onOpenConversat
 
 function TurnMetaLine({ turn, agent, running }) {
   const elapsed = useElapsed(turn.started, turn.updated, running);
-  const c = (agent === 'codebuddy' || agent === 'claude') ? turn.cost : null;
+  const c = (agent === 'codebuddy' || agent === 'claude' || agent === 'deepseek') ? turn.cost : null;
   if (!c && !elapsed) return null;
   const fmt = value => (Math.round(value * 10000) / 10000).toLocaleString('zh-CN', { maximumFractionDigits: 4 });
   const fmtTokens = value => value >= 1_000_000
@@ -902,6 +916,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const [attachContext, setAttachContext] = useState(true);
   const [dismissedChoiceKey, setDismissedChoiceKey] = useState('');
   const [dismissedSelfDelegation, setDismissedSelfDelegation] = useState('');
+  const [dshProvidersOpen, setDshProvidersOpen] = useState(false);
+  const [promptTemplatesOpen, setPromptTemplatesOpen] = useState(false);
   const scrollBody = useRef(null);
   const changesToggle = useRef(null);
   const sentTurn = useRef(null);
@@ -1011,6 +1027,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const suppressAutoScrollUntil = useRef(0);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
+  const [sideQuote, setSideQuote] = useState(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const pinToBottom = useCallback(() => {
@@ -1102,7 +1119,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     if (followBottom.current && Date.now() >= suppressAutoScrollUntil.current) pinToBottom();
   }, [job?.id, job?.output, job?.state, blocks.length, pinToBottom]);
   const activeWorkspace = snapshot.workspaces.find(item => item.id === workspaceId);
-  const mention = /^@(claude|antigravity|codex|opencode|codebuddy)\s+([\s\S]+)$/i.exec(view.prompt.trim());
+  const mention = /^@(claude|antigravity|codex|opencode|codebuddy|deepseek)\s+([\s\S]+)$/i.exec(view.prompt.trim());
   const mentionTarget = mention?.[1].toLowerCase();
   const target = handoffTarget || (mentionTarget && mentionTarget !== agent ? mentionTarget : null);
   const handoff = Boolean(target && target !== agent);
@@ -1187,7 +1204,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       return false;
     }
     const overrideMention = isOverride
-      ? /^@(claude|antigravity|codex|opencode|codebuddy)\s+([\s\S]+)$/i.exec(overridePrompt.trim())
+      ? /^@(claude|antigravity|codex|opencode|codebuddy|deepseek)\s+([\s\S]+)$/i.exec(overridePrompt.trim())
       : null;
     const overrideMentionTarget = overrideMention?.[1].toLowerCase();
     const effectiveTarget = isOverride
@@ -1465,6 +1482,62 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const handleResendMessage = useCallback(text => {
     void submitRef.current?.(null, text);
   }, []);
+  const insertIntoComposer = useCallback((snippet, { prefix = '', replace = false } = {}) => {
+    const clean = String(snippet || '').trim();
+    if (!clean && !prefix) return;
+    const prev = replace ? '' : String(view.prompt || '').trimEnd();
+    const body = prefix ? `${prefix}${clean}` : clean;
+    const next = (prev ? `${prev}\n\n${body}` : body).slice(0, 12000);
+    saveDraft(draftKey, next);
+    change({ prompt: next });
+    requestAnimationFrame(() => {
+      const el = document.querySelector('.agent-composer textarea');
+      if (el) {
+        el.focus();
+        try { el.setSelectionRange(next.length, next.length); } catch {}
+      }
+    });
+  }, [draftKey, view.prompt, change]);
+  const handleQuoteReply = useCallback(text => {
+    const trimmed = String(text || '').trim().slice(0, 2200);
+    if (!trimmed) return;
+    const quoted = trimmed.split(/\r?\n/).slice(0, 18).map(line => `> ${line}`).join('\n');
+    insertIntoComposer(quoted + '\n\n');
+  }, [insertIntoComposer]);
+  const handleSideQuestion = useCallback(text => {
+    const trimmed = String(text || '').trim().slice(0, 2200);
+    if (!trimmed) return;
+    setSideQuote({ text: trimmed, nonce: Date.now() });
+    change({ changesOpen: true, rightSidebarTab: 'side' });
+  }, [change]);
+  const handleHandoffReply = useCallback((targetId, text) => {
+    const trimmed = String(text || '').trim().slice(0, 2200);
+    const quoted = trimmed
+      ? trimmed.split(/\r?\n/).slice(0, 18).map(line => `> ${line}`).join('\n')
+      : '';
+    const next = `@${targetId} 请基于以下内容继续处理或复核：\n\n${quoted}\n\n`.slice(0, 12000);
+    saveDraft(draftKey, next);
+    change({ prompt: next });
+    requestAnimationFrame(() => {
+      const el = document.querySelector('.agent-composer textarea');
+      if (el) {
+        el.focus();
+        try { el.setSelectionRange(next.length, next.length); } catch {}
+      }
+    });
+  }, [draftKey, change]);
+  const handoffTargets = useMemo(
+    () => Object.entries(providers).filter(([id]) => id !== agent).map(([id, label]) => ({ id, label })),
+    [agent],
+  );
+  useEffect(() => {
+    const onInsert = e => {
+      const text = e?.detail?.text;
+      if (typeof text === 'string' && text.trim()) insertIntoComposer(text);
+    };
+    window.addEventListener('triodock:insert-composer', onInsert);
+    return () => window.removeEventListener('triodock:insert-composer', onInsert);
+  }, [insertIntoComposer]);
   const hasTranscript = Boolean(chatTitle || native);
   const lastAssistantText = job?.state === 'done' ? job.output : '';
   const choiceKey = job?.id && lastAssistantText ? `${job.id}:${lastAssistantText.length}` : '';
@@ -1757,12 +1830,13 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const slashItems = useMemo(() => {
     if (!slashMatch) return [];
     return filterSlashCommands(slashMatch[1], {
+      agent,
       running: runningNow,
       canContinue: canContinueFailed,
       hasReply: Boolean(lastReplyText),
       hasTurns: hasTranscript,
     });
-  }, [slashMatch?.[1], runningNow, canContinueFailed, lastReplyText, hasTranscript]);
+  }, [slashMatch?.[1], agent, runningNow, canContinueFailed, lastReplyText, hasTranscript]);
   useEffect(() => { setSlashIndex(0); }, [slashMatch?.[1]]);
   const exportMarkdown = useCallback(() => {
     if (!turns.length) return;
@@ -1770,6 +1844,12 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     void perform(() => api.copy(md), '对话 Markdown 已复制');
   }, [turns, agent, perform]);
   const runSlashCommand = cmd => {
+    if (cmd.isTemplate && cmd.prompt) {
+      saveDraft(draftKey, cmd.prompt);
+      change({ prompt: cmd.prompt });
+      requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
+      return;
+    }
     saveDraft(draftKey, '');
     change({ prompt: '' });
     if (cmd.name === 'new') {
@@ -1779,6 +1859,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       void continueFailedTurn();
     } else if (cmd.name === 'stop' && job) {
       void perform(() => api.cancel(job.id));
+    } else if (cmd.name === 'prompts') {
+      setPromptTemplatesOpen(true);
     } else if (cmd.name === 'review') {
       const opening = !(changesOpen && (view.rightSidebarTab || 'review') === 'review');
       change({
@@ -1786,6 +1868,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         rightSidebarTab: 'review',
         ...(opening ? { changeTurn: undefined, changeFile: undefined, changePreview: null } : {}),
       });
+    } else if (cmd.name === 'files') {
+      change({ changesOpen: true, rightSidebarTab: 'directory' });
     } else if (cmd.name === 'find' && hasTranscript) {
       setFindOpen(true);
     } else if (cmd.name === 'copy' && lastReplyText) {
@@ -1796,8 +1880,18 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       requestAnimationFrame(() => document.querySelector('.agent-composer .model-trigger')?.click());
     } else if (cmd.name === 'perm') {
       requestAnimationFrame(() => document.querySelector('.agent-composer .permission-trigger')?.click());
+    } else if (cmd.name === 'providers' && agent === 'deepseek') {
+      setDshProvidersOpen(true);
     } else if (cmd.name === 'handoff') {
-      change({ changesOpen: true, rightSidebarTab: 'handoff' });
+      saveDraft(draftKey, '@');
+      change({ prompt: '@' });
+      requestAnimationFrame(() => {
+        const el = document.querySelector('.agent-composer textarea');
+        if (el) {
+          el.focus();
+          try { el.setSelectionRange(1, 1); } catch {}
+        }
+      });
     } else if (cmd.name === 'balance') {
       void refreshBalance?.(agent);
     } else if (cmd.name === 'theme') {
@@ -2013,11 +2107,13 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               : agent === 'codex' ? '输入后续指令…'
               : agent === 'opencode' ? '继续在 OpenCode 中输入指令…'
               : agent === 'codebuddy' ? '回复 CodeBuddy…'
+              : agent === 'deepseek' ? '回复 DeepSeek Harness…'
               : '向 Antigravity 提问，或输入 @ 引用上下文…')
             : (agent === 'claude' ? '今天我能帮你做什么？'
               : agent === 'codex' ? '让 Codex 帮你修改代码、调试或重构…'
               : agent === 'opencode' ? '输入命令或任务，由 OpenCode 直接分析与修改代码…'
               : agent === 'codebuddy' ? '让 CodeBuddy 帮你编写、解释或修复代码…'
+              : agent === 'deepseek' ? '让 DeepSeek Harness 帮你编写、分析或修复代码…'
               : '描述任务，由 Antigravity 规划、实现与验证…')}
           value={view.prompt} maxLength={12000} onChange={event => { saveDraft(draftKey, event.target.value); change({ prompt: event.target.value }); }} onPaste={event => {
             const items = Array.from(event.clipboardData?.items || []);
@@ -2129,6 +2225,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           running={Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping')}
           stopping={job?.state === 'stopping'}
           onStop={() => job && perform(() => api.cancel(job.id))}
+          onManageProviders={agent === 'deepseek' ? () => setDshProvidersOpen(true) : undefined}
           {...{ change, saveModel, savePermission, handoff, handoffWrite, saving, canSend, perform, catalog, desktopTransfer, desktopAutoSend }} />
       </form>
       {agent === 'codex' && hasTranscript && <div className="codex-status-strip">
@@ -2175,6 +2272,13 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           info={balance}
           loading={balanceLoading}
           onRefresh={refreshBalance}
+          onOpenLogin={url => {
+            if (snapshot.preferences?.linkOpenMode === 'external') {
+              void api.openExternal?.(url);
+            } else {
+              change({ changesOpen: true, rightSidebarTab: 'browser', browserUrl: url });
+            }
+          }}
         />
         <button
           ref={changesToggle}
@@ -2241,16 +2345,27 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             {native && <NativeMessages key={native.id} chat={native} name={providers[agent]} changes={nativeTurns}
               showChanges={(turnId, filePath, mode) => showChanges(turnId, filePath, mode)} copy={copyResponse} scrollBody={scrollBody}
               onScrollMode={handleNativeScrollMode} onTelemetry={setNativeTelemetry} />}
-            {displayTurns.map((turn) => {
+            {displayTurns.map((turn, idx) => {
               const turnBlocks = blocksByTurn.get(turn.id) || [];
               const artifacts = agent === 'claude' ? turnBlocks.filter(block => block.kind === 'artifact') : [];
               const duplicateErrorOutput = Boolean(turn.error && String(turn.output || '').trim() === String(turn.error).trim());
+              const isLatestTurn = idx === displayTurns.length - 1;
               return <section className="chat-turn" key={turn.id}>
               <ChatMessage agent={agent} role="user" text={turn.prompt} copy={copyResponse}
                 onEdit={handleEditMessage}
                 onResend={canResend ? handleResendMessage : undefined} />
               <ExecutionTrace engine={agent} blocks={turnBlocks} started={turn.started} finished={turn.updated} running={inProgress.includes(turn.state)} />
-              <ChatMessage agent={agent} name={providers[agent]} text={duplicateErrorOutput ? '' : turn.output} copy={copyResponse} streaming={inProgress.includes(turn.state)}>
+              <ChatMessage
+                agent={agent}
+                name={providers[agent]}
+                text={duplicateErrorOutput ? '' : turn.output}
+                copy={copyResponse}
+                onQuote={handleQuoteReply}
+                onRegenerate={isLatestTurn && canResend && turn.prompt ? () => handleResendMessage(turn.prompt) : undefined}
+                onHandoffReply={handleHandoffReply}
+                handoffTargets={handoffTargets}
+                streaming={inProgress.includes(turn.state)}
+              >
                 {turn.permissionNotice && <p className="inline-notice" role="status">{turn.permissionNotice}</p>}
                 {turn.error && <p className="inline-notice">{turn.error}</p>}
                 {!turn.output && !turn.error && waitingStateLabel(turn.state) && <p className="muted">{waitingStateLabel(turn.state)}</p>}
@@ -2319,6 +2434,13 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             <div>
               <h2>{welcomes.codebuddy}</h2>
               <p>Tencent CodeBuddy CLI · 自动衔接本机项目与会话记录。</p>
+            </div>
+          </div>}
+          {agent === 'deepseek' && <div className="codebuddy-welcome-head deepseek-welcome-head">
+            <span className="welcome-hero-mark deepseek"><Cpu size={24} strokeWidth={2.1} /></span>
+            <div>
+              <h2>{welcomes.deepseek}</h2>
+              <p>DeepSeek Harness ACP · 复用本机 DSH_HOME 配置与 MCP 协作。</p>
             </div>
           </div>}
         </div>
@@ -2434,6 +2556,20 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               changePreview: { path: relPath, line: null, virtual: false, nonce: Date.now() },
             }),
           }}
+          sideProps={{
+            agent,
+            engineLabel: providers[agent],
+            workspace: activeWorkspace,
+            parentKey: native?.id || threadId || '',
+            jobs: snapshot.jobs,
+            connection,
+            modelId,
+            effort: supportedEffort && effort ? effort : undefined,
+            pendingQuote: sideQuote,
+            onClearQuote: () => setSideQuote(null),
+            onInsertToMain: text => insertIntoComposer(text),
+            perform,
+          }}
         />
       </div>
     </div>
@@ -2443,7 +2579,27 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       modelLabel={[catalogModel?.label || modelId || '', effectiveEffort || ''].filter(Boolean).join(' ')}
       busy={Boolean(job && inProgress.includes(job.state))}
       hasDraft={Boolean((view.prompt || '').trim())}
+      compactSupported={agent === 'claude' || agent === 'codebuddy'}
       onRunCompact={() => submit(null, '/compact', { allowHandoff: false, includeAttachments: false, clearComposer: false })}
+    />
+    {dshProvidersOpen && agent === 'deepseek' && (
+      <DeepSeekProvidersModal
+        onClose={() => setDshProvidersOpen(false)}
+        perform={perform}
+        onChanged={() => { void api.deepseekModels(true).catch(() => {}); }}
+      />
+    )}
+    {promptTemplatesOpen && (
+      <PromptTemplatesModal
+        onClose={() => setPromptTemplatesOpen(false)}
+        onInsert={text => insertIntoComposer(text)}
+      />
+    )}
+    <SelectionToolbar
+      containerRef={scrollBody}
+      onQuote={handleQuoteReply}
+      onSideQuestion={handleSideQuestion}
+      disabled={!hasTranscript}
     />
   </section>;
 }
@@ -2819,8 +2975,20 @@ function App() {
     try {
       const next = await api.balance(target, true);
       if (next) setBalances(prev => ({ ...prev, [target]: next }));
-    } catch {
-      // keep previous balance snapshot on transient errors
+    } catch (err) {
+      setBalances(prev => (prev[target]?.ok ? prev : {
+        ...prev,
+        [target]: {
+          agent: target,
+          ok: false,
+          needsLogin: true,
+          badge: '去登录',
+          status: 'muted',
+          error: String(err?.message || '暂无法获取额度信息'),
+          hint: '点击「前往登录」打开对应平台查看余额。',
+          fetchedAt: new Date().toISOString(),
+        },
+      }));
     } finally {
       setBalanceLoading(prev => ({ ...prev, [target]: false }));
     }
@@ -2988,7 +3156,7 @@ function App() {
       onNav={onNav}
       onToggleTheme={toggleTheme}
       onSelectFloralTheme={id => {
-        const label = id === 'auto' ? '已切换为随引擎五色花语' : `已切换至「${FLORAL_THEMES.find(item => item.id === id)?.name || id}」主题`;
+        const label = id === 'auto' ? '已切换为随引擎六色花语' : `已切换至「${FLORAL_THEMES.find(item => item.id === id)?.name || id}」主题`;
         void perform(() => api.preferences({ colorTheme: id }), label);
       }}
       onRefreshBalances={() => void loadBalances(true)}

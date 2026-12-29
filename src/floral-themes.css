@@ -96,6 +96,24 @@
   --native-header-bg: transparent;
 }
 
+.app-shell[data-floral="osmanthus"] {
+  --ink: light-dark(#261E13, #FAF5EA);
+  --muted: light-dark(#6E5D46, #CCBD9F);
+  --subtle: light-dark(#918065, #A59479);
+  --accent: light-dark(#B57B2A, #E8B866);
+  --accent-ink: light-dark(#FFFDF8, #281B07);
+  --canvas: light-dark(#FFFDF7, #221D15);
+  --surface: light-dark(#FFFFFC, #2D261C);
+  --side: light-dark(#F8F1E3, #1D1812);
+  --rail: light-dark(#F1E7D2, #19140F);
+  --line: light-dark(rgba(128, 86, 28, 0.10), rgba(242, 220, 178, 0.12));
+  --hover: light-dark(rgba(181, 123, 42, 0.09), rgba(232, 184, 102, 0.12));
+  --selection: light-dark(rgba(181, 123, 42, 0.15), rgba(232, 184, 102, 0.19));
+  --feature: light-dark(#FBF2DE, #34291A);
+  --feature-border: light-dark(#EEDBB5, #4D3D24);
+  --native-header-bg: transparent;
+}
+
 /* Soft botanical status tones matching airy theme */
 .app-shell[data-floral] {
   --green: light-dark(#2F7D5B, #8AD4B0);
@@ -107,6 +125,24 @@
   --lift: 0 16px 44px -12px light-dark(rgba(42, 34, 68, 0.14), rgba(8, 6, 18, 0.52));
   position: relative;
   isolation: isolate;
+}
+
+/* Theme-matched text selection across chat, prose, tables, code & inputs */
+.app-shell ::selection,
+.app-shell::selection {
+  background: light-dark(
+    color-mix(in srgb, var(--accent) 26%, transparent),
+    color-mix(in srgb, var(--accent) 36%, transparent)
+  );
+  color: inherit;
+}
+.app-shell ::-moz-selection,
+.app-shell::-moz-selection {
+  background: light-dark(
+    color-mix(in srgb, var(--accent) 26%, transparent),
+    color-mix(in srgb, var(--accent) 36%, transparent)
+  );
+  color: inherit;
 }
 
 /* --- 2. Layered Floral Watercolor Backdrop & Dual-Zone Frosted Veil --- */
@@ -440,7 +476,7 @@
 }
 .theme-card-thumb.is-auto {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
 }
 .theme-card-thumb.is-auto > span {
   display: block;

@@ -75,6 +75,127 @@ test('ProgressHub.syncJob tracks TrioDock built-in agent lifecycle and deduplica
   }
 });
 
+test('ProgressHub collapses multi-turn follow-up jobs into one conversation task and preserves AI title', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'triodock-hubconv-'));
+  const store = new Store(join(dir, 'triodock.sqlite'));
+  try {
+    const titles = {};
+    const hub = new ProgressHub(store, {
+      changed: () => {},
+      getConversationTitle: convId => titles[convId] || '',
+    });
+    const convId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const turn2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    hub.syncJob({
+      id: convId,
+      agent: 'codebuddy',
+      title: '审查 TrioDock 当前改动与剩余缺陷',
+      prompt: '审查代码',
+      state: 'done',
+      output: '完成初轮审查',
+      created: '2026-12-29T01:00:00.000Z',
+    }, '任务已完成');
+
+    // Follow-up turn with short prompt must attach to the same conversation row and keep meaningful title.
+    hub.syncJob({
+      id: turn2,
+      conversationId: convId,
+      agent: 'codebuddy',
+      title: '删了',
+      prompt: '删了',
+      state: 'running',
+      created: '2026-12-29T01:05:00.000Z',
+    }, '已开始执行');
+
+    let snap = hub.snapshot();
+    assert.equal(snap.tasks.length, 1);
+    assert.equal(snap.tasks[0].id, convId);
+    assert.equal(snap.tasks[0].title, '审查 TrioDock 当前改动与剩余缺陷');
+    assert.equal(snap.tasks[0].status, 'in_progress');
+    assert.equal(snap.tasks[0].progress, 35);
+    assert.match(snap.tasks[0].currentAction, /删了/);
+
+    // AI title update renames the conversation's task row in place.
+    titles[convId] = 'TrioDock 代码审查与清理';
+    assert.equal(hub.setTaskTitle(convId, titles[convId]), true);
+    hub.syncJob({
+      id: turn2,
+      conversationId: convId,
+      agent: 'codebuddy',
+      title: '删了',
+      prompt: '删了',
+      state: 'done',
+      output: '已删除',
+      created: '2026-12-29T01:05:00.000Z',
+    }, '任务已完成');
+
+    snap = hub.snapshot();
+    assert.equal(snap.tasks.length, 1);
+    assert.equal(snap.tasks[0].title, 'TrioDock 代码审查与清理');
+    assert.equal(snap.tasks[0].status, 'done');
+    assert.equal(snap.tasks[0].progress, 100);
+    assert.ok(snap.reports.length >= 3);
+  } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('ProgressHub ignores bare slash commands, upgrades trivial descriptions, and supports manual description edit', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'triodock-hubslash-'));
+  const store = new Store(join(dir, 'triodock.sqlite'));
+  try {
+    const hub = new ProgressHub(store, { changed: () => {} });
+    hub.syncJob({
+      id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      agent: 'deepseek',
+      title: '/compact',
+      prompt: '/compact',
+      state: 'running',
+      created: '2026-12-29T02:00:00.000Z',
+    }, '已开始执行');
+    assert.equal(hub.snapshot().tasks.length, 0);
+
+    const dshConv = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    store.db.prepare(`
+      INSERT INTO hub_tasks (id, title, description, workspace, status, priority, progress, created_by, created_at, updated_at)
+      VALUES (?, ?, ?, '', 'failed', 'normal', 35, 'deepseek', '2026-12-29T03:00:00.000Z', '2026-12-29T03:00:00.000Z')
+    `).run(dshConv, '排查电脑上 VSCode', '/compact');
+    hub.syncJob({
+      id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      conversationId: dshConv,
+      agent: 'deepseek',
+      title: '帮我查一下MyScript的TickDock的bug',
+      prompt: '帮我查一下MyScript的TickDock的bug',
+      state: 'running',
+      created: '2026-12-29T03:10:00.000Z',
+    }, '已开始执行');
+    const upgraded = hub.snapshot().tasks.find(t => t.id === dshConv);
+    assert.equal(upgraded.description, '帮我查一下MyScript的TickDock的bug');
+
+    hub.updateTask({ taskId: dshConv, title: '审查 TickDock Bug', description: '检查并优化 TickDock' });
+    const edited = hub.snapshot().tasks.find(t => t.id === dshConv);
+    assert.equal(edited.title, '审查 TickDock Bug');
+    assert.equal(edited.description, '检查并优化 TickDock');
+
+    hub.syncJob({
+      id: 'sq-job-1',
+      conversationId: 'sq-job-1',
+      agent: 'codebuddy',
+      workspaceId: 'ws-1',
+      title: '侧问：测试不入看板',
+      prompt: '解释这段代码',
+      state: 'done',
+      sideQuestion: true,
+      created: '2026-12-29T03:20:00.000Z',
+    }, '任务已完成');
+    assert.equal(hub.snapshot().tasks.find(t => t.id === 'sq-job-1'), undefined);
+  } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('fetchClaudeBalance rejects spoofed/HTTP BigModel hosts and aggregates max output_tokens per message id', async () => {
   const home = mkdtempSync(join(tmpdir(), 'triodock-sec-'));
   try {

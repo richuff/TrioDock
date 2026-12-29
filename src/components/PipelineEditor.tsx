@@ -2,7 +2,7 @@ import React,{useEffect,useState} from 'react';
 import {ArrowDown,ArrowUp,GitBranch,Plus,Trash2} from 'lucide-react';
 import { api } from '../client/api';
 import { PipelineMap } from './PipelineMap';
-const names={claude:'Claude',codex:'Codex',antigravity:'Antigravity',opencode:'OpenCode',codebuddy:'CodeBuddy',approval:'人工审批'};
+const names={claude:'Claude',codex:'Codex',antigravity:'Antigravity',opencode:'OpenCode',codebuddy:'CodeBuddy',deepseek:'DeepSeek',approval:'人工审批'};
 function agentNode(engine,id=crypto.randomUUID()){
   return engine==='approval'?{id,kind:'approval',label:'确认上游结果'}:{id,kind:'agent',engine,instruction:'',
     policy:{access:'read-only',commands:engine==='codex'?'sandboxed':'deny',review:'request-review',network:'deny'}};

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { extractEngineAlias } from '../desktop/delegation.mjs';
 
-const agentClient = z.enum(['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'custom', 'user']);
+const agentClient = z.enum(['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'deepseek', 'custom', 'user']);
 const agentStatus = z.enum(['working', 'idle', 'blocked', 'offline']);
 const taskStatus = z.enum(['todo', 'in_progress', 'blocked', 'handoff', 'done', 'failed']);
 const prioritySchema = z.enum(['low', 'normal', 'high']);
@@ -75,6 +75,7 @@ const updateTaskUiSchema = z.object({
   summary: z.string().trim().max(4000).optional(),
   currentAction: z.string().trim().max(300).optional(),
   title: z.string().trim().min(1).max(140).optional(),
+  description: z.string().trim().max(4000).optional(),
 });
 
 const IDLE_AFTER_MS = 5 * 60_000;
@@ -214,60 +215,154 @@ function pickCanonicalTask(a, b) {
   return String(a.updated_at || '').localeCompare(String(b.updated_at || '')) >= 0 ? a : b;
 }
 
+const TRIVIAL_FOLLOWUP_RE = /^(?:继续|接着|再试试|重试|删了|删吧|好|好的|可以|行|嗯|是|不是|ok|yes|no|确认|继续执行|你看看现在呢|现在呢|开始吧|提交|提交吧|推送|jix|jixu|jx)$/i;
+const SLASH_COMMAND_RE = /^\/[a-z][\w-]*(?:\s.*)?$/i;
+
+function isSlashCommandText(text) {
+  return SLASH_COMMAND_RE.test(String(text || '').trim());
+}
+
+function isGenericFollowUpTitle(title) {
+  const raw = String(title || '').trim();
+  if (!raw || isSlashCommandText(raw)) return true;
+  const clean = raw.replace(/[\s。，！？,.!?;；:：]+/g, '').trim();
+  return !clean || clean.length < 4 || TRIVIAL_FOLLOWUP_RE.test(clean);
+}
+
 export class ProgressHub {
-  constructor(store, { changed = () => {} } = {}) {
+  constructor(store, { changed = () => {}, getConversationTitle = null } = {}) {
     this.store = store;
     this.changed = changed;
+    this.getConversationTitle = typeof getConversationTitle === 'function' ? getConversationTitle : null;
     try {
       this.store.db.exec('CREATE INDEX IF NOT EXISTS idx_hub_tasks_status_updated ON hub_tasks(status, updated_at DESC)');
       this.deduplicateTasks({ silent: true });
     } catch { /* ignore on read-only test mocks */ }
   }
 
-  deduplicateTasks({ silent = false } = {}) {
-    const rows = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC').all();
-    const groups = new Map();
-    for (const row of rows) {
-      const key = normalizeGoalKey(row.title);
-      if (!key) continue;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(row);
+  setTaskTitle(taskId, title) {
+    const id = String(taskId || '').trim();
+    const clean = String(title || '').trim().slice(0, 140);
+    if (!id || !clean) return false;
+    const row = this.store.db.prepare('SELECT id, title FROM hub_tasks WHERE id = ?').get(id);
+    if (!row || row.title === clean) return false;
+    this.store.db.prepare('UPDATE hub_tasks SET title = ?, updated_at = ? WHERE id = ?')
+      .run(clean, new Date().toISOString(), id);
+    this.changed();
+    return true;
+  }
+
+  resolveParentHubTask(job) {
+    if (!job?.source || job.source === 'user') return null;
+    const parentRef = job.parentId || (typeof job.origin === 'string' && job.origin !== 'user' ? job.origin : '');
+    if (!parentRef) return null;
+    let cursor = parentRef;
+    for (let depth = 0; depth < 6 && cursor; depth += 1) {
+      const parentJob = typeof this.store.job === 'function' ? this.store.job(cursor) : null;
+      const candidateIds = parentJob?.conversationId && parentJob.conversationId !== cursor
+        ? [cursor, parentJob.conversationId]
+        : [cursor];
+      for (const cid of candidateIds) {
+        const foundParent = this.store.db.prepare('SELECT id, title, status, progress, summary, current_action, handoff_to FROM hub_tasks WHERE id = ?').get(cid);
+        if (foundParent) return foundParent;
+      }
+      cursor = parentJob?.parentId && parentJob.parentId !== cursor ? parentJob.parentId : '';
     }
+    return null;
+  }
+
+  mergeTaskGroup(list, preferredCanonicalId = '', preferredTitle = '', { preferLatestState = false } = {}) {
+    if (!list || list.length < 2) return 0;
+    let canonical = (preferredCanonicalId && list.find(row => row.id === preferredCanonicalId)) || list[0];
+    if (!preferredCanonicalId || canonical.id !== preferredCanonicalId) {
+      for (let i = 0; i < list.length; i++) {
+        if (preferLatestState) {
+          if (i === 0) { canonical = list[0]; continue; }
+          if (isGenericFollowUpTitle(canonical.title) && !isGenericFollowUpTitle(list[i].title)) {
+            canonical = list[i];
+          }
+        } else if (list[i].id !== canonical.id) {
+          canonical = pickCanonicalTask(canonical, list[i]);
+        }
+      }
+    }
+    const latestRow = [...list].sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))[0];
+    let targetFiles = canonical.target_files;
+    let artifacts = canonical.artifacts;
+    let handoffTo = canonical.handoff_to || null;
+    let summary = preferLatestState ? (latestRow.summary || canonical.summary || '') : (canonical.summary || '');
+    let currentAction = preferLatestState ? (latestRow.current_action || canonical.current_action || '') : (canonical.current_action || '');
+    let bestStatus = preferLatestState ? latestRow.status : canonical.status;
+    let bestProgress = preferLatestState ? (Number(latestRow.progress) || 0) : (Number(canonical.progress) || 0);
+    let bestTitle = preferredTitle
+      || (!isGenericFollowUpTitle(canonical.title) ? canonical.title : '')
+      || (list.find(row => !isGenericFollowUpTitle(row.title))?.title)
+      || canonical.title;
+    let earliestCreated = canonical.created_at || '';
+    let latestUpdated = latestRow.updated_at || canonical.updated_at || '';
+    let merged = 0;
+    for (const dup of list) {
+      if (dup.id === canonical.id) continue;
+      targetFiles = mergeJsonLists(targetFiles, dup.target_files);
+      artifacts = mergeJsonLists(artifacts, dup.artifacts);
+      if (!handoffTo && dup.handoff_to) handoffTo = dup.handoff_to;
+      if (!preferLatestState && (dup.summary || '').length > summary.length) summary = dup.summary;
+      if (!currentAction && dup.current_action) currentAction = dup.current_action;
+      if (!preferLatestState) bestProgress = Math.max(bestProgress, Number(dup.progress) || 0);
+      if (dup.created_at && (!earliestCreated || dup.created_at < earliestCreated)) earliestCreated = dup.created_at;
+      if (dup.updated_at && (!latestUpdated || dup.updated_at > latestUpdated)) latestUpdated = dup.updated_at;
+      this.store.db.prepare('UPDATE hub_reports SET task_id = ? WHERE task_id = ?').run(canonical.id, dup.id);
+      this.store.db.prepare('UPDATE hub_agents SET current_task_id = ? WHERE current_task_id = ?').run(canonical.id, dup.id);
+      this.store.db.prepare('DELETE FROM hub_tasks WHERE id = ?').run(dup.id);
+      merged += 1;
+    }
+    this.store.db.prepare(`
+      UPDATE hub_tasks
+      SET title = ?, status = ?, target_files = ?, artifacts = ?, handoff_to = ?, summary = ?, current_action = ?,
+          progress = ?, created_at = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      String(bestTitle || canonical.title || '会话任务').slice(0, 140),
+      bestStatus,
+      targetFiles, artifacts, handoffTo, summary, currentAction,
+      bestProgress, earliestCreated, latestUpdated,
+      canonical.id,
+    );
+    return merged;
+  }
+
+  deduplicateTasks({ silent = false } = {}) {
     let merged = 0;
     this.store.transaction(() => {
+      // Pass 1: Collapse multi-turn follow-up rows from the same conversation into one task row.
+      if (typeof this.store.job === 'function') {
+        const allRows = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY created_at ASC, updated_at ASC').all();
+        const byConv = new Map();
+        for (const row of allRows) {
+          const job = this.store.job(row.id);
+          const convId = job?.conversationId || row.id;
+          if (!byConv.has(convId)) byConv.set(convId, []);
+          byConv.get(convId).push(row);
+        }
+        for (const [convId, list] of byConv) {
+          if (list.length < 2) continue;
+          const aiTitle = String(this.getConversationTitle?.(convId) || '').trim().slice(0, 140);
+          merged += this.mergeTaskGroup(list, convId, aiTitle, { preferLatestState: true });
+        }
+      }
+      // Pass 2: Merge non-trivial identical goals.
+      const rows = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC').all();
+      const groups = new Map();
+      for (const row of rows) {
+        if (isGenericFollowUpTitle(row.title)) continue;
+        const key = normalizeGoalKey(row.title);
+        if (!key) continue;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      }
       for (const list of groups.values()) {
         if (list.length < 2) continue;
-        let canonical = list[0];
-        for (let i = 1; i < list.length; i++) canonical = pickCanonicalTask(canonical, list[i]);
-        let targetFiles = canonical.target_files;
-        let artifacts = canonical.artifacts;
-        let handoffTo = canonical.handoff_to || null;
-        let summary = canonical.summary || '';
-        let currentAction = canonical.current_action || '';
-        let bestProgress = Number(canonical.progress) || 0;
-        let earliestCreated = canonical.created_at || '';
-        let latestUpdated = canonical.updated_at || '';
-        for (const dup of list) {
-          if (dup.id === canonical.id) continue;
-          targetFiles = mergeJsonLists(targetFiles, dup.target_files);
-          artifacts = mergeJsonLists(artifacts, dup.artifacts);
-          if (!handoffTo && dup.handoff_to) handoffTo = dup.handoff_to;
-          if ((dup.summary || '').length > summary.length) summary = dup.summary;
-          if (!currentAction && dup.current_action) currentAction = dup.current_action;
-          bestProgress = Math.max(bestProgress, Number(dup.progress) || 0);
-          if (dup.created_at && (!earliestCreated || dup.created_at < earliestCreated)) earliestCreated = dup.created_at;
-          if (dup.updated_at && (!latestUpdated || dup.updated_at > latestUpdated)) latestUpdated = dup.updated_at;
-          this.store.db.prepare('UPDATE hub_reports SET task_id = ? WHERE task_id = ?').run(canonical.id, dup.id);
-          this.store.db.prepare('UPDATE hub_agents SET current_task_id = ? WHERE current_task_id = ?').run(canonical.id, dup.id);
-          this.store.db.prepare('DELETE FROM hub_tasks WHERE id = ?').run(dup.id);
-          merged += 1;
-        }
-        this.store.db.prepare(`
-          UPDATE hub_tasks
-          SET target_files = ?, artifacts = ?, handoff_to = ?, summary = ?, current_action = ?,
-              progress = ?, created_at = ?, updated_at = ?
-          WHERE id = ?
-        `).run(targetFiles, artifacts, handoffTo, summary, currentAction, bestProgress, earliestCreated, latestUpdated, canonical.id);
+        merged += this.mergeTaskGroup(list);
       }
     });
     if (merged > 0 && !silent) this.changed();
@@ -283,7 +378,7 @@ export class ProgressHub {
   resolveAgentName(principal, input, existing) {
     if (input?.name || input?.agentName) return input.name || input.agentName;
     if (existing?.name) return existing.name;
-    const labels = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy', user: '用户', custom: 'Agent' };
+    const labels = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy', deepseek: 'DeepSeek', user: '用户', custom: 'Agent' };
     return labels[principal?.agent] || principal?.agent || 'Agent';
   }
 
@@ -669,12 +764,15 @@ export class ProgressHub {
       const nextHandoff = data.handoffTo !== undefined ? (data.handoffTo || null) : row.handoff_to;
       const nextSummary = data.summary ?? row.summary;
       const nextAction = data.currentAction ?? row.current_action;
+      const nextTitle = data.title ?? row.title;
+      const nextDesc = data.description !== undefined ? data.description : row.description;
       this.store.db.prepare(`
         UPDATE hub_tasks
-        SET title = ?, status = ?, priority = ?, progress = ?, handoff_to = ?, summary = ?, current_action = ?, updated_at = ?
+        SET title = ?, description = ?, status = ?, priority = ?, progress = ?, handoff_to = ?, summary = ?, current_action = ?, updated_at = ?
         WHERE id = ?
       `).run(
-        data.title ?? row.title,
+        nextTitle,
+        nextDesc,
         nextStatus,
         data.priority ?? row.priority,
         nextProgress,
@@ -695,6 +793,8 @@ export class ProgressHub {
       const reportParts = [];
       if (data.summary && data.summary !== row.summary) reportParts.push(data.summary);
       else if (data.currentAction && data.currentAction !== row.current_action) reportParts.push(data.currentAction);
+      else if (data.title !== undefined && data.title !== row.title) reportParts.push(`更新目标：「${nextTitle}」`);
+      else if (data.description !== undefined && data.description !== row.description) reportParts.push('更新目标说明');
       else reportParts.push(`更新进度为 ${nextProgress}%`);
       if (data.handoffTo !== undefined && data.handoffTo !== (row.handoff_to || '')) {
         reportParts.push(nextHandoff ? `后续任务：${nextHandoff}` : '已清空后续任务');
@@ -742,10 +842,10 @@ export class ProgressHub {
   }
 
   syncJob(job, eventLabel) {
-    if (!job?.id || !job?.agent) return;
-    const validClients = new Set(['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'custom', 'user']);
+    if (!job?.id || !job?.agent || job.sideQuestion) return;
+    const validClients = new Set(['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'deepseek', 'custom', 'user']);
     const client = validClients.has(job.agent) ? job.agent : 'custom';
-    const labels = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy' };
+    const labels = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy', deepseek: 'DeepSeek' };
     const agentId = `triodock:${client}`;
     const agentName = `TrioDock · ${labels[client] || client}`;
     const now = new Date().toISOString();
@@ -774,31 +874,28 @@ export class ProgressHub {
       this.store.transaction(() => {
         const safeTitle = String(job.title || '会话任务').slice(0, 140);
         const safeDesc = String(job.prompt || '').slice(0, 600);
+        const rootConvId = job.conversationId || job.id;
+        const aiTitle = String(this.getConversationTitle?.(rootConvId) || '').trim().slice(0, 140);
         // Delegated child jobs (e.g. OpenCode -> delegate_to_codebuddy) attach to their parent task
         // instead of creating a duplicate top-level row in the Progress Board.
-        let parentHubTask = null;
-        if (job.source && job.source !== 'user') {
-          const parentRef = job.parentId || (typeof job.origin === 'string' && job.origin !== 'user' ? job.origin : '');
-          if (parentRef) {
-            let cursor = parentRef;
-            for (let depth = 0; depth < 6 && cursor; depth += 1) {
-              const foundParent = this.store.db.prepare('SELECT id, status, progress, summary, current_action, handoff_to FROM hub_tasks WHERE id = ?').get(cursor);
-              if (foundParent) { parentHubTask = foundParent; break; }
-              const parentJob = typeof this.store.job === 'function' ? this.store.job(cursor) : null;
-              cursor = parentJob?.parentId && parentJob.parentId !== cursor ? parentJob.parentId : '';
-            }
-          }
-        }
-        let existingTask = parentHubTask || this.store.db.prepare('SELECT id, status, progress, summary, current_action FROM hub_tasks WHERE id = ?').get(job.id);
-        if (!existingTask) {
+        const parentHubTask = this.resolveParentHubTask(job);
+        let existingTask = parentHubTask
+          || this.store.db.prepare('SELECT id, title, description, status, progress, summary, current_action FROM hub_tasks WHERE id = ?').get(rootConvId)
+          || (rootConvId !== job.id
+            ? this.store.db.prepare('SELECT id, title, description, status, progress, summary, current_action FROM hub_tasks WHERE id = ?').get(job.id)
+            : null);
+        // Never create a brand-new Progress Board task row for a bare slash command (e.g. /compact).
+        if (!existingTask && isSlashCommandText(safeDesc || safeTitle)) return;
+        if (!existingTask && !isGenericFollowUpTitle(safeTitle)) {
           const goalKey = normalizeGoalKey(safeTitle);
           if (goalKey) {
-            const candidates = this.store.db.prepare('SELECT id, title, status, progress, summary, current_action FROM hub_tasks ORDER BY updated_at DESC LIMIT 120').all();
-            existingTask = candidates.find(row => normalizeGoalKey(row.title) === goalKey) || null;
+            const candidates = this.store.db.prepare('SELECT id, title, description, status, progress, summary, current_action FROM hub_tasks ORDER BY updated_at DESC LIMIT 120').all();
+            existingTask = candidates.find(row => !isGenericFollowUpTitle(row.title) && normalizeGoalKey(row.title) === goalKey) || null;
           }
         }
-        const targetTaskId = existingTask ? existingTask.id : job.id;
+        const targetTaskId = existingTask ? existingTask.id : rootConvId;
         const isDelegatedChild = Boolean(parentHubTask);
+        const isFollowUpTurn = Boolean(existingTask && !isDelegatedChild && job.id !== targetTaskId);
         const existingAgent = this.store.db.prepare('SELECT id FROM hub_agents WHERE id = ?').get(agentId);
         // Derive agent status from all non-terminal jobs for this client so queuing/finishing one job never masks another active job.
         const siblingActive = (typeof this.store.activeJobs === 'function' ? this.store.activeJobs(job.agent) : this.store.jobs())
@@ -834,8 +931,8 @@ export class ProgressHub {
           for (const item of allJobs) {
             if (item.id === job.id || !item.source || item.source === 'user') continue;
             if (!activeStatesSet.has(item.state)) continue;
-            const belongsToParent = item.parentId === targetTaskId || item.origin === targetTaskId;
-            if (belongsToParent) activeSiblingLabels.add(labels[item.agent] || item.agent);
+            const itemParent = this.resolveParentHubTask(item);
+            if (itemParent?.id === targetTaskId) activeSiblingLabels.add(labels[item.agent] || item.agent);
           }
           const nextHandoff = activeSiblingLabels.size > 0 ? [...activeSiblingLabels].join(' / ') : null;
           const childAction = `协作（${childLabel}）：${meta.taskStatus === 'done' ? '已完成' : meta.taskStatus === 'failed' ? '已结束' : (eventLabel || '执行中')}「${safeTitle}」`.slice(0, 300);
@@ -863,23 +960,36 @@ export class ProgressHub {
           return;
         }
 
+        const nextTitle = existingTask
+          ? (aiTitle || (!isGenericFollowUpTitle(existingTask.title) ? existingTask.title : (!isGenericFollowUpTitle(safeTitle) ? safeTitle : existingTask.title)))
+          : (aiTitle || safeTitle);
+        const nextDesc = existingTask
+          ? (isGenericFollowUpTitle(existingTask.description) && !isGenericFollowUpTitle(safeDesc) ? safeDesc : existingTask.description)
+          : (isSlashCommandText(safeDesc) ? '' : safeDesc);
         const preserveDone = existingTask && existingTask.status === 'done' && meta.taskStatus === 'failed';
         const nextStatus = preserveDone ? 'done' : meta.taskStatus;
         const nextProgress = existingTask
-          ? (meta.taskStatus === 'failed' ? existingTask.progress : (preserveDone ? existingTask.progress : Math.max(meta.progress, nextStatus === 'done' ? 100 : meta.progress)))
+          ? (meta.taskStatus === 'failed'
+            ? existingTask.progress
+            : (preserveDone ? existingTask.progress : (isFollowUpTurn ? meta.progress : Math.max(meta.progress, nextStatus === 'done' ? 100 : meta.progress))))
           : meta.progress;
         const nextSummary = preserveDone ? (existingTask.summary || summaryText) : summaryText;
+        const turnAction = isFollowUpTurn && meta.taskStatus === 'done'
+          ? `本轮已完成：${safeTitle}`.slice(0, 300)
+          : (isFollowUpTurn && eventLabel ? `${eventLabel}：${safeTitle}`.slice(0, 300) : currentAction);
         if (existingTask) {
           this.store.db.prepare(`
             UPDATE hub_tasks
-            SET status = ?, progress = ?, assignee_agent_id = ?, assignee_client = ?, assignee_name = ?,
+            SET title = ?, description = ?, status = ?, progress = ?, assignee_agent_id = ?, assignee_client = ?, assignee_name = ?,
                 summary = ?, current_action = ?, updated_at = ?
             WHERE id = ?
           `).run(
+            nextTitle,
+            nextDesc,
             nextStatus,
             nextProgress,
             agentId, client, agentName,
-            nextSummary, currentAction, now,
+            nextSummary, turnAction, now,
             targetTaskId,
           );
         } else {
@@ -890,9 +1000,9 @@ export class ProgressHub {
               target_files, artifacts, summary, current_action, created_by, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, 'normal', ?, ?, ?, ?, NULL, '[]', '[]', ?, ?, ?, ?, ?)
           `).run(
-            targetTaskId, safeTitle, safeDesc, job.cwd || '', nextStatus, nextProgress,
+            targetTaskId, nextTitle, nextDesc, job.cwd || '', nextStatus, nextProgress,
             agentId, client, agentName,
-            nextSummary, currentAction, client, job.created || now, now,
+            nextSummary, turnAction, client, job.created || now, now,
           );
         }
 

@@ -3,6 +3,8 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { zstdDecompressSync } from 'node:zlib';
+import { resolveDshHome } from './deepseek-providers.mjs';
 
 const HOME = homedir();
 const DEFAULT_PRICE = {
@@ -2004,6 +2006,368 @@ function collectCodeBuddy(homeDir, targetSessionId, cutoffMs = 0) {
   return sessions;
 }
 
+/* ── 6. DeepSeek Harness (zstd JSONL v4) parser ── */
+function collectDeepSeek(homeDir, targetSessionId, cutoffMs = 0, env = null) {
+  if (typeof zstdDecompressSync !== 'function') return [];
+  const dshHome = (homeDir !== HOME && !env?.DSH_HOME)
+    ? path.join(homeDir, '.dsh')
+    : resolveDshHome({ env: env || process.env, home: homeDir });
+  const root = path.join(dshHome, 'sessions');
+  if (!existsSync(root)) return [];
+
+  const candidates = [];
+  try {
+    for (const wsEnt of readdirSync(root, { withFileTypes: true })) {
+      if (!wsEnt.isDirectory()) continue;
+      const wsDir = path.join(root, wsEnt.name);
+      let sessEnts;
+      try { sessEnts = readdirSync(wsDir, { withFileTypes: true }); } catch { continue; }
+      for (const sEnt of sessEnts) {
+        if (!sEnt.isDirectory()) continue;
+        const fp = path.join(wsDir, sEnt.name, 'session.v4.jsonl.zstd');
+        try {
+          const st = statSync(fp);
+          if (!st.isFile() || !st.size || st.size > 24 * 1024 * 1024) continue;
+          candidates.push({ id: sEnt.name, path: fp, mtimeMs: st.mtimeMs, size: st.size });
+        } catch { /* ignore */ }
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const sessions = [];
+  for (const f of candidates.slice(0, 200)) {
+    const id = f.id;
+    const shortId = id.replace(/^session-/, '').slice(0, 8);
+    if (targetSessionId && id !== targetSessionId && !id.startsWith(targetSessionId) && !id.endsWith(targetSessionId)) continue;
+    if (!targetSessionId && cutoffMs > 0 && f.mtimeMs < cutoffMs) continue;
+
+    const meta = fileMeta(f.path);
+    const captureDetail = Boolean(targetSessionId);
+    const cacheKey = `dsh1:${f.path}:${captureDetail ? 'd' : 's'}`;
+    const hit = sessionCache.get(cacheKey);
+    if (hit && hit.meta === meta) { sessions.push(hit.data); continue; }
+
+    let text = '';
+    try {
+      text = zstdDecompressSync(readFileSync(f.path)).toString('utf8');
+    } catch {
+      continue;
+    }
+    if (!text) continue;
+
+    let title = ''; let fallbackTitle = ''; let workspace = '';
+    let isSubagent = false; let parent = null;
+    let firstAt = null; let lastAt = null; let firstMs = Infinity; let lastMs = -Infinity;
+    let steps = 0; let requests = 0;
+    let totalIn = 0; let totalCache = 0; let totalOut = 0; let totalCost = 0; let lastCtxT = 0;
+    let activeModel = ''; let activeProvider = '';
+    const models = {};
+    const modelLastAt = {};
+    const toolCalls = {};
+    const skills = {};
+    const programCounts = {};
+    const fileOps = [];
+    const stepRecords = [];
+    const execRecords = [];
+    const events = [];
+    const days = {};
+    const contextEvents = [];
+    let contextEventCount = 0;
+    const timeSeq = [];
+    const ctxChars = {};
+    const ctxItems = {};
+    const pendingCalls = new Map();
+
+    const pushCtxEvent = (ev) => {
+      contextEventCount += 1;
+      if (!captureDetail) return;
+      contextEvents.push({ ...ev, step: contextEventCount });
+      if (contextEvents.length > 150) contextEvents.shift();
+    };
+
+    const touchTime = (rawTs) => {
+      const ms = parseTimestampMs(rawTs);
+      const at = Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+      if (Number.isFinite(ms) && at) {
+        if (ms < firstMs) { firstMs = ms; firstAt = at; }
+        if (ms > lastMs) { lastMs = ms; lastAt = at; }
+      }
+      return { ms, at };
+    };
+
+    for (const raw of text.split(/\r?\n/)) {
+      if (!raw) continue;
+      let j;
+      try { j = JSON.parse(raw); } catch { continue; }
+      const { ms, at } = touchTime(j.time ?? j.createdAt);
+
+      if (j.type === 'session') {
+        if (j.cwd) workspace = redactPath(j.cwd, homeDir);
+        isSubagent = j.origin === 'subagent' || Boolean(j.parentSession);
+        parent = j.parentSession ? String(j.parentSession).replace(/^session-/, '').slice(0, 8) : null;
+        continue;
+      }
+
+      if (j.type === 'session/title') {
+        const t = String(j.data?.title || '').replace(/\s+/g, ' ').trim();
+        if (t) title = t.slice(0, 90);
+        continue;
+      }
+
+      if (j.type === 'request/header' && j.data?.header?.config) {
+        const cfg = j.data.header.config;
+        if (cfg.model) activeModel = String(cfg.model);
+        if (cfg.provider) activeProvider = String(cfg.provider);
+        continue;
+      }
+
+      if (j.type === 'request/context' && j.data) {
+        if (j.data.model) activeModel = String(j.data.model);
+        if (j.data.provider) activeProvider = String(j.data.provider);
+        continue;
+      }
+
+      if (j.type === 'user/message') {
+        const kind = j.data?.source?.kind || 'user';
+        const parts = Array.isArray(j.data?.content) ? j.data.content : [];
+        const rawText = parts.map(p => (typeof p === 'string' ? p : p?.text || '')).join('\n');
+        const clean = rawText.replace(/\s+/g, ' ').trim();
+        if (!clean) continue;
+        steps += 1;
+        if (Number.isFinite(ms)) timeSeq.push({ at: ms, cat: 'user' });
+        ctxChars.user = (ctxChars.user || 0) + rawText.length;
+        ctxItems.user = (ctxItems.user || 0) + 1;
+        if (kind === 'user' && !fallbackTitle) fallbackTitle = clean.slice(0, 90);
+        pushCtxEvent({
+          step: steps, at, type: 'USER_INPUT', status: '', tool: '',
+          text: redactContextText(rawText, homeDir).slice(0, 6000),
+          truncated: rawText.length > 6000,
+          fields: [],
+        });
+        continue;
+      }
+
+      if (j.type === 'assistant/message') {
+        steps += 1;
+        if (Number.isFinite(ms)) timeSeq.push({ at: ms, cat: 'reply' });
+        const content = Array.isArray(j.data?.message?.content) ? j.data.message.content : [];
+        let thoughtText = '';
+        let replyText = '';
+        for (const blk of content) {
+          if (!blk || typeof blk !== 'object') continue;
+          if (blk.type === 'reasoning' && typeof blk.text === 'string') thoughtText += (thoughtText ? '\n' : '') + blk.text;
+          else if (blk.type === 'text' && typeof blk.text === 'string') replyText += (replyText ? '\n' : '') + blk.text;
+        }
+        if (thoughtText) {
+          ctxChars.thought = (ctxChars.thought || 0) + thoughtText.length;
+          ctxItems.thought = (ctxItems.thought || 0) + 1;
+        }
+        if (replyText) {
+          ctxChars.reply = (ctxChars.reply || 0) + replyText.length;
+          ctxItems.reply = (ctxItems.reply || 0) + 1;
+          pushCtxEvent({
+            step: steps, at, type: 'MODEL_RESPONSE', status: '', tool: '',
+            text: redactContextText(replyText, homeDir).slice(0, 6000),
+            truncated: replyText.length > 6000,
+            fields: [],
+          });
+        }
+
+        const u = j.data?.usage;
+        if (u && typeof u === 'object') {
+          const billedIn = Number(u.inputTokens ?? u.input_tokens ?? 0) || 0;
+          const cacheT = Number(u.cacheReadTokens ?? u.cache_read_input_tokens ?? 0) || 0;
+          const outT = Number(u.outputTokens ?? u.output_tokens ?? 0) || 0;
+          if (billedIn || cacheT || outT) {
+            const promptT = billedIn + cacheT;
+            const rawModel = activeModel || 'deepseek';
+            const model = normalizeModel(rawModel);
+            const isFree = /free$/i.test(rawModel);
+            const cost = isFree ? 0 : calcTokenCost(billedIn, cacheT, outT, model, promptT);
+
+            requests += 1;
+            totalIn += billedIn;
+            totalCache += cacheT;
+            totalOut += outT;
+            totalCost += cost;
+            if (promptT > 0) lastCtxT = promptT;
+
+            const modelKey = activeProvider && model ? `${activeProvider}/${model}` : (model || rawModel);
+            if (modelKey) {
+              models[modelKey] = (models[modelKey] || 0) + 1;
+              if (at && (!modelLastAt[modelKey] || at > modelLastAt[modelKey])) modelLastAt[modelKey] = at;
+            }
+            if (at) {
+              events.push({ at, in: billedIn, cache: cacheT, out: outT, cost, model: modelKey });
+              const lh = localDateHour(Number.isFinite(ms) ? ms : at);
+              if (lh) days[lh.day] = (days[lh.day] || 0) + billedIn + outT;
+            }
+            const stepNum = Number(j.data?.step) || requests;
+            stepRecords.push({
+              step: stepNum,
+              type: 'PLANNER_RESPONSE',
+              model: formatShortModel(model || rawModel),
+              modelFull: modelKey || 'deepseek',
+              speed: null,
+              durSec: null,
+              ttft: null,
+              ctxT: promptT,
+              inT: billedIn,
+              cacheT,
+              thT: 0,
+              outT,
+              cachePct: promptT > 0 ? Math.round((cacheT / promptT) * 1000) / 10 : 0,
+              cost,
+            });
+          }
+        }
+        continue;
+      }
+
+      if (j.type === 'tool/call') {
+        const d = j.data || {};
+        const toolName = String(d.name || 'tool');
+        toolCalls[toolName] = (toolCalls[toolName] || 0) + 1;
+        if (Number.isFinite(ms)) timeSeq.push({ at: ms, cat: 'tool' });
+
+        const argsRaw = typeof d.arguments === 'string' ? d.arguments : JSON.stringify(d.arguments || {});
+        ctxChars.toolCall = (ctxChars.toolCall || 0) + argsRaw.length;
+        ctxItems.toolCall = (ctxItems.toolCall || 0) + 1;
+        let args = {};
+        try { args = typeof d.arguments === 'string' ? JSON.parse(d.arguments) : (d.arguments || {}); } catch {}
+        const fp = String(args.path || args.file_path || args.filePath || args.target || '').trim();
+        const cmd = String(args.command || args.cmd || '').trim();
+        const sk = detectSkillName(toolName, fp, cmd, args);
+        if (sk) skills[sk] = (skills[sk] || 0) + 1;
+
+        const stepNum = Number(d.step) || steps;
+        const lowerTool = toolName.toLowerCase();
+        if (fp) {
+          if (/read|view|cat|get_file/.test(lowerTool)) {
+            recordFileChangeOp(fileOps, { op: 'read', rawPath: fp, lineStart: Number(args.offset || args.start_line) || null, step: stepNum, at, homeDir, captureDetail });
+          } else if (/write|create/.test(lowerTool) && !/todo/.test(lowerTool)) {
+            recordFileChangeOp(fileOps, { op: 'write', rawPath: fp, afterText: String(args.content || args.file_text || ''), step: stepNum, at, homeDir, captureDetail });
+          } else if (/edit|replace|patch/.test(lowerTool)) {
+            recordFileChangeOp(fileOps, {
+              op: 'edit', rawPath: fp,
+              beforeText: String(args.old_str || args.old_string || args.oldText || ''),
+              afterText: String(args.new_str || args.new_string || args.newText || ''),
+              step: stepNum, at, homeDir, captureDetail,
+            });
+          }
+        }
+
+        const isShell = /^(?:pwsh|bash|shell|terminal|exec)/i.test(toolName);
+        const prog = isShell ? extractProgName(cmd, homeDir) : '';
+        if (prog) programCounts[prog] = (programCounts[prog] || 0) + 1;
+        if (d.callId) {
+          pendingCalls.set(d.callId, { name: toolName, isShell, cmd, prog, ms, at, step: stepNum });
+        }
+        const safeArgs = redactContextText(argsRaw, homeDir);
+        pushCtxEvent({
+          step: stepNum, at, type: 'TOOL_CALL_INPUT', status: '', tool: toolName,
+          text: safeArgs.slice(0, 6000), truncated: safeArgs.length > 6000, fields: [],
+        });
+        continue;
+      }
+
+      if (j.type === 'tool/result') {
+        const d = j.data || {};
+        const msg = d.message || {};
+        const callId = msg.toolCallId || d.callId;
+        const pending = callId ? pendingCalls.get(callId) : null;
+        if (callId) pendingCalls.delete(callId);
+        if (Number.isFinite(ms)) timeSeq.push({ at: ms, cat: 'tool' });
+
+        const toolName = String(pending?.name || 'tool');
+        const contentParts = Array.isArray(msg.content) ? msg.content : [];
+        const outRaw = contentParts.map(p => (typeof p === 'string' ? p : p?.text || '')).join('\n');
+        ctxChars.toolResult = (ctxChars.toolResult || 0) + outRaw.length;
+        ctxItems.toolResult = (ctxItems.toolResult || 0) + 1;
+
+        const failed = Boolean(msg.isError);
+        const durSec = (pending && Number.isFinite(pending.ms) && Number.isFinite(ms))
+          ? Math.round(Math.max(0, (ms - pending.ms) / 100)) / 10
+          : null;
+        const safeOut = redactContextText(outRaw, homeDir);
+        if (pending?.isShell && pending.cmd) {
+          const safeCmd = redactContextText(pending.cmd, homeDir);
+          execRecords.push({
+            engine: 'deepseek',
+            step: pending.step,
+            at: pending.at || at,
+            prog: pending.prog,
+            text: safeCmd.slice(0, 600),
+            command: safeCmd.slice(0, 220),
+            durSec,
+            durationSec: durSec ?? 0,
+            bg: false,
+            failed,
+            exitCode: failed ? 1 : 0,
+            status: failed ? 'error' : 'completed',
+            output: safeOut.slice(0, 1500),
+            lineCount: safeOut ? safeOut.split('\n').length : 0,
+            outLen: safeOut.length,
+            session: shortId,
+            title: (title || fallbackTitle || shortId).slice(0, 80),
+          });
+        }
+        if (outRaw) {
+          pushCtxEvent({
+            step: pending?.step || steps, at, type: 'TOOL_CALL_OUTPUT', status: failed ? 'error' : 'completed', tool: toolName,
+            text: safeOut.slice(0, 6000), truncated: safeOut.length > 6000, fields: [],
+          });
+        }
+      }
+    }
+
+    if (!steps && !requests) continue;
+    const timing = computeActiveTimeFromSeq(timeSeq);
+    if (!Object.keys(days).length && lastAt) {
+      const lh = localDateHour(lastMs);
+      if (lh) days[lh.day] = 0;
+    }
+
+    const displayTitle = title || fallbackTitle || shortId;
+    const s = {
+      id, shortId, engine: 'deepseek',
+      title: displayTitle,
+      workspace: workspace ? [workspace] : [],
+      steps: Math.max(steps, requests),
+      isSubagent, parent,
+      startAt: firstAt, endAt: lastAt, lastModified: lastAt,
+      tokens: {
+        requests: Math.max(requests, 0),
+        input: totalIn,
+        cache: totalCache,
+        output: totalOut,
+        total: totalIn + totalOut,
+        costUSD: totalCost,
+      },
+      models, modelLastAt, toolCalls,
+      toolTotal: Object.values(toolCalls).reduce((a, b) => a + b, 0),
+      skills, programCounts, days,
+      fileOps,
+      fileChanges: captureDetail ? fileOps.filter(op => op.op === 'write' || op.op === 'edit') : [],
+      stepRecords: stepRecords.slice(-300),
+      execRecords: execRecords.slice(-100),
+      events,
+      contextEvents,
+      contextEventCount,
+      timeCats: timing.timeCats,
+      activeSeconds: timing.activeSeconds,
+      wallSeconds: timing.wallSeconds,
+      context: buildContextSummary(lastCtxT, ctxChars, ctxItems, requests),
+    };
+    cacheSet(cacheKey, { meta, data: s });
+    sessions.push(s);
+  }
+  return sessions;
+}
+
 /* ── Aggregator ── */
 const aggregateCache = new Map();
 
@@ -2035,6 +2399,7 @@ export function collectContextStats(options = {}) {
   if (engineFilter === 'all' || engineFilter === 'codex') allSessions.push(...collectCodex(homeDir, sessionId, cutoffMs));
   if (engineFilter === 'all' || engineFilter === 'opencode') allSessions.push(...collectOpenCode(homeDir, sessionId, cutoffMs));
   if (engineFilter === 'all' || engineFilter === 'codebuddy') allSessions.push(...collectCodeBuddy(homeDir, sessionId, cutoffMs));
+  if (engineFilter === 'all' || engineFilter === 'deepseek') allSessions.push(...collectDeepSeek(homeDir, sessionId, cutoffMs, options.env || null));
 
   allSessions.sort((a, b) => (Date.parse(b.lastModified || '') || 0) - (Date.parse(a.lastModified || '') || 0));
 

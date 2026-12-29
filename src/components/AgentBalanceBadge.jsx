@@ -1,6 +1,15 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { RotateCcw, Wallet } from 'lucide-react';
+import { ExternalLink, RotateCcw, Wallet } from 'lucide-react';
 import { RuiBadge, RuiProgress, RuiStatusDot } from '../vendor/richuff-ui/react/index.js';
+
+const AGENT_LOGIN_URLS = {
+  deepseek: 'https://platform.deepseek.com/usage',
+  claude: 'https://console.anthropic.com/settings/billing',
+  codex: 'https://chatgpt.com/#settings/Subscription',
+  antigravity: 'https://antigravity.google/',
+  opencode: 'https://opencode.ai/',
+  codebuddy: 'https://www.codebuddy.cn/',
+};
 
 const dotMap = {
   ok: 'live',
@@ -15,6 +24,7 @@ const sourceBadge = {
   'agy-cli': { label: '官方配额', variant: 'brand' },
   'agy-ls': { label: '官方配额', variant: 'brand' },
   'codebuddy-billing': { label: '官方积分', variant: 'success' },
+  'deepseek-billing': { label: '官方余额', variant: 'brand' },
   'opencode-db': { label: '社区估测', variant: 'warning' },
   'claude-local-jsonl': { label: '本地统计', variant: 'neutral' },
   'agy-local-transcript': { label: '本地统计', variant: 'neutral' },
@@ -65,7 +75,7 @@ export function AgentBalanceSummary({ info }) {
   );
 }
 
-export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
+export function AgentBalanceBadge({ agent, name, info, loading, onRefresh, onOpenLogin }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
@@ -99,9 +109,21 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
   const badgeMeta = info ? sourceBadge[info.source] : null;
   const status = info?.status || 'muted';
   const dot = dotMap[status] || 'muted';
+  const loginUrl = info?.loginUrl || AGENT_LOGIN_URLS[agent] || '';
+  const cantShowBalance = Boolean(info && !info.ok);
   const label = info?.badge || (loading ? '查询中…' : '额度');
 
+  const triggerLogin = () => {
+    if (!loginUrl) return;
+    setOpen(false);
+    onOpenLogin?.(loginUrl, agent);
+  };
+
   const handleToggle = () => {
+    if (!loading && cantShowBalance && loginUrl && onOpenLogin) {
+      triggerLogin();
+      return;
+    }
     const next = !open;
     setOpen(next);
     if (next && !loading && onRefresh) {
@@ -119,10 +141,12 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
         type="button"
         className={`native-header-btn balance-trigger status-${status}`}
         aria-label={`${name} 余额与额度`}
-        aria-haspopup="dialog"
+        aria-haspopup={cantShowBalance && loginUrl ? undefined : 'dialog'}
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
-        title={info?.summary || info?.error || `查看 ${name} 余额与用量`}
+        title={cantShowBalance && loginUrl
+          ? `${info?.error || `暂无法显示 ${name} 额度`} · 点击前往登录`
+          : (info?.summary || info?.error || `查看 ${name} 余额与用量`)}
         onClick={handleToggle}
       >
         <RuiStatusDot status={dot} />
@@ -159,6 +183,12 @@ export function AgentBalanceBadge({ agent, name, info, loading, onRefresh }) {
             <div className="balance-popover-error">
               <p>{info.error || '暂无法获取余额信息'}</p>
               {info.hint && <small>{info.hint}</small>}
+              {loginUrl && onOpenLogin && (
+                <button type="button" className="balance-login-btn" onClick={triggerLogin}>
+                  <ExternalLink size={12} aria-hidden="true" />
+                  <span>前往登录查看额度</span>
+                </button>
+              )}
             </div>
           )}
           {info?.ok && info.bars?.length > 0 && (

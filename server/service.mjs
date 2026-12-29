@@ -6,7 +6,17 @@ import { EventEmitter } from 'node:events';
 import { z } from 'zod';
 import { createIdentity, matchToken, listenBridge } from '../desktop/bridge.mjs';
 import { codexEnvironment, codexProfileArgs } from '../desktop/codex-profile.mjs';
-import { findExecutors, groupAntigravityModels, normalizeAntigravitySelection, openClaudeDesktop, openClaudeDraft, readClaudeModelInfo, readCodeBuddyModelInfo, resolveAntigravityModel, windowsCatalog } from '../desktop/discovery.mjs';
+import { findExecutors, groupAntigravityModels, normalizeAntigravitySelection, openClaudeDesktop, openClaudeDraft, readClaudeModelInfo, readCodeBuddyModelInfo, readDeepSeekModelInfo, resolveAntigravityModel, windowsCatalog } from '../desktop/discovery.mjs';
+import { resolveSystemNodeExecutable } from '../desktop/adapters/deepseek.mjs';
+import {
+  deleteDeepSeekProvider,
+  fetchDeepSeekProviderModels,
+  getDeepSeekProvidersSnapshot,
+  resolveDshHome,
+  saveDeepSeekProvider,
+  setDeepSeekDefaultModel,
+  syncDeepSeekProvidersToAcp,
+} from '../desktop/deepseek-providers.mjs';
 import { agentDesktopClient, submitPrefilledClaudeDraft } from '../desktop/claude-accessibility.mjs';
 import { createModelCatalog } from '../desktop/model-catalog.mjs';
 import { codexMcpSnippet, opencodeMcpConfig, registerNativeMcp } from '../desktop/native-mcp.mjs';
@@ -21,6 +31,7 @@ import { createBalanceService } from '../desktop/usage.mjs';
 import { collectContextStatsAsync } from '../desktop/context-stats-async.mjs';
 import { createSshBridge } from '../desktop/ssh-bridge.mjs';
 import { createExtensionsHub } from '../desktop/extensions-hub.mjs';
+import { readGitWorkspaceStatus } from '../desktop/git-status.mjs';
 import { generateConversationTitle } from '../desktop/title-generator.mjs';
 import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
 
@@ -167,6 +178,7 @@ export function createTrioDockService({
         claudeRoot: !override && env.CLAUDE_CONFIG_DIR,
         opencodeRoot: (!override && env.XDG_DATA_HOME && join(env.XDG_DATA_HOME, 'opencode')) || join(nativeHistoryHome, '.local', 'share', 'opencode'),
         codebuddyRoot: join(nativeHistoryHome, '.codebuddy'),
+        deepseekRoot: override ? join(nativeHistoryHome, '.dsh') : resolveDshHome({ env, home: nativeHistoryHome }),
         exportFolder,
         previous,
       });
@@ -186,7 +198,7 @@ export function createTrioDockService({
         }
         const previousChats = store.get('nativeChats', []);
         const errorSources = new Set(Object.keys(data.errors || {}).filter(k => data.errors[k]));
-        const errorMap = { claude: new Set(['claude-code', 'claude-desktop']), codex: new Set(['codex']), antigravity: new Set(['agy-ide', 'agy-cli']), opencode: new Set(['opencode']), codebuddy: new Set(['codebuddy']) };
+        const errorMap = { claude: new Set(['claude-code', 'claude-desktop']), codex: new Set(['codex']), antigravity: new Set(['agy-ide', 'agy-cli']), opencode: new Set(['opencode']), codebuddy: new Set(['codebuddy']), deepseek: new Set(['deepseek']) };
         const failedSources = new Set();
         for (const key of errorSources) for (const src of errorMap[key] || []) failedSources.add(src);
         const keptChats = failedSources.size ? previousChats.filter(c => failedSources.has(c.source)) : [];
@@ -287,6 +299,7 @@ export function createTrioDockService({
         antigravity: executiveCatalog.desktop?.antigravity || commands.antigravity,
         opencode: Boolean(executiveCatalog.desktop?.opencode || commands.opencode),
         codebuddy: Boolean(executiveCatalog.desktop?.codebuddy || commands.codebuddy),
+        deepseek: Boolean(commands.deepseek),
       },
       appId: executiveCatalog.claudeDesktopId,
       config: agent => mcpConfigFor(tokens[agent], agent),
@@ -357,6 +370,7 @@ export function createTrioDockService({
         antigravity: agyCatalog,
         opencode: modelCatalog.snapshot('opencode', commands.opencode),
         codebuddy: modelCatalog.snapshot('codebuddy', commands.codebuddy),
+        deepseek: modelCatalog.snapshot('deepseek', commands.deepseek),
       },
       connections: Object.fromEntries(agents.map(agent => [agent, {
         cli: commands[agent] || '',
@@ -514,6 +528,7 @@ export function createTrioDockService({
       await discover();
       if (!closed && commands.claude) void handlers.claudeModels(true).catch(() => {});
       if (!closed && commands.codebuddy) void handlers.codebuddyModels(true).catch(() => {});
+      if (!closed && commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
       void configureNativeMcp().catch(err => console.warn('MCP registration:', err.message));
       void refreshNativeHistory();
       return snapshot().connections;
@@ -569,13 +584,21 @@ export function createTrioDockService({
         connections[agent] = { ok: false, text: '找不到执行程序，请重新扫描或手动选择' };
       } else {
         try {
-          const useNode = agent === 'codebuddy' && nodeScriptExecutable(command);
-          const launchFile = useNode ? nodePath : command;
+          const useNode = (agent === 'codebuddy' || agent === 'deepseek') && nodeScriptExecutable(command);
+          let launchFile = useNode ? nodePath : command;
           const launchArgs = useNode ? [command, '--version'] : ['--version'];
+          let launchEnv;
+          if (agent === 'deepseek' && useNode) {
+            launchFile = resolveSystemNodeExecutable({ env, preferred: commands.node || '', packagedRuntime });
+            launchEnv = { ...env };
+            delete launchEnv.ELECTRON_RUN_AS_NODE;
+          } else if (useNode && packagedRuntime) {
+            launchEnv = { ...env, ELECTRON_RUN_AS_NODE: '1' };
+          }
           const { stdout, stderr } = await run(launchFile, launchArgs, {
             timeout: 7500,
             ...(agent === 'codex' ? { cwd: codexProfile, env: codexEnvironment(codexProfile) } : {}),
-            ...(useNode && packagedRuntime ? { env: { ...env, ELECTRON_RUN_AS_NODE: '1' } } : {}),
+            ...(launchEnv ? { env: launchEnv } : {}),
           });
           if (agent === 'codex' && !signIn) await verifyCodexLogin(command);
           const version = (stdout || stderr).trim().split(/\r?\n/)[0].slice(0, 140);
@@ -583,6 +606,15 @@ export function createTrioDockService({
           if (agent === 'claude') detail = claudeKey() ? '已配置 Console API Key。' : '已就绪（使用本机 Claude Code 配置）。';
           if (agent === 'opencode') detail = '已就绪（使用本机 OpenCode 配置）。';
           if (agent === 'codebuddy') detail = '已就绪（使用本机 CodeBuddy 配置）。';
+          if (agent === 'deepseek') {
+            const pSnap = await getDeepSeekProvidersSnapshot({ env, home: nativeHistoryHome }).catch(() => null);
+            const acpCount = pSnap ? pSnap.providers.filter(p => p.inAcp).length : 0;
+            const unsynced = pSnap?.unsyncedWebProviders?.length || 0;
+            const defTxt = pSnap?.defaultModel?.provider && pSnap?.defaultModel?.model
+              ? `，默认 ${pSnap.defaultModel.provider}/${pSnap.defaultModel.model}`
+              : '';
+            detail = `已就绪（ACP 自定义供应商 ${acpCount} 个${unsynced ? `，另有 ${unsynced} 个 Web 供应商待同步` : ''}${defTxt}）。`;
+          }
           if (agent === 'codex') {
             detail = codexReady ? 'TrioDock 独立 CLI 已登录。' : '检测到 CLI，请先登录 TrioDock 的独立执行器。';
           }
@@ -637,6 +669,10 @@ export function createTrioDockService({
         return null;
       }
     },
+    gitWorkspaceStatus: async workspaceId => {
+      const workspace = scheduler.workspace(id.parse(workspaceId));
+      return readGitWorkspaceStatus(commands.git, workspace.path);
+    },
     workspaceSharing: (workspaceId, value, enabled) => {
       const workspace = scheduler.workspace(id.parse(workspaceId));
       const agent = agentId.parse(value);
@@ -666,16 +702,16 @@ export function createTrioDockService({
         if (!platform.pickFiles) throw new Error('网页端请填写可执行文件路径');
         const picked = await platform.pickFiles({
           multi: false,
-          ...(agent === 'codebuddy' ? {} : { filters: [{ name: 'Windows executable', extensions: ['exe'] }] }),
+          ...(agent === 'codebuddy' || agent === 'deepseek' ? {} : { filters: [{ name: 'Windows executable', extensions: ['exe'] }] }),
           title: '选择执行器',
         });
         if (!picked?.length) return;
         filePath = picked[0];
       }
       const resolved = await realpath(filePath);
-      const validScript = agent === 'codebuddy' && nodeScriptExecutable(resolved);
+      const validScript = (agent === 'codebuddy' || agent === 'deepseek') && nodeScriptExecutable(resolved);
       if (!nativeExecutable(resolved) && !validScript) {
-        throw new Error(agent === 'codebuddy' ? '请选择官方可执行文件或 CodeBuddy Node 脚本入口' : '请选择官方 .exe 文件');
+        throw new Error(agent === 'codebuddy' || agent === 'deepseek' ? '请选择官方可执行文件或 Node 脚本入口' : '请选择官方 .exe 文件');
       }
       const complete = chosen();
       store.set('executables', { ...complete, [agent]: { cli: resolved } });
@@ -753,6 +789,7 @@ export function createTrioDockService({
         if (cleaned) map[conversationTitle.key] = cleaned;
         else delete map[conversationTitle.key];
         next.conversationTitles = Object.fromEntries(Object.entries(map).slice(-300));
+        if (cleaned) hub?.setTaskTitle?.(conversationTitle.key, cleaned);
       }
       store.set('preferences', next);
       changed();
@@ -927,6 +964,47 @@ export function createTrioDockService({
         return info.models;
       }, z.boolean().optional().parse(force));
     },
+    deepseekModels: force => {
+      const file = commands.deepseek;
+      if (!file) throw new Error('请先配置 DeepSeek Harness 执行器');
+      return modelCatalog.refresh('deepseek', file, async () => {
+        const info = await readDeepSeekModelInfo({ env, home: nativeHistoryHome });
+        return info.models;
+      }, z.boolean().optional().parse(force));
+    },
+    deepseekProviders: () => getDeepSeekProvidersSnapshot({ env, home: nativeHistoryHome }),
+    deepseekSaveProvider: async input => {
+      const snap = await saveDeepSeekProvider(input, { env, home: nativeHistoryHome });
+      modelCatalog.invalidate('deepseek');
+      if (commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    deepseekDeleteProvider: async (providerId, options) => {
+      const snap = await deleteDeepSeekProvider(
+        z.string().min(1).max(60).parse(providerId),
+        { removeCredential: Boolean(options?.removeCredential), env, home: nativeHistoryHome },
+      );
+      modelCatalog.invalidate('deepseek');
+      if (commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    deepseekSyncProviders: async () => {
+      const snap = await syncDeepSeekProvidersToAcp({ env, home: nativeHistoryHome });
+      modelCatalog.invalidate('deepseek');
+      if (commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    deepseekSetDefaultModel: async input => {
+      const snap = await setDeepSeekDefaultModel(input, { env, home: nativeHistoryHome });
+      modelCatalog.invalidate('deepseek');
+      if (commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    deepseekFetchProviderModels: input => fetchDeepSeekProviderModels(input, { env, home: nativeHistoryHome }),
     replay: (sessionId, after = 0, limit = 100) => store.replay(id.parse(sessionId), z.number().int().nonnegative().parse(after), z.number().int().min(1).max(250).parse(limit)),
     startHandoff: input => scheduler.startHandoff(input),
     handoff: (source, target, text, requestId, selection, options) => scheduler.handoff(
@@ -971,7 +1049,8 @@ export function createTrioDockService({
         if (existing) throw new Error('此记录已在 TrioDock 中接续，请从该对话发送');
         const canResumeClaude = (chat.source === 'claude-code' || chat.source === 'codebuddy') && id.safeParse(chat.nativeId).success;
         const canResumeOpenCode = chat.source === 'opencode' && /^[\w-]{1,120}$/.test(chat.nativeId);
-        const canResumeNative = canResumeClaude || canResumeOpenCode;
+        const canResumeDeepSeek = chat.source === 'deepseek' && /^[\w-]{1,120}$/.test(chat.nativeId);
+        const canResumeNative = canResumeClaude || canResumeOpenCode || canResumeDeepSeek;
         const seed = canResumeNative
           ? []
           : await nativeTranscriptSeed(chat, { agy: env.TRIODOCK_NATIVE_HISTORY_HOME ? null : commands.antigravity, home: nativeHistoryHome });
@@ -993,7 +1072,7 @@ export function createTrioDockService({
         }, undefined, {
           requireAutomatic: true,
           importedThread: { id: chat.id, seed: canResumeNative ? [] : seed },
-          ...(canResumeNative ? { resumeSessionId: chat.nativeId, resumeTransport: chat.source === 'opencode' ? 'acp' : 'stream-json' } : {}),
+          ...(canResumeNative ? { resumeSessionId: chat.nativeId, resumeTransport: (chat.source === 'opencode' || chat.source === 'deepseek') ? 'acp' : 'stream-json' } : {}),
         });
       } finally {
         continuingImports.delete(chat.id);
@@ -1214,7 +1293,10 @@ export function createTrioDockService({
   async function start() {
     await mkdir(dataDir, { recursive: true });
     store = new Store(join(dataDir, 'triodock.sqlite'));
-    hub = new ProgressHub(store, { changed });
+    hub = new ProgressHub(store, {
+      changed,
+      getConversationTitle: convId => prefs().conversationTitles?.[convId] || '',
+    });
     modelCatalog = createModelCatalog(store, changed);
     codexProfile = join(dataDir, 'codex-runner');
     await mkdir(codexProfile, { recursive: true });
@@ -1241,6 +1323,7 @@ export function createTrioDockService({
       },
       claudeProfile,
       nodePath: () => nodePath,
+      systemNodePath: () => commands.node || '',
       packagedRuntime,
       commands: () => ({ ...commands, codex: codexReady ? commands.codex : '' }),
       codexProfile,
@@ -1279,6 +1362,7 @@ export function createTrioDockService({
             ...current,
             conversationTitles: Object.fromEntries(Object.entries(titles).slice(-300)),
           });
+          hub?.setTaskTitle?.(convKey, summary);
           changed();
         })().catch(() => {});
       },
@@ -1297,6 +1381,7 @@ export function createTrioDockService({
         if (closed) return;
         if (commands.claude) void handlers.claudeModels(true).catch(() => {});
         if (commands.codebuddy) void handlers.codebuddyModels(true).catch(() => {});
+        if (commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
         return configureNativeMcp();
       }).catch(err => console.warn('Auto discovery / MCP registration:', err.message));
     }

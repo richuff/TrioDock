@@ -39,7 +39,7 @@ export function partitionInboxJobs(jobs, archives = {}, readIds = null, savedMar
   const list = Array.isArray(jobs) ? jobs : [];
   const latestByThread = new Map();
   for (const job of list) {
-    if (!job?.id) continue;
+    if (!job?.id || job.sideQuestion) continue;
     const key = conversationId(job);
     const prev = latestByThread.get(key);
     const ts = job.updated || job.created || '';
@@ -48,7 +48,7 @@ export function partitionInboxJobs(jobs, archives = {}, readIds = null, savedMar
   const actions = [];
   const issues = [];
   for (const job of list) {
-    if (!job?.id) continue;
+    if (!job?.id || job.sideQuestion) continue;
     const key = conversationId(job);
     if (archives?.[key] === true) continue;
     if (PENDING_ACTION_STATES.has(job.state)) {
@@ -67,7 +67,7 @@ export function conversationsFor(agent, jobs, nativeChats, archives) {
   const threads = new Map();
   const withContinuation = new Map();
   const withSessionId = new Map();
-  for (const job of jobs.filter(job => job.agent === agent).reverse()) {
+  for (const job of jobs.filter(job => job.agent === agent && !job.sideQuestion).reverse()) {
     const key = conversationId(job);
     const root = threads.get(key);
     if (root) {

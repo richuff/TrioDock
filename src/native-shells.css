@@ -719,6 +719,46 @@
   color: var(--accent);
 }
 
+/* DeepSeek Harness welcome hero & starter pills */
+.deepseek-workspace .welcome-hero {
+  gap: 10px;
+}
+.deepseek-workspace .welcome-composer-wrap {
+  width: min(100%, 740px);
+}
+.deepseek-workspace .agent-composer {
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+  background: var(--surface);
+  box-shadow: 0 8px 28px color-mix(in srgb, var(--accent) 10%, transparent), 0 1px 3px #00000008;
+  padding: 12px 14px 10px;
+}
+.deepseek-workspace .welcome-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.deepseek-workspace .welcome-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 120ms, border-color 120ms, color 120ms;
+}
+.deepseek-workspace .welcome-pill:hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--accent);
+}
+
 /* Conversation transcript composer positioning */
 .conversation-content.has-transcript .agent-composer-area {
   padding: 8px clamp(14px, 3vw, 36px) 16px;
@@ -747,6 +787,11 @@
 }
 .codebuddy-workspace .conversation-content.has-transcript .agent-composer-area > .agent-composer,
 .codebuddy-workspace .conversation-content.has-transcript .agent-composer-area > .agent-setup {
+  max-width: 780px;
+  margin-inline: auto;
+}
+.deepseek-workspace .conversation-content.has-transcript .agent-composer-area > .agent-composer,
+.deepseek-workspace .conversation-content.has-transcript .agent-composer-area > .agent-setup {
   max-width: 780px;
   margin-inline: auto;
 }
@@ -1713,6 +1758,27 @@ main,
 .balance-popover-error small {
   color: var(--muted);
   line-height: 1.45;
+}
+.balance-login-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 4px;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  width: fit-content;
+  transition: filter 120ms ease;
+}
+.balance-login-btn:hover {
+  filter: brightness(1.06);
 }
 .balance-popover-note {
   margin: 0;

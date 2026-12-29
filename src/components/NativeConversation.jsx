@@ -11,6 +11,7 @@ export const sourceNames = {
   'agy-cli': 'Antigravity CLI',
   opencode: 'OpenCode 本地会话',
   codebuddy: 'CodeBuddy CLI',
+  deepseek: 'DeepSeek Harness ACP',
 };
 
 const nativeHistoryCache = new Map();

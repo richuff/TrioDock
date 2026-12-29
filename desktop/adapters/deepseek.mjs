@@ -1,0 +1,466 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { zstdDecompressSync } from 'node:zlib';
+import { resolveDshHome } from '../deepseek-providers.mjs';
+import { nodeScriptExecutable, worker } from '../process.mjs';
+import { appendStreamSegment } from './stream-text.mjs';
+
+function isElectronBinary(filePath) {
+  return /(?:^|[\\/])(?:triodock|electron)(?:\.exe)?$/i.test(String(filePath || '').trim());
+}
+
+export function resolveSystemNodeExecutable({ env = globalThis.process.env, preferred = '', packagedRuntime = false } = {}) {
+  const candidates = [];
+  if (preferred && !isElectronBinary(preferred)) candidates.push(preferred);
+
+  const safeEnv = env && typeof env === 'object' ? env : {};
+  const pathKey = Object.keys(safeEnv).find(k => k.toUpperCase() === 'PATH');
+  const rawPath = pathKey ? String(safeEnv[pathKey] || '') : '';
+  const exeName = globalThis.process.platform === 'win32' ? 'node.exe' : 'node';
+  for (const dir of rawPath.split(delimiter)) {
+    const cleanDir = dir.trim().replace(/^"|"$/g, '');
+    if (cleanDir) candidates.push(join(cleanDir, exeName));
+  }
+  if (globalThis.process.platform === 'win32') {
+    candidates.push(
+      'C:\\Program Files\\nodejs\\node.exe',
+      'C:\\Program Files (x86)\\nodejs\\node.exe',
+      'D:\\nodejs\\node.exe',
+    );
+  } else {
+    candidates.push('/usr/local/bin/node', '/usr/bin/node', '/opt/homebrew/bin/node');
+  }
+
+  for (const candidate of candidates) {
+    if (candidate && !isElectronBinary(candidate) && existsSync(candidate)) return candidate;
+  }
+  if (!packagedRuntime && !globalThis.process.versions?.electron && !isElectronBinary(globalThis.process.execPath)) {
+    return globalThis.process.execPath;
+  }
+  throw new Error('DeepSeek Harness 需要本机独立 Node.js 运行（当前 Electron 45 运行时不受 dsh 原生加载器支持），请确认已安装 Node.js 22/24 并加入 PATH 后重试。');
+}
+
+const maxResult = 120000;
+const INIT_TIMEOUT_MS = 60000;
+const SESSION_TIMEOUT_MS = 60000;
+const PROMPT_TIMEOUT_MS = 1200000;
+
+function flattenConfigOptions(options) {
+  if (!Array.isArray(options)) return [];
+  const out = [];
+  for (const item of options) {
+    if (Array.isArray(item?.options)) {
+      for (const nested of item.options) out.push(nested);
+    } else if (item && typeof item === 'object') {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function parseAcpRouteTuple(value) {
+  if (typeof value !== 'string' || !value.startsWith('[')) return null;
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === 'string' && typeof parsed[1] === 'string') {
+      return [parsed[0], parsed[1]];
+    }
+  } catch { /* not a JSON tuple */ }
+  return null;
+}
+
+export function resolveDeepSeekOptionValue(option, requested) {
+  if (!option || !requested) return null;
+  const req = String(requested).trim();
+  if (!req) return null;
+  const flat = flattenConfigOptions(option.options);
+  if (!flat.length) return req;
+
+  // 1. Exact value match (handles raw JSON tuple '["prov","model"]' or scalar like 'high'/'off')
+  const exact = flat.find(item => item?.value === req);
+  if (exact) return exact.value;
+
+  // 2. Alias 'none' -> 'off' for thought_level / reasoning_effort options
+  if (req === 'none') {
+    const offItem = flat.find(item => item?.value === 'off');
+    if (offItem) return offItem.value;
+  }
+
+  // 3. Parse JSON [provider, model] tuple values used by @deepseek-ai/dsh-acp
+  const tuples = flat
+    .map(item => ({ item, tuple: parseAcpRouteTuple(item?.value) }))
+    .filter(entry => entry.tuple);
+
+  if (tuples.length) {
+    const slashIdx = req.indexOf('/');
+    if (slashIdx > 0) {
+      const reqProv = req.slice(0, slashIdx);
+      const reqModel = req.slice(slashIdx + 1);
+      const exactPair = tuples.find(({ tuple }) => tuple[0] === reqProv && tuple[1] === reqModel)
+        || tuples.find(({ tuple }) => tuple[0].toLowerCase() === reqProv.toLowerCase() && tuple[1].toLowerCase() === reqModel.toLowerCase());
+      if (exactPair) return exactPair.item.value;
+    }
+
+    // Prefer same provider as currentValue when user passed bare model id
+    const currentTuple = parseAcpRouteTuple(option.currentValue);
+    if (currentTuple) {
+      const sameProv = tuples.find(({ tuple }) => tuple[0] === currentTuple[0] && tuple[1] === req);
+      if (sameProv) return sameProv.item.value;
+    }
+
+    const byModel = tuples.find(({ tuple }) => tuple[1] === req)
+      || tuples.find(({ tuple }) => tuple[1].toLowerCase() === req.toLowerCase());
+    if (byModel) return byModel.item.value;
+
+    const byName = tuples.find(({ item }) => typeof item?.name === 'string' && item.name.toLowerCase() === req.toLowerCase());
+    if (byName) return byName.item.value;
+  }
+
+  // 4. Fallback suffix matching for legacy string-encoded provider/model values
+  const suffix = flat.find(item => typeof item?.value === 'string' && item.value.endsWith('/' + req));
+  if (suffix) return suffix.value;
+  return null;
+}
+
+function findSessionLogPath(dshHome, sessionId) {
+  if (!dshHome || !sessionId) return '';
+  const sessionsRoot = join(dshHome, 'sessions');
+  if (!existsSync(sessionsRoot)) return '';
+  try {
+    for (const wsDir of readdirSync(sessionsRoot, { withFileTypes: true })) {
+      if (!wsDir.isDirectory()) continue;
+      const candidate = join(sessionsRoot, wsDir.name, sessionId, 'session.v4.jsonl.zstd');
+      if (existsSync(candidate)) return candidate;
+    }
+  } catch { /* ignore fs errors */ }
+  return '';
+}
+
+function readDeepSeekTurnUsage(dshHome, sessionId, turnStartedAt) {
+  if (typeof zstdDecompressSync !== 'function') return null;
+  const logPath = findSessionLogPath(dshHome, sessionId);
+  if (!logPath) return null;
+  try {
+    const raw = zstdDecompressSync(readFileSync(logPath)).toString('utf8');
+    const lines = raw.split(/\r?\n/);
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cacheReadTokens = 0;
+    let matchedSteps = 0;
+    let activeModel = '';
+    const cutoff = turnStartedAt - 2000;
+
+    for (const line of lines) {
+      if (!line) continue;
+      let ev;
+      try { ev = JSON.parse(line); } catch { continue; }
+      if (ev.type === 'request/context' && ev.data?.model) {
+        activeModel = ev.data.provider ? `${ev.data.provider}/${ev.data.model}` : String(ev.data.model);
+      } else if (ev.type === 'request/header' && ev.data?.header?.config?.model) {
+        const cfg = ev.data.header.config;
+        activeModel = cfg.provider ? `${cfg.provider}/${cfg.model}` : String(cfg.model);
+      } else if (ev.type === 'assistant/message' && ev.data?.usage) {
+        const ts = Number(ev.time);
+        if (Number.isFinite(ts) && ts < cutoff) continue;
+        const u = ev.data.usage;
+        const inT = Number(u.inputTokens ?? u.input_tokens ?? 0) || 0;
+        const outT = Number(u.outputTokens ?? u.output_tokens ?? 0) || 0;
+        const cacheT = Number(u.cacheReadTokens ?? u.cache_read_input_tokens ?? 0) || 0;
+        if (inT || outT || cacheT) {
+          inputTokens += inT;
+          outputTokens += outT;
+          cacheReadTokens += cacheT;
+          matchedSteps += 1;
+        }
+      }
+    }
+    if (!matchedSteps) return null;
+    return { inputTokens, outputTokens, cacheReadTokens, model: activeModel || null };
+  } catch {
+    return null;
+  }
+}
+
+function formatDeepSeekError(message) {
+  const raw = String(message || 'DeepSeek Harness 执行失败');
+  if (/MISSING_CREDENTIAL|INVALID_CREDENTIAL|api.?key|401|unauthorized/i.test(raw)) {
+    return `${raw}（请在「设置 → DeepSeek 供应商」检查对应供应商的 API Key 或凭证变量名）`;
+  }
+  return raw;
+}
+
+export async function runDeepSeek(file, job, context, mcp) {
+  if (globalThis.process.platform === 'win32' && /\.(cmd|bat|ps1)$/i.test(file)) {
+    throw new Error('请选择 DeepSeek Harness Node 脚本入口（lib/bin.js），不支持 .cmd 包装器');
+  }
+
+  const waiting = new Map();
+  const tools = new Map();
+  let sessionId;
+  let nextId = 0;
+  let output = '';
+  let needsBreak = false;
+  let userRejected = false;
+  let closing = false;
+  let closeSupported = false;
+  let lastUsage = null;
+
+  const effectiveReview = job.review ?? job.policy?.review;
+  const fullAccess = Boolean(job.write && job.policy?.access === 'full-access');
+  const autoApprove = Boolean(job.write && effectiveReview === 'auto');
+
+  const args = ['--profile', 'acp'];
+  const useNode = nodeScriptExecutable(file);
+  const env = { ...globalThis.process.env };
+  const dshHome = resolveDshHome({ env });
+  if (dshHome) env.DSH_HOME = dshHome;
+  // @deepseek-ai/dsh ships node-addon-require-builtin, which rejects Electron 45's V8 fingerprint.
+  // Always spawn dsh using standalone system Node.js without ELECTRON_RUN_AS_NODE.
+  delete env.ELECTRON_RUN_AS_NODE;
+  const command = useNode
+    ? resolveSystemNodeExecutable({
+      env,
+      preferred: context.systemNodePath || context.nodePath || '',
+      packagedRuntime: Boolean(context.packagedRuntime),
+    })
+    : file;
+  const launchArgs = useNode ? [file, ...args] : args;
+
+  const proc = (context.launch || worker)(command, launchArgs, {
+    cwd: job.cwd,
+    env,
+    onDiagnostic: line => context.log?.('diagnostic', line),
+    onMessage({ id, method, params, result, error }) {
+      if (!method) {
+        const pending = waiting.get(id);
+        if (pending) {
+          waiting.delete(id);
+          error ? pending.reject(new Error(formatDeepSeekError(error.message || 'ACP 请求失败'))) : pending.resolve(result);
+        }
+        return;
+      }
+      const reply = payload => { try { proc.send({ jsonrpc: '2.0', id, result: payload }); } catch {} };
+      if (method === 'session/request_permission' && id !== undefined && params?.sessionId === sessionId) {
+        const call = params.toolCall || {};
+        const allow = params.options?.find(option => option.kind === 'allow_once')
+          || params.options?.find(option => option.kind === 'allow_always');
+        const reject = params.options?.find(option => option.kind === 'reject_once')
+          || params.options?.find(option => option.kind === 'reject_always');
+        const respond = (accepted, fromUser = false) => {
+          if (!accepted && fromUser) userRejected = true;
+          const choice = accepted ? allow : reject;
+          reply({ outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
+        };
+        const kind = String(call.kind || '').toLowerCase();
+        const prohibited = (!job.write && ['edit', 'delete', 'move', 'execute'].includes(kind))
+          || (job.policy?.commands === 'deny' && kind === 'execute')
+          || kind === 'switch_mode'
+          || (kind === 'fetch' && (!job.write || job.policy?.network === 'deny'));
+        if (closing || !allow || prohibited) return respond(false, false);
+        if (fullAccess || (autoApprove && kind !== 'delete')) return respond(true, false);
+        context.approval(
+          {
+            requestId: String(id),
+            method,
+            command: call.title || call.name,
+            reason: JSON.stringify(call.rawInput ?? call.locations ?? {}),
+            cwd: job.cwd,
+          },
+          decision => respond(decision, true),
+        );
+        return;
+      }
+      if (id !== undefined) {
+        try { proc.send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unsupported client method' } }); } catch {}
+        return;
+      }
+      if (method !== 'session/update' || params?.sessionId !== sessionId) return;
+      const update = params?.update;
+      if (!update) return;
+      if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+        context.stream?.text?.('response', update.content.text);
+        output = appendStreamSegment(output, update.content.text, needsBreak, maxResult);
+        if (update.content.text) needsBreak = false;
+        context.output?.(output);
+      } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text') {
+        context.stream?.text?.('thinking', update.content.text);
+      } else if (update.sessionUpdate === 'usage_update') {
+        lastUsage = update;
+      } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+        if (update.sessionUpdate === 'tool_call' && output) needsBreak = true;
+        const key = update.toolCallId;
+        const call = { ...tools.get(key), ...update };
+        tools.set(key, call);
+        const detail = JSON.stringify(call.rawOutput ?? call.content ?? '');
+        context.stream?.put?.('tool:' + key, {
+          kind: 'tool',
+          callId: key,
+          name: call.title || call.name || 'tool',
+          input: call.rawInput ?? null,
+          output: { text: detail },
+          failed: call.status === 'failed',
+        });
+        context.log?.('step', call.title || call.name || 'tool');
+        for (const part of (Array.isArray(update.content) ? update.content : [])) {
+          if (part.type === 'diff') {
+            context.stream?.put?.(key + ':' + part.path, {
+              kind: 'diff',
+              path: part.path,
+              binary: false,
+              change: part.oldText == null ? 'created' : 'edited',
+              before: part.oldText ?? '',
+              after: part.newText ?? '',
+            });
+          }
+        }
+      }
+    },
+  });
+
+  const exited = proc.done.then(info => {
+    throw new Error(formatDeepSeekError(info.diagnostic || 'DeepSeek Harness ACP 已退出'));
+  });
+  exited.catch(() => {});
+
+  function request(method, params, timeout = 30000) {
+    const id = ++nextId;
+    let timer;
+    const response = new Promise((resolve, reject) => {
+      waiting.set(id, { resolve, reject });
+      timer = setTimeout(() => reject(new Error('DeepSeek ACP 请求超时：' + method)), timeout);
+      try {
+        proc.send({ jsonrpc: '2.0', id, method, params });
+      } catch (err) {
+        reject(err);
+      }
+    });
+    return Promise.race([response, exited]).finally(() => {
+      clearTimeout(timer);
+      waiting.delete(id);
+    });
+  }
+
+  context.cancel?.(async () => {
+    closing = true;
+    if (sessionId) try { proc.send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }); } catch {}
+    await proc.stop();
+  });
+
+  try {
+    const init = await request(
+      'initialize',
+      {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+        clientInfo: { name: 'TrioDock', version: '0.1.0' },
+      },
+      INIT_TIMEOUT_MS,
+    );
+    if (init.protocolVersion !== 1) throw new Error('不支持的 DeepSeek ACP 版本');
+    const resumeSupported = Boolean(init.agentCapabilities?.sessionCapabilities?.resume);
+    closeSupported = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
+    const mcpServers = mcp ? [{
+      name: 'triodock',
+      command: mcp.command,
+      args: mcp.args,
+      env: Object.entries(mcp.env || {}).map(([name, value]) => ({ name, value })),
+    }] : [];
+    if (job.resumeSessionId && !resumeSupported) {
+      throw new Error('此 DeepSeek Harness 版本无法恢复指定会话');
+    }
+    const session = job.resumeSessionId
+      ? await request('session/resume', { sessionId: job.resumeSessionId, cwd: job.cwd, mcpServers }, SESSION_TIMEOUT_MS)
+      : await request('session/new', { cwd: job.cwd, mcpServers }, SESSION_TIMEOUT_MS);
+    sessionId = job.resumeSessionId || session.sessionId;
+    context.session?.(sessionId);
+    context.resumeSupport?.(resumeSupported, 'acp');
+
+    let configOptions = Array.isArray(session.configOptions) ? session.configOptions : [];
+    let resolvedModelLabel = job.modelId || null;
+    if (job.modelId) {
+      const modelOpt = configOptions.find(option => option.category === 'model' || option.id === 'model');
+      const targetValue = resolveDeepSeekOptionValue(modelOpt, job.modelId);
+      if (modelOpt && targetValue && modelOpt.currentValue !== targetValue) {
+        const updated = await request(
+          'session/set_config_option',
+          { sessionId, configId: modelOpt.id, value: targetValue },
+          SESSION_TIMEOUT_MS,
+        );
+        if (Array.isArray(updated?.configOptions) && updated.configOptions.length) configOptions = updated.configOptions;
+        const pair = parseAcpRouteTuple(targetValue);
+        if (pair) resolvedModelLabel = `${pair[0]}/${pair[1]}`;
+      } else if (modelOpt && targetValue) {
+        const pair = parseAcpRouteTuple(targetValue);
+        if (pair) resolvedModelLabel = `${pair[0]}/${pair[1]}`;
+      } else if (modelOpt && !targetValue) {
+        context.permissionNotice?.(`DeepSeek Harness ACP 未找到模型「${job.modelId}」（若为 Web 供应商，请在「设置 → DeepSeek 供应商」同步到 ACP），已沿用默认模型。`);
+      }
+    }
+    if (job.effort) {
+      const effortOpt = configOptions.find(
+        option => option.category === 'thought_level' || option.id === 'reasoning_effort' || option.id === 'effort',
+      );
+      const targetEffort = resolveDeepSeekOptionValue(effortOpt, job.effort);
+      if (effortOpt && targetEffort && effortOpt.currentValue !== targetEffort) {
+        await request(
+          'session/set_config_option',
+          { sessionId, configId: effortOpt.id, value: targetEffort },
+          SESSION_TIMEOUT_MS,
+        );
+      }
+    }
+
+    const turnStartedAt = Date.now();
+    const done = await request(
+      'session/prompt',
+      { sessionId, prompt: [{ type: 'text', text: job.prompt }] },
+      PROMPT_TIMEOUT_MS,
+    );
+    if (done.stopReason !== 'end_turn' || userRejected) {
+      throw new Error(userRejected ? '工具请求被拒绝' : 'DeepSeek Harness：' + done.stopReason);
+    }
+    if (context.cost) {
+      const logUsage = !context.launch ? readDeepSeekTurnUsage(dshHome, sessionId, turnStartedAt) : null;
+      const inputTokens = logUsage
+        ? logUsage.inputTokens
+        : (Number.isFinite(lastUsage?.inputTokens) ? lastUsage.inputTokens : null);
+      const outputTokens = logUsage
+        ? logUsage.outputTokens
+        : (Number.isFinite(lastUsage?.outputTokens) ? lastUsage.outputTokens : null);
+      const cacheReadTokens = logUsage
+        ? logUsage.cacheReadTokens
+        : (Number.isFinite(lastUsage?.cacheReadTokens) ? lastUsage.cacheReadTokens : null);
+      if (inputTokens !== null || outputTokens !== null) {
+        context.cost({
+          inputTokens,
+          outputTokens,
+          ...(cacheReadTokens !== null ? { cacheReadTokens } : {}),
+          durationMs: Date.now() - turnStartedAt,
+          model: logUsage?.model || resolvedModelLabel || null,
+        });
+      }
+    }
+    return output;
+  } finally {
+    closing = true;
+    if (sessionId && closeSupported) {
+      let closeTimer;
+      try {
+        await Promise.race([
+          request('session/close', { sessionId }, 2000).catch(() => {}),
+          new Promise(resolve => { closeTimer = setTimeout(resolve, 2000); closeTimer.unref?.(); }),
+        ]);
+      } catch {} finally {
+        clearTimeout(closeTimer);
+      }
+    }
+    try { proc.end(); } catch {}
+    let timer;
+    try {
+      await Promise.race([proc.done, new Promise(resolve => { timer = setTimeout(resolve, 1200); })]);
+    } finally {
+      clearTimeout(timer);
+      await proc.stop();
+    }
+  }
+}

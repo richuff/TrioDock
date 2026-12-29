@@ -116,7 +116,7 @@ test('MCP transport enforces project sharing, deduplicates dispatch, and returns
   }));
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), [
     'agent_checkin', 'cancel_task', 'claim_task', 'delegate_task', 'delegate_to_antigravity',
-    'delegate_to_claude', 'delegate_to_codebuddy', 'delegate_to_opencode', 'finish_task',
+    'delegate_to_claude', 'delegate_to_codebuddy', 'delegate_to_deepseek', 'delegate_to_opencode', 'finish_task',
     'get_link_open_mode', 'list_hub_tasks', 'list_workspaces', 'open_browser_url',
     'report_progress', 'sidebar_browser_click', 'sidebar_browser_eval', 'sidebar_browser_hover',
     'sidebar_browser_press_key', 'sidebar_browser_screenshot', 'sidebar_browser_scroll',

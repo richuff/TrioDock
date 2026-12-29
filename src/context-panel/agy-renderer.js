@@ -20,6 +20,7 @@ export const ENGINE_META = {
   codex: { label: 'Codex', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.14)' },
   opencode: { label: 'OpenCode', color: '#10b981', bg: 'rgba(16, 185, 129, 0.14)' },
   codebuddy: { label: 'CodeBuddy', color: '#06b6d4', bg: 'rgba(6, 182, 212, 0.14)' },
+  deepseek: { label: 'DeepSeek', color: '#c2781c', bg: 'rgba(194, 120, 28, 0.14)' },
 };
 
 const DAY = 86400000;

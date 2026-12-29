@@ -1,5 +1,5 @@
 /** TrioDock 领域契约。主进程验证所有外来数据。日期为 UTC ISO 8601。 */
-export type Engine = 'claude' | 'antigravity' | 'codex' | 'opencode' | 'codebuddy'
+export type Engine = 'claude' | 'antigravity' | 'codex' | 'opencode' | 'codebuddy' | 'deepseek'
 export type ID = string
 export type Json = null | string | number | boolean | Json[] | { [key: string]: Json }
 export type RunState = 'queued' | 'permission' | 'manual' | 'running' | 'approval' |

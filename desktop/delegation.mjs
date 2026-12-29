@@ -4,6 +4,7 @@ const ENGINE_NAMES = {
   codex: 'Codex',
   opencode: 'OpenCode',
   codebuddy: 'CodeBuddy',
+  deepseek: 'DeepSeek',
 };
 
 const ENGINE_ALIASES = {
@@ -12,9 +13,10 @@ const ENGINE_ALIASES = {
   codex: ['codex', 'openai codex'],
   opencode: ['opencode', 'open code', 'open-code'],
   codebuddy: ['codebuddy', 'code buddy', 'code-buddy'],
+  deepseek: ['deepseek', 'deepseek harness', 'deepseek-harness', 'dsh'],
 };
 
-const ALIAS_PATTERN = 'claude(?:(?:\\s*-\\s*|\\s+)?code)?|antigravity|agy|(?:openai\\s+)?codex|open(?:\\s*-\\s*|\\s+)?code|code(?:\\s*-\\s*|\\s+)?buddy';
+const ALIAS_PATTERN = 'claude(?:(?:\\s*-\\s*|\\s+)?code)?|antigravity|agy|(?:openai\\s+)?codex|open(?:\\s*-\\s*|\\s+)?code|code(?:\\s*-\\s*|\\s+)?buddy|deepseek(?:(?:\\s*-\\s*|\\s+)?harness)?|dsh';
 
 const LEADING_MENTION_RE = new RegExp(`^@(${ALIAS_PATTERN})(?=$|[\\s，,。；;：:！!？?、])\\s*([\\s\\S]*)$`, 'i');
 const ZH_DELEGATE_RE = new RegExp(

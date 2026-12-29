@@ -1,5 +1,5 @@
 import React from 'react';
-const names={claude:'Claude',codex:'Codex',antigravity:'Antigravity',opencode:'OpenCode',codebuddy:'CodeBuddy',approval:'人工确认'};
+const names={claude:'Claude',codex:'Codex',antigravity:'Antigravity',opencode:'OpenCode',codebuddy:'CodeBuddy',deepseek:'DeepSeek',approval:'人工确认'};
 export function PipelineMap({nodes,edges,onSelect}){
   const pending=new Set(nodes.map(n=>n.id)),placed=new Map(),levels=[];
   while(pending.size){

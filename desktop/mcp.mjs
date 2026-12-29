@@ -6,7 +6,7 @@ import { normalizeEngineAlias } from './delegation.mjs';
 
 const token = process.env.TRIODOCK_MCP_TOKEN;
 const pipe = process.env.TRIODOCK_PIPE;
-const engines = ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy'];
+const engines = ['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'deepseek'];
 const currentAgent = normalizeEngineAlias(process.env.TRIODOCK_MCP_AGENT) || process.env.TRIODOCK_MCP_AGENT;
 const targets = engines.filter(agent => agent !== currentAgent);
 const HUB_INSTRUCTIONS = [

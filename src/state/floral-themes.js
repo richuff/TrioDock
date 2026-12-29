@@ -3,6 +3,7 @@ import sakuraWall from '../assets/themes/sakura.webp';
 import irisWall from '../assets/themes/iris.webp';
 import gardeniaWall from '../assets/themes/gardenia.webp';
 import lotusWall from '../assets/themes/lotus.webp';
+import osmanthusWall from '../assets/themes/osmanthus.webp';
 
 export const ENGINE_DEFAULT_FLORAL = {
   antigravity: 'wisteria',
@@ -10,6 +11,7 @@ export const ENGINE_DEFAULT_FLORAL = {
   codex: 'iris',
   opencode: 'gardenia',
   codebuddy: 'lotus',
+  deepseek: 'osmanthus',
 };
 
 export const FLORAL_THEMES = [
@@ -67,6 +69,17 @@ export const FLORAL_THEMES = [
     tint: '#EBF7F4',
     darkTint: '#1C2A28',
     wallpaper: lotusWall,
+  },
+  {
+    id: 'osmanthus',
+    name: '金桂',
+    flower: '桂花',
+    engine: 'deepseek',
+    desc: '暖玉鎏金 · 疏影金桂',
+    accent: '#B57B2A',
+    tint: '#FBF5E8',
+    darkTint: '#2A2318',
+    wallpaper: osmanthusWall,
   },
 ];
 
