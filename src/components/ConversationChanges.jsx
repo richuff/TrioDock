@@ -10,6 +10,7 @@ import { ContextSidebarPane } from './ContextOverview';
 import { SidebarBrowser } from './SidebarBrowser';
 import { SshSidebarPane } from './SshSidebarPane';
 import { SideQuestionPane } from './SideQuestionPane';
+import { FileTypeIcon } from './FileTypeIcon';
 
 const DOT_TEMP_RE = /(?:^|\/)\.(?:gemini\/cache|triodock\/tmp)\//i;
 const APPDATA_TEMP_RE = /(?:^|\/)appdata\/local\/temp\//i;
@@ -110,13 +111,7 @@ function DiffCounts({ counts }) {
 
 function getFileIcon(path, size = 14) {
   if (!path) return <FileDiff size={size} />;
-  const ext = path.split('.').at(-1)?.toLowerCase() || '';
-  if (['md', 'markdown'].includes(ext)) return <FileText size={size} className="icon-md" />;
-  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext)) return <ImageIcon size={size} className="icon-img" />;
-  if (['html', 'htm', 'js', 'jsx', 'ts', 'tsx', 'py', 'go', 'rs', 'json', 'css', 'scss', 'vue'].includes(ext)) {
-    return <Code2 size={size} className="icon-code" />;
-  }
-  return <FileDiff size={size} />;
+  return <FileTypeIcon path={path} size={size} />;
 }
 
 export function ChangeSummary({ files, showChanges, onPreviewFile }) {

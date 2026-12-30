@@ -3461,6 +3461,28 @@ function App() {
     changeAgentView(thread.agent, { taskId: thread.id, workspaceId: hasProject ? thread.workspaceId : undefined });
     onNav(thread.agent);
   };
+  const assignTaskToAgent = (targetAgent, task) => {
+    const cleanTarget = String(task?.workspace || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+    const matchedWs = cleanTarget
+      ? snapshot.workspaces.find(w => {
+        const wp = String(w.path || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+        return wp && (cleanTarget === wp || cleanTarget.startsWith(wp + '/'));
+      })
+      : null;
+    const title = String(task?.title || '').trim();
+    const desc = String(task?.description || '').trim();
+    const promptLines = [
+      title,
+      desc && desc !== title ? `补充说明：${desc}` : '',
+      task?.handoffTo ? `后续要求：${task.handoffTo}` : '',
+    ].filter(Boolean);
+    const promptText = promptLines.join('\n').trim();
+    const wsId = matchedWs?.id || '';
+    saveDraft(`${targetAgent}:${wsId || 'new'}`, promptText);
+    changeAgentView(targetAgent, { taskId: '', workspaceId: wsId || undefined, prompt: promptText });
+    onNav(targetAgent);
+    showNotice(`已指派给 ${providers[targetAgent] || targetAgent}，确认后发送`);
+  };
   const connect = async agent => {
     if (testing[agent]) return;
     setTesting(previous => ({ ...previous, [agent]: true }));
@@ -3499,7 +3521,7 @@ function App() {
       </header>}
       <main key={page}>
         {agent && <AgentWorkspace agent={agent} snapshot={snapshot} view={agentView} change={(patch, scope) => changeAgentView(agent, patch, scope)} perform={perform} openSettings={() => onNav('settings')} onNav={onNav} onToggleTheme={toggleTheme} onSelect={select} collapsed={collapsed} toggleSidebar={toggleSidebar} balance={balances[agent]} balanceLoading={Boolean(balanceLoading[agent] || balanceLoading.all)} refreshBalance={refreshBalance} onOptimisticJob={upsertJob} />}
-        {page === 'board' && <ProgressBoard snapshot={snapshot} workspace={workspace} perform={perform} onClearWorkspace={() => onNav('board', '')} />}
+        {page === 'board' && <ProgressBoard snapshot={snapshot} workspace={workspace} perform={perform} onClearWorkspace={() => onNav('board', '')} onAssignTask={assignTaskToAgent} />}
         {page === 'extensions' && <ExtensionsPage onNotice={msg => showNotice(msg)} />}
         {page === 'stats' && <ContextOverview snapshot={snapshot} onOpenConversation={openConversation} />}
         {page === 'flow' && <WorkflowPage {...{ snapshot, workspace, perform, balances }} onCreate={initial => setForm({ initial })} onSelect={select} open={onNav} settings={() => onNav('settings')} />}

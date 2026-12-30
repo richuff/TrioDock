@@ -75,10 +75,25 @@ export function cleanBoardText(raw, duplicateOf) {
   return cleaned;
 }
 
+export function normalizeWorkspacePath(wsPath) {
+  return String(wsPath || '').trim().replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+}
+
+export function matchesWorkspacePath(candidate, filter) {
+  const f = normalizeWorkspacePath(filter);
+  if (!f) return true;
+  const c = normalizeWorkspacePath(candidate);
+  if (!c) return false;
+  if (f.includes('/') || f.includes(':')) {
+    return c === f || c.startsWith(`${f}/`);
+  }
+  return c.split('/').includes(f);
+}
+
 export function workspaceLabel(wsPath) {
-  const normalized = String(wsPath || '').replaceAll('\\', '/').replace(/\/+$/, '');
+  const normalized = normalizeWorkspacePath(wsPath);
   if (!normalized) return '—';
-  const parts = normalized.split('/').filter(Boolean);
+  const parts = String(wsPath || '').replaceAll('\\', '/').replace(/\/+$/, '').split('/').filter(Boolean);
   return parts.at(-1) || normalized;
 }
 
@@ -109,48 +124,118 @@ function pickCanonical(a, b) {
   if (aDone !== bDone) return aDone > bDone ? a : b;
   const progDiff = (Number(a.progress) || 0) - (Number(b.progress) || 0);
   if (progDiff !== 0) return progDiff > 0 ? a : b;
+  const aRank = STATUS_RANK[a.status] ?? 9;
+  const bRank = STATUS_RANK[b.status] ?? 9;
+  if (aRank !== bRank) return aRank < bRank ? a : b;
   return compareTimestamps(a.updatedAt, b.updatedAt) >= 0 ? a : b;
 }
 
 /**
- * Deduplicates tasks that share the same normalized goal and attaches per-task report timelines.
+ * Deduplicates tasks that share the same normalized goal WITHIN the same workspace
+ * (never merges distinct projects solely by title). Cross-workspace title/description
+ * matches are kept separate and annotated with `possibleDuplicate` hints.
  */
 export function mergeDuplicateBoardTasks(tasks, reports = []) {
   const reportList = Array.isArray(reports) ? reports : [];
-  const groups = new Map();
-  const unkeyed = [];
+  const items = (Array.isArray(tasks) ? tasks : []).filter(Boolean);
+  const parent = items.map((_, i) => i);
+  const find = i => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  const union = (a, b) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
 
-  for (const task of Array.isArray(tasks) ? tasks : []) {
-    if (!task) continue;
-    const key = normalizeGoalKey(task.title);
-    if (!key) {
-      unkeyed.push([task]);
-    } else {
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(task);
+  // Group strictly within the same normalized workspace
+  const wsKeyOwner = new Map();
+  // Track cross-workspace matching keys purely for non-destructive hint badges
+  const globalKeyWorkspaces = new Map();
+  for (let i = 0; i < items.length; i++) {
+    const task = items[i];
+    const wsNorm = normalizeWorkspacePath(task.workspace);
+    const keys = [];
+    const titleKey = normalizeGoalKey(task.title);
+    if (titleKey) keys.push(titleKey);
+    const descRaw = String(task.description || '').trim();
+    if (descRaw && descRaw.length <= 240) {
+      const descKey = normalizeGoalKey(descRaw);
+      if (descKey) keys.push(descKey);
+    }
+    for (const key of keys) {
+      const scoped = `${wsNorm}\0${key}`;
+      if (wsKeyOwner.has(scoped)) union(i, wsKeyOwner.get(scoped));
+      else wsKeyOwner.set(scoped, i);
+      if (!globalKeyWorkspaces.has(key)) globalKeyWorkspaces.set(key, new Set());
+      globalKeyWorkspaces.get(key).add(wsNorm);
     }
   }
 
+  const groups = new Map();
+  for (let i = 0; i < items.length; i++) {
+    const root = find(i);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(items[i]);
+  }
+
   const merged = [];
-  for (const list of [...groups.values(), ...unkeyed]) {
+  for (const list of groups.values()) {
     let canonical = list[0];
     for (let i = 1; i < list.length; i++) canonical = pickCanonical(canonical, list[i]);
     const idSet = new Set(list.map(t => t.id));
     let summary = canonical.summary || '';
     let currentAction = canonical.currentAction || '';
     let handoffTo = canonical.handoffTo || '';
+    let bestTitle = canonical.title || '';
+    let bestDescription = canonical.description || '';
     let bestProgress = Number(canonical.progress) || 0;
     let earliestCreated = canonical.createdAt || '';
     let latestUpdated = canonical.updatedAt || '';
     const files = new Set();
     const artifacts = new Set();
 
+    const descKeys = new Set(
+      list
+        .map(t => String(t.description || '').trim())
+        .filter(d => d && d.length <= 240)
+        .map(d => normalizeGoalKey(d))
+        .filter(Boolean),
+    );
+    const bestTitleKey = normalizeGoalKey(bestTitle);
+    const canonicalIsRawPrompt = bestTitleKey && descKeys.has(bestTitleKey);
+    if (canonicalIsRawPrompt) {
+      const summarized = list.find(t => {
+        const k = normalizeGoalKey(t.title);
+        return t.title && k && !descKeys.has(k);
+      });
+      if (summarized?.title) {
+        bestTitle = summarized.title;
+        if (!bestDescription) bestDescription = summarized.description || canonical.title || '';
+      }
+    }
+
+    let possibleDuplicate = false;
     for (const item of list) {
+      const itemWs = normalizeWorkspacePath(item.workspace);
+      const tKey = normalizeGoalKey(item.title);
+      if (tKey && (globalKeyWorkspaces.get(tKey)?.size || 0) > 1) possibleDuplicate = true;
+      const dRaw = String(item.description || '').trim();
+      if (dRaw && dRaw.length <= 240) {
+        const dKey = normalizeGoalKey(dRaw);
+        const set = dKey ? globalKeyWorkspaces.get(dKey) : null;
+        if (set && (set.size > 1 || (set.size === 1 && !set.has(itemWs)))) possibleDuplicate = true;
+      }
       for (const f of Array.isArray(item.targetFiles) ? item.targetFiles : []) files.add(f);
       for (const a of Array.isArray(item.artifacts) ? item.artifacts : []) artifacts.add(a);
       if (!handoffTo && item.handoffTo) handoffTo = item.handoffTo;
       if ((item.summary || '').length > summary.length) summary = item.summary;
       if (!currentAction && item.currentAction) currentAction = item.currentAction;
+      if (!bestDescription && item.description) bestDescription = item.description;
       bestProgress = Math.max(bestProgress, Number(item.progress) || 0);
       if (item.createdAt && (!earliestCreated || item.createdAt < earliestCreated)) earliestCreated = item.createdAt;
       if (item.updatedAt && (!latestUpdated || item.updatedAt > latestUpdated)) latestUpdated = item.updatedAt;
@@ -162,6 +247,8 @@ export function mergeDuplicateBoardTasks(tasks, reports = []) {
 
     merged.push({
       ...canonical,
+      title: bestTitle,
+      description: bestDescription,
       progress: bestProgress,
       summary,
       currentAction,
@@ -172,6 +259,7 @@ export function mergeDuplicateBoardTasks(tasks, reports = []) {
       updatedAt: latestUpdated,
       mergedIds: [...idSet],
       mergedCount: list.length,
+      possibleDuplicate,
       reports: taskReports,
       reportCount: taskReports.length,
     });

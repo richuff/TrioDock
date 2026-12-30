@@ -64,6 +64,7 @@ const createTaskUiSchema = z.object({
   handoffTo: z.string().trim().max(200).optional(),
   targetFiles: z.array(z.string().trim().min(1).max(400)).max(40).optional(),
   status: z.enum(['todo', 'in_progress', 'blocked', 'handoff', 'done', 'failed']).optional(),
+  progress: z.number().int().min(0).max(100).optional(),
 });
 
 const updateTaskUiSchema = z.object({
@@ -109,6 +110,31 @@ function parseJsonObject(text) {
   } catch {
     return {};
   }
+}
+
+function normalizeWorkspacePath(value) {
+  return String(value || '').trim().replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function matchesWorkspacePath(candidate, filter) {
+  const f = normalizeWorkspacePath(filter);
+  if (!f) return true;
+  const c = normalizeWorkspacePath(candidate);
+  if (!c) return false;
+  if (f.includes('/') || f.includes(':')) {
+    return c === f || c.startsWith(`${f}/`);
+  }
+  return c.split('/').includes(f);
+}
+
+function resolveTaskProgress({ status, progress, prevStatus = null, prevProgress = 0 }) {
+  if (progress !== undefined && progress !== null) {
+    return Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
+  }
+  if (status === 'done') return 100;
+  if (prevStatus === 'done' && status !== 'done') return 0;
+  if (status === 'todo') return 0;
+  return Math.max(0, Math.min(99, Math.round(Number(prevProgress) || 0)));
 }
 
 function formatAgent(row, now = Date.now()) {
@@ -373,7 +399,8 @@ export class ProgressHub {
   deduplicateTasks({ silent = false } = {}) {
     let merged = 0;
     this.store.transaction(() => {
-      // Pass 1: Collapse multi-turn follow-up rows from the same conversation into one task row.
+      // Only collapse multi-turn follow-up rows from the same explicit conversationId.
+      // Never auto-delete distinct tasks across projects solely because titles match.
       if (typeof this.store.job === 'function') {
         const allRows = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY created_at ASC, updated_at ASC').all();
         const byConv = new Map();
@@ -388,20 +415,6 @@ export class ProgressHub {
           const aiTitle = String(this.getConversationTitle?.(convId) || '').trim().slice(0, 140);
           merged += this.mergeTaskGroup(list, convId, aiTitle, { preferLatestState: true });
         }
-      }
-      // Pass 2: Merge non-trivial identical goals.
-      const rows = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC').all();
-      const groups = new Map();
-      for (const row of rows) {
-        if (isGenericFollowUpTitle(row.title)) continue;
-        const key = normalizeGoalKey(row.title);
-        if (!key) continue;
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(row);
-      }
-      for (const list of groups.values()) {
-        if (list.length < 2) continue;
-        merged += this.mergeTaskGroup(list);
       }
     });
     if (merged > 0 && !silent) this.changed();
@@ -531,12 +544,12 @@ export class ProgressHub {
     } else if (!data.includeDone) {
       where.push("status != 'done'");
     }
-    if (data.workspace) {
-      where.push('LOWER(workspace) LIKE ?');
-      params.push(`%${data.workspace.toLowerCase()}%`);
-    }
-    const sql = `SELECT * FROM hub_tasks${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC LIMIT 200`;
-    return this.store.db.prepare(sql).all(...params).map(formatTask);
+    const sql = `SELECT * FROM hub_tasks${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC`;
+    const rows = this.store.db.prepare(sql).all(...params);
+    const filtered = data.workspace
+      ? rows.filter(row => matchesWorkspacePath(row.workspace, data.workspace))
+      : rows;
+    return filtered.slice(0, 200).map(formatTask);
   }
 
   claimTask(principal = { agent: 'custom' }, input = {}) {
@@ -760,20 +773,23 @@ export class ProgressHub {
     const data = createTaskUiSchema.parse(input);
     const now = new Date().toISOString();
     const id = randomUUID();
+    const nextStatus = data.status || (data.handoffTo ? 'handoff' : 'todo');
+    const nextProgress = resolveTaskProgress({ status: nextStatus, progress: data.progress });
     const task = this.store.transaction(() => {
       this.store.db.prepare(`
         INSERT INTO hub_tasks (
           id, title, description, workspace, status, priority, progress,
           assignee_agent_id, assignee_client, assignee_name, handoff_to,
           target_files, artifacts, summary, current_action, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, '[]', '', '', 'user', ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, '[]', '', '', 'user', ?, ?)
       `).run(
         id,
         data.title,
         data.description || '',
         data.workspace || '',
-        data.status || (data.handoffTo ? 'handoff' : 'todo'),
+        nextStatus,
         data.priority || 'normal',
+        nextProgress,
         data.handoffTo || null,
         JSON.stringify(data.targetFiles || []),
         now,
@@ -785,6 +801,7 @@ export class ProgressHub {
         agentName: '工作台',
         kind: 'create',
         message: `新建任务「${data.title}」${data.handoffTo ? `（期望交接：${data.handoffTo}）` : ''}`,
+        progress: nextProgress,
       });
       return formatTask(this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(id));
     });
@@ -799,7 +816,12 @@ export class ProgressHub {
       const row = this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(data.taskId);
       if (!row) throw new Error('任务不存在');
       const nextStatus = data.status ?? row.status;
-      const nextProgress = data.progress ?? (nextStatus === 'done' ? 100 : row.progress);
+      const nextProgress = resolveTaskProgress({
+        status: nextStatus,
+        progress: data.progress,
+        prevStatus: row.status,
+        prevProgress: row.progress,
+      });
       const nextHandoff = data.handoffTo !== undefined ? (data.handoffTo || null) : row.handoff_to;
       const nextSummary = data.summary ?? row.summary;
       const nextAction = data.currentAction ?? row.current_action;
@@ -854,7 +876,12 @@ export class ProgressHub {
 
   deleteTask(taskId) {
     const id = z.string().uuid().parse(taskId);
+    let backup = null;
     const changes = this.store.transaction(() => {
+      const row = this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(id);
+      if (!row) return 0;
+      const reportRows = this.store.db.prepare('SELECT * FROM hub_reports WHERE task_id = ? ORDER BY seq ASC').all(id);
+      backup = { task: row, reports: reportRows };
       const res = this.store.db.prepare('DELETE FROM hub_tasks WHERE id = ?').run(id).changes;
       if (res) {
         this.store.db.prepare('UPDATE hub_agents SET current_task_id = NULL WHERE current_task_id = ?').run(id);
@@ -863,7 +890,44 @@ export class ProgressHub {
       return res;
     });
     if (changes) this.changed();
-    return { deleted: changes > 0 };
+    return { deleted: changes > 0, backup };
+  }
+
+  restoreTask(backup) {
+    const task = backup?.task;
+    if (!task?.id || !task?.title) throw new Error('无效的恢复数据');
+    const reports = Array.isArray(backup?.reports) ? backup.reports : [];
+    const restored = this.store.transaction(() => {
+      this.store.db.prepare(`
+        INSERT OR REPLACE INTO hub_tasks (
+          id, title, description, workspace, status, priority, progress,
+          assignee_agent_id, assignee_client, assignee_name, handoff_to,
+          target_files, artifacts, summary, current_action, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        task.id, task.title, task.description || '', task.workspace || '', task.status || 'todo',
+        task.priority || 'normal', Number(task.progress) || 0,
+        task.assignee_agent_id || null, task.assignee_client || null, task.assignee_name || null,
+        task.handoff_to || null, task.target_files || '[]', task.artifacts || '[]',
+        task.summary || '', task.current_action || '', task.created_by || 'user',
+        task.created_at || new Date().toISOString(), task.updated_at || new Date().toISOString(),
+      );
+      const insertReport = this.store.db.prepare(`
+        INSERT OR IGNORE INTO hub_reports (id, task_id, agent_id, client, agent_name, kind, message, progress, artifacts, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const r of reports) {
+        if (!r?.id) continue;
+        insertReport.run(
+          r.id, r.task_id || task.id, r.agent_id || null, r.client || 'custom',
+          r.agent_name || '', r.kind || 'progress', r.message || '',
+          r.progress ?? null, r.artifacts || '[]', r.created_at || new Date().toISOString(),
+        );
+      }
+      return formatTask(this.store.db.prepare('SELECT * FROM hub_tasks WHERE id = ?').get(task.id));
+    });
+    this.changed();
+    return restored;
   }
 
   clearOfflineAgents() {
@@ -929,9 +993,14 @@ export class ProgressHub {
         const skipNewTask = !existingTask && isMeaninglessJobForNewTask(job);
         if (!existingTask && !skipNewTask && !isGenericFollowUpTitle(safeTitle)) {
           const goalKey = normalizeGoalKey(safeTitle);
+          const jobWs = normalizeWorkspacePath(job.cwd || '');
           if (goalKey) {
-            const candidates = this.store.db.prepare('SELECT id, title, description, status, progress, summary, current_action FROM hub_tasks ORDER BY updated_at DESC LIMIT 120').all();
-            existingTask = candidates.find(row => !isGenericFollowUpTitle(row.title) && normalizeGoalKey(row.title) === goalKey) || null;
+            const candidates = this.store.db.prepare('SELECT id, title, description, workspace, status, progress, summary, current_action FROM hub_tasks ORDER BY updated_at DESC LIMIT 120').all();
+            existingTask = candidates.find(row => (
+              normalizeWorkspacePath(row.workspace) === jobWs
+              && !isGenericFollowUpTitle(row.title)
+              && normalizeGoalKey(row.title) === goalKey
+            )) || null;
           }
         }
         const targetTaskId = existingTask ? existingTask.id : rootConvId;
@@ -1081,43 +1150,61 @@ export class ProgressHub {
     }
   }
 
-  snapshot(workspaceFilter) {
+  snapshot(workspaceFilter, options = {}) {
     const now = Date.now();
-    const wsKey = typeof workspaceFilter === 'string' && workspaceFilter.trim() ? workspaceFilter.trim().toLowerCase() : '';
-    const likePattern = wsKey ? `%${wsKey}%` : null;
-    const agentRows = likePattern
-      ? this.store.db.prepare('SELECT * FROM hub_agents WHERE LOWER(workspace) LIKE ? ORDER BY last_seen_at DESC').all(likePattern)
-      : this.store.db.prepare('SELECT * FROM hub_agents ORDER BY last_seen_at DESC').all();
-    const agents = agentRows.map(row => formatAgent(row, now));
-    const taskRows = likePattern
-      ? this.store.db.prepare('SELECT * FROM hub_tasks WHERE LOWER(workspace) LIKE ? ORDER BY updated_at DESC LIMIT 300').all(likePattern)
-      : this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC LIMIT 300').all();
-    const tasks = taskRows.map(formatTask);
-    const reportRows = likePattern
-      ? this.store.db.prepare(`
-          SELECT r.* FROM hub_reports r
-          LEFT JOIN hub_tasks t ON r.task_id = t.id
-          LEFT JOIN hub_agents a ON r.agent_id = a.id
-          WHERE LOWER(COALESCE(t.workspace, '')) LIKE ? OR LOWER(COALESCE(a.workspace, '')) LIKE ?
-          ORDER BY r.seq DESC LIMIT 200
-        `).all(likePattern, likePattern)
-      : this.store.db.prepare('SELECT * FROM hub_reports ORDER BY seq DESC LIMIT 200').all();
-    const reports = reportRows.map(formatReport);
-    return {
-      agents,
-      tasks,
-      reports,
-      stats: {
-        onlineAgents: agents.filter(a => a.status !== 'offline').length,
-        workingAgents: agents.filter(a => a.status === 'working').length,
-        blockedAgents: agents.filter(a => a.status === 'blocked').length,
-        activeTasks: tasks.filter(t => t.status === 'in_progress').length,
-        blockedTasks: tasks.filter(t => t.status === 'blocked' || t.status === 'failed').length,
-        handoffTasks: tasks.filter(t => t.status === 'handoff').length,
-        todoTasks: tasks.filter(t => t.status === 'todo').length,
-        doneTasks: tasks.filter(t => t.status === 'done').length,
-      },
+    const wsKey = typeof workspaceFilter === 'string' && workspaceFilter.trim() ? workspaceFilter.trim() : '';
+    const searchKey = typeof options?.search === 'string' ? options.search.trim().toLocaleLowerCase() : '';
+    const doneLimit = Math.max(20, Math.min(2000, Number(options?.doneLimit) || 300));
+    const reportLimit = Math.max(30, Math.min(2000, Number(options?.reportLimit) || 200));
+
+    const allAgentRows = this.store.db.prepare('SELECT * FROM hub_agents ORDER BY last_seen_at DESC').all();
+    const matchedAgentRows = wsKey
+      ? allAgentRows.filter(row => matchesWorkspacePath(row.workspace, wsKey))
+      : allAgentRows;
+    const agents = matchedAgentRows.map(row => formatAgent(row, now));
+
+    // Read all tasks so active/pending tasks are never buried under newer done rows and stats stay exact.
+    const allTaskRows = this.store.db.prepare('SELECT * FROM hub_tasks ORDER BY updated_at DESC').all();
+    const wsTaskRows = wsKey
+      ? allTaskRows.filter(row => matchesWorkspacePath(row.workspace, wsKey))
+      : allTaskRows;
+
+    const stats = {
+      onlineAgents: agents.filter(a => a.status !== 'offline').length,
+      workingAgents: agents.filter(a => a.status === 'working').length,
+      blockedAgents: agents.filter(a => a.status === 'blocked').length,
+      activeTasks: wsTaskRows.filter(t => t.status === 'in_progress').length,
+      blockedTasks: wsTaskRows.filter(t => t.status === 'blocked' || t.status === 'failed').length,
+      handoffTasks: wsTaskRows.filter(t => t.status === 'handoff').length,
+      todoTasks: wsTaskRows.filter(t => t.status === 'todo').length,
+      doneTasks: wsTaskRows.filter(t => t.status === 'done').length,
+      totalTasks: wsTaskRows.length,
     };
+
+    const filteredTaskRows = searchKey
+      ? wsTaskRows.filter(row => (
+        String(row.title || '').toLocaleLowerCase().includes(searchKey)
+        || String(row.description || '').toLocaleLowerCase().includes(searchKey)
+        || String(row.summary || '').toLocaleLowerCase().includes(searchKey)
+        || String(row.handoff_to || '').toLocaleLowerCase().includes(searchKey)
+        || String(row.workspace || '').toLocaleLowerCase().includes(searchKey)
+      ))
+      : wsTaskRows;
+
+    // Always include ALL non-done tasks; cap only the trailing done history.
+    const activeTaskRows = filteredTaskRows.filter(row => row.status !== 'done');
+    const doneTaskRows = filteredTaskRows.filter(row => row.status === 'done').slice(0, doneLimit);
+    const tasks = [...activeTaskRows, ...doneTaskRows].map(formatTask);
+
+    const taskIdSet = new Set(wsTaskRows.map(t => t.id));
+    const agentIdSet = new Set(matchedAgentRows.map(a => a.id));
+    const allReportRows = this.store.db.prepare('SELECT * FROM hub_reports ORDER BY seq DESC LIMIT ?').all(wsKey ? 2000 : reportLimit);
+    const reportRows = wsKey
+      ? allReportRows.filter(r => (r.task_id && taskIdSet.has(r.task_id)) || (r.agent_id && agentIdSet.has(r.agent_id))).slice(0, reportLimit)
+      : allReportRows;
+    const reports = reportRows.map(formatReport);
+
+    return { agents, tasks, reports, stats };
   }
 
   dispatch(principal, action, input) {

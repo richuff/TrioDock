@@ -45,7 +45,7 @@ const ALLOWED_WEB_ACTIONS = new Set([
   'extensionsSnapshot', 'extensionTogglePlugin', 'extensionCreateSamplePlugin', 'extensionPluginSpec', 'extensionReadSkill', 'extensionSyncMcp',
   'obsidianList', 'obsidianSearch', 'obsidianRead', 'obsidianWrite', 'obsidianOpen',
   'hubSnapshot', 'hubCheckin', 'hubCreateTask', 'hubClaimTask', 'hubReportProgress',
-  'hubFinishTask', 'hubUpdateTask', 'hubDeleteTask', 'hubClearOffline',
+  'hubFinishTask', 'hubUpdateTask', 'hubDeleteTask', 'hubRestoreTask', 'hubClearOffline',
 ]);
 
 function safeEqualHex(expected, received) {

@@ -97,8 +97,6 @@ export function ExecutionTrace({
   const resolvedEngine = engine ?? ctx.engine;
   const steps = blocks.filter(isStep);
   const elapsed = useElapsed(started, finished, Boolean(running));
-  const [bulkVersion, setBulkVersion] = useState(0);
-  const [foldTick, setFoldTick] = useState(0);
   if (!steps.length) return null;
 
   const counts: Record<StepMeta['countKey'], number> = {
@@ -119,23 +117,12 @@ export function ExecutionTrace({
   const saved = recalled(traceKey).open;
   const shouldAutoOpen = Boolean(defaultExpanded ?? (resolvedEngine === 'antigravity' && (running || ctx.defaultExpanded)));
   const isOpen = saved !== undefined ? Boolean(saved) : shouldAutoOpen;
-  const allStepsOpen = foldTick >= 0 && steps.every(step => Boolean(recalled('fold/' + step.id).open));
   const activePills = SUMMARY_PILLS.filter(item => counts[item.key] > 0);
   const titleLabel = running
     ? '执行中'
     : resolvedEngine === 'antigravity'
       ? 'Agent 步骤'
       : '执行记录';
-
-  const toggleAllSteps = (event: React.MouseEvent) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const next = !allStepsOpen;
-    for (const step of steps) remember('fold/' + step.id, { open: next });
-    setBulkVersion(v => v + 1);
-    setFoldTick(v => v + 1);
-    if (next && !isOpen) remember(traceKey, { open: true });
-  };
 
   return (
     <details
@@ -165,14 +152,9 @@ export function ExecutionTrace({
         )}
         {failedCount > 0 && <span className="trace-pill tone-failed">失败 <b>{failedCount}</b></span>}
         <span className="trace-summary-meta">{elapsed ? (running ? elapsed : '用时 ' + elapsed) : steps.length + ' 项'}</span>
-        {steps.length > 1 && (
-          <button type="button" className="trace-toggle-all" onClick={toggleAllSteps}>
-            {allStepsOpen ? '收起全部' : '展开全部'}
-          </button>
-        )}
         <ChevronRight size={14} className="trace-chevron" aria-hidden="true" />
       </summary>
-      <RunBlocks key={bulkVersion} blocks={steps} onArtifact={null} engine={resolvedEngine} onFoldChange={() => setFoldTick(v => v + 1)} />
+      <RunBlocks blocks={steps} onArtifact={null} engine={resolvedEngine} />
     </details>
   );
 }

@@ -6,6 +6,7 @@ import { api, isDesktop } from '../client/api';
 import { repairMarkdownTables } from '../state/markdown-tables';
 import { extractTableRows, formatTableCsv, formatTableTsv, inferSnippetExtension } from '../state/markdown-export';
 import { parseMarkdownFileHref, safeMarkdownUrl } from '../state/file-links';
+import { FileTypeIcon } from './FileTypeIcon';
 
 function MermaidDiagram({ source }) {
   const frame = useRef(null);
@@ -256,19 +257,7 @@ function MarkdownTable({ node, children, ...props }) {
 }
 
 function fileLinkIcon(path) {
-  const ext = String(path || '').split('.').at(-1)?.toLowerCase() || '';
-  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico'].includes(ext)) return <ImageIcon size={12} aria-hidden="true" />;
-  if ([
-    'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'mts', 'cts',
-    'cs', 'xaml', 'csproj', 'sln', 'razor', 'cshtml',
-    'py', 'go', 'rs', 'java', 'kt', 'swift', 'dart', 'rb', 'php', 'lua',
-    'c', 'cc', 'cpp', 'cxx', 'h', 'hpp',
-    'json', 'css', 'scss', 'html', 'htm', 'xml', 'vue',
-    'sh', 'ps1', 'bat', 'cmd', 'sql', 'yaml', 'yml', 'toml', 'gradle', 'cmake',
-  ].includes(ext)) {
-    return <Code2 size={12} aria-hidden="true" />;
-  }
-  return <FileText size={12} aria-hidden="true" />;
+  return <FileTypeIcon path={path} size={14} />;
 }
 
 function MarkdownLink({ href, children, ...props }) {

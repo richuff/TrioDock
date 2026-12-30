@@ -1,8 +1,9 @@
 import React, { Fragment, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  Activity, ArrowDown, ArrowRightLeft, ArrowUp, ArrowUpDown, Check,
+  Activity, ArrowDown, ArrowRightLeft, ArrowUp, ArrowUpDown,
   CheckCircle2, ChevronDown, ChevronRight, Clock3, Columns3, Copy, Download,
-  FileCode2, History, Pencil, Plus, Radio, Search, Table2, Trash2, TrendingUp, Users, X,
+  FileCode2, History, MoreHorizontal, Radio, RotateCcw, Search, Send, Table2, Trash2, TrendingUp, Users, X,
 } from 'lucide-react';
 import { api } from '../client/api';
 import {
@@ -14,6 +15,7 @@ import {
   computeBoardCounts,
   filterAndSortBoardTasks,
   formatBoardCsv,
+  matchesWorkspacePath,
   mergeDuplicateBoardTasks,
   splitBoardTasks,
   taskProgressSummary,
@@ -122,14 +124,28 @@ function SortIcon({ active, dir }: { active: boolean; dir: string }) {
     : <ArrowDown size={11} className="board-sort-icon is-active" aria-hidden="true" />;
 }
 
-export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }: { snapshot: any; workspace: string; perform: any; onClearWorkspace?: () => void }) {
-  const [creating, setCreating] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [handoffTo, setHandoffTo] = useState('');
-  const [targetFiles, setTargetFiles] = useState('');
-  const [priority, setPriority] = useState<'low' | 'normal' | 'high'>('normal');
+const ASSIGN_AGENTS = [
+  { key: 'antigravity', label: 'Antigravity', color: '#7359b8' },
+  { key: 'claude', label: 'Claude', color: '#c96e5b' },
+  { key: 'codex', label: 'Codex', color: '#3b82f6' },
+  { key: 'opencode', label: 'OpenCode', color: '#10b981' },
+  { key: 'codebuddy', label: 'CodeBuddy', color: '#06b6d4' },
+  { key: 'deepseek', label: 'DeepSeek', color: '#c2781c' },
+];
+
+export function ProgressBoard({
+  snapshot,
+  workspace,
+  perform,
+  onClearWorkspace,
+  onAssignTask,
+}: {
+  snapshot: any;
+  workspace: string;
+  perform: any;
+  onClearWorkspace?: () => void;
+  onAssignTask?: (targetAgent: string, task: any) => void;
+}) {
   const [serverDetails, setServerDetails] = useState<any>(null);
 
   const [viewMode, setViewMode] = useState<BoardViewMode>(loadBoardViewMode);
@@ -140,22 +156,87 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
   const [doneLimit, setDoneLimit] = useState(DONE_PAGE_SIZE);
   const [kanbanDoneExpanded, setKanbanDoneExpanded] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; task: any } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<any | null>(null);
+  const [undoDelete, setUndoDelete] = useState<{ title: string; backups: any[] } | null>(null);
+  const [reportTaskFilter, setReportTaskFilter] = useState('');
+  const [reportLimit, setReportLimit] = useState(30);
 
-  // Inline progress / follow-up report draft inside expanded row
-  const [draftNote, setDraftNote] = useState('');
-  const [draftProgress, setDraftProgress] = useState('0');
-  const [draftNext, setDraftNext] = useState('');
-  const [savingReport, setSavingReport] = useState(false);
-  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
-  const [draftGoalTitle, setDraftGoalTitle] = useState('');
-  const [draftGoalDesc, setDraftGoalDesc] = useState('');
-  const [savingGoal, setSavingGoal] = useState(false);
+  useEffect(() => {
+    if (!undoDelete) return undefined;
+    const timer = setTimeout(() => setUndoDelete(null), 8_000);
+    return () => clearTimeout(timer);
+  }, [undoDelete]);
 
   useEffect(() => {
     let active = true;
     api.serverInfo().then((info: any) => { if (active) setServerDetails(info); }).catch(() => {});
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!ctxMenu) return undefined;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('click', close);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
+  const openContextMenuAt = (clientX: number, clientY: number, task: any) => {
+    const menuW = 246;
+    const menuH = 264;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const x = Math.max(8, Math.min(clientX, vw - menuW - 8));
+    const y = Math.max(8, Math.min(clientY, vh - menuH - 8));
+    setCtxMenu({ x, y, task });
+  };
+
+  const openContextMenu = (e: React.MouseEvent, task: any) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openContextMenuAt(e.clientX, e.clientY, task);
+  };
+
+  const requestDeleteTask = (task: any) => {
+    setPendingDelete(task);
+  };
+
+  const confirmDeleteTask = () => {
+    const task = pendingDelete;
+    if (!task) return;
+    setPendingDelete(null);
+    const ids = Array.isArray(task?.mergedIds) && task.mergedIds.length > 0 ? task.mergedIds : [task.id];
+    void perform(async () => {
+      const backups: any[] = [];
+      for (const id of ids) {
+        const res = await api.hubDeleteTask(id);
+        if (res?.backup) backups.push(res.backup);
+      }
+      if (backups.length > 0) {
+        setUndoDelete({ title: cleanBoardText(task.title) || task.title || '任务', backups });
+      }
+    }, ids.length > 1 ? `已删除 ${ids.length} 条任务` : '任务已删除');
+  };
+
+  const handleUndoDelete = () => {
+    const payload = undoDelete;
+    if (!payload) return;
+    setUndoDelete(null);
+    void perform(async () => {
+      for (const backup of payload.backups) {
+        await api.hubRestoreTask(backup);
+      }
+    }, `已恢复「${payload.title}」`);
+  };
 
   const changeViewMode = (mode: BoardViewMode) => {
     setViewMode(mode);
@@ -176,44 +257,15 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
   };
 
   const openRowDetail = (task: any) => {
-    if (expandedRowId === task.id) {
-      setExpandedRowId(null);
-      return;
-    }
-    setExpandedRowId(task.id);
-    setEditingGoalId(null);
-    setDraftNote('');
-    setDraftProgress(String(Number(task.progress) || 0));
-    setDraftNext(task.handoffTo || '');
+    setExpandedRowId(prev => (prev === task.id ? null : task.id));
   };
-
-  async function handleSaveGoal(event: React.FormEvent, task: any) {
-    event.preventDefault();
-    const nextTitle = draftGoalTitle.trim();
-    if (!nextTitle || savingGoal) return;
-    setSavingGoal(true);
-    try {
-      await perform(() => api.hubUpdateTask({
-        taskId: task.id,
-        title: nextTitle,
-        description: draftGoalDesc.trim(),
-      }), '已更新任务目标');
-      setEditingGoalId(null);
-    } finally {
-      setSavingGoal(false);
-    }
-  }
 
   const selectedWs = useMemo(
     () => snapshot.workspaces.find((item: any) => item.id === workspace),
     [snapshot.workspaces, workspace],
   );
   const wsFilter = (selectedWs?.path || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
-  const matchesWorkspace = (value?: string) => {
-    if (!wsFilter) return true;
-    const normalized = String(value || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
-    return normalized === wsFilter || normalized.startsWith(wsFilter + '/');
-  };
+  const matchesWorkspace = (value?: string) => matchesWorkspacePath(value, selectedWs?.path || '');
 
   const hub = snapshot.hub || { agents: [], tasks: [], reports: [], stats: {} };
   const visibleAgents = useMemo(() => {
@@ -267,53 +319,6 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
   );
 
   const onlineAgents = visibleAgents.filter((a: any) => a.status !== 'offline').length;
-
-  async function handleCreate(event: React.FormEvent) {
-    event.preventDefault();
-    if (!title.trim() || submitting) return;
-    setSubmitting(true);
-    try {
-      const files = targetFiles.split(/[,，\n]/).map(item => item.trim()).filter(Boolean);
-      const created = await perform(() => api.hubCreateTask({
-        title: title.trim(),
-        description: description.trim() || undefined,
-        workspace: selectedWs?.path || '',
-        priority,
-        handoffTo: handoffTo.trim() || undefined,
-        targetFiles: files,
-      }), '任务已发布到看板');
-      if (created) {
-        setTitle('');
-        setDescription('');
-        setHandoffTo('');
-        setTargetFiles('');
-        setPriority('normal');
-        setCreating(false);
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleSaveReport(event: React.FormEvent, task: any) {
-    event.preventDefault();
-    if (savingReport) return;
-    const clamped = Math.max(0, Math.min(100, Math.round(Number(draftProgress) || 0)));
-    const nextStatus = clamped >= 100 ? 'done' : (task.status === 'done' && clamped < 100 ? 'in_progress' : task.status === 'failed' ? 'in_progress' : task.status);
-    setSavingReport(true);
-    try {
-      await perform(() => api.hubUpdateTask({
-        taskId: task.id,
-        progress: clamped,
-        status: nextStatus,
-        summary: draftNote.trim() || undefined,
-        handoffTo: draftNext.trim(),
-      }), '已记录进度与后续任务');
-      setDraftNote('');
-    } finally {
-      setSavingReport(false);
-    }
-  }
 
   const exportCsv = () => {
     try {
@@ -370,6 +375,8 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
         <tr
           className={`board-excel-row status-${task.status}${isExpanded ? ' is-expanded' : ''}${isDone ? ' is-done' : ''}`}
           onClick={() => openRowDetail(task)}
+          onContextMenu={e => openContextMenu(e, task)}
+          title="左键展开详情，右键可一键指派或删除"
         >
           <td className="col-idx">
             <span className="board-row-idx-wrap">
@@ -382,7 +389,8 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
               {task.priority === 'high' && <span className="board-pri-tag high" title="高优先级">高</span>}
               {task.priority === 'low' && <span className="board-pri-tag low" title="低优先级">低</span>}
               <strong title={titleText}>{titleText}</strong>
-              {mergedCount > 1 && <span className="board-merged-tag" title={`已合并 ${mergedCount} 条重复目标`}>×{mergedCount}</span>}
+              {mergedCount > 1 && <span className="board-merged-tag" title={`同工作区已合并 ${mergedCount} 条重复记录`}>×{mergedCount}</span>}
+              {task.possibleDuplicate && <span className="board-dup-hint" title="其他工作区存在同名或同描述任务，已保留各自记录">可能重复</span>}
             </div>
             {descText && !/^\/[a-z][\w-]*(?:\s.*)?$/i.test(descText) && <small className="board-cell-sub" title={descText}>{descText}</small>}
           </td>
@@ -397,25 +405,18 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
               {BOARD_STATUS_LABELS[task.status] || task.status}
             </RuiBadge>
           </td>
-          <td className="col-owner">
-            {ownerLabel ? (
-              <span className={`board-client-pill tiny ${task.assigneeClient || 'custom'}`} title={ownerLabel}>
-                {clientLabels[task.assigneeClient] || ownerLabel}
-              </span>
-            ) : <span className="board-cell-muted">未认领</span>}
-          </td>
           <td className="col-action">
             <div className="board-action-cell">
               {summaryText
                 ? <span className="board-action-snippet" title={summaryText}>{summaryText}</span>
-                : <span className="board-cell-muted">点击记录汇报</span>}
+                : <span className="board-cell-muted">等待 AI 汇报</span>}
               {reportCount > 0 && <span className="board-report-count" title={`共 ${reportCount} 条汇报记录`}>{reportCount} 条</span>}
             </div>
           </td>
           <td className="col-followup">
             {task.handoffTo
               ? <span className="board-followup-chip" title={task.handoffTo}>{task.handoffTo}</span>
-              : <span className="board-cell-muted">待补充</span>}
+              : <span className="board-cell-muted">—</span>}
           </td>
           <td className="col-workspace">
             {wsShort !== '—'
@@ -423,111 +424,43 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
               : <span className="board-cell-muted">—</span>}
           </td>
           <td className="col-updated" title={`创建：${fullTime(task.createdAt)}\n更新：${fullTime(task.updatedAt)}`}>
-            {relativeTime(task.updatedAt)}
-          </td>
-          <td className="col-ops" onClick={e => e.stopPropagation()}>
-            <div className="board-row-ops">
-              <button
-                type="button"
-                className="icon-button tiny"
-                title="删除任务"
-                aria-label={`删除 ${titleText}`}
-                onClick={() => perform(() => api.hubDeleteTask(task.id), '任务已删除')}
-              >
-                <Trash2 size={13} />
-              </button>
+            <div className="board-updated-cell">
+              <span>{relativeTime(task.updatedAt)}</span>
+              <span className="board-row-quick" onClick={e => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="board-quick-btn"
+                  title={isExpanded ? '收起详情' : '查看详情'}
+                  aria-label={isExpanded ? `收起 ${titleText} 详情` : `查看 ${titleText} 详情`}
+                  onClick={() => openRowDetail(task)}
+                >
+                  {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </button>
+                <button
+                  type="button"
+                  className="board-quick-btn"
+                  title="更多操作（指派 / 复制 / 删除）"
+                  aria-label={`${titleText} 更多操作`}
+                  onClick={e => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    openContextMenuAt(rect.right - 240, rect.bottom + 4, task);
+                  }}
+                >
+                  <MoreHorizontal size={13} />
+                </button>
+              </span>
             </div>
           </td>
         </tr>
         {isExpanded && (
           <tr className="board-excel-detail-row">
-            <td colSpan={10}>
+            <td colSpan={8}>
               <div className="board-excel-detail">
                 <div className="board-detail-main">
                   <div className="board-detail-block">
-                    <div className="board-goal-head">
-                      <span className="board-detail-label">目标 / 说明</span>
-                      {editingGoalId !== task.id && (
-                        <button
-                          type="button"
-                          className="board-edit-goal-btn"
-                          onClick={() => {
-                            setEditingGoalId(task.id);
-                            setDraftGoalTitle(titleText);
-                            setDraftGoalDesc(cleanBoardText(task.description));
-                          }}
-                        >
-                          <Pencil size={11} aria-hidden="true" />编辑
-                        </button>
-                      )}
-                    </div>
-                    {editingGoalId === task.id ? (
-                      <form className="board-goal-edit-form" onSubmit={e => void handleSaveGoal(e, task)}>
-                        <input
-                          className="board-report-input"
-                          value={draftGoalTitle}
-                          onChange={e => setDraftGoalTitle(e.target.value)}
-                          placeholder="任务目标标题"
-                          maxLength={140}
-                          required
-                        />
-                        <textarea
-                          className="board-report-input board-goal-textarea"
-                          rows={2}
-                          value={draftGoalDesc}
-                          onChange={e => setDraftGoalDesc(e.target.value)}
-                          placeholder="任务目标说明（可选）"
-                          maxLength={4000}
-                        />
-                        <div className="board-goal-edit-actions">
-                          <RuiButton type="button" size="sm" onClick={() => setEditingGoalId(null)}>取消</RuiButton>
-                          <RuiButton type="submit" variant="primary" size="sm" disabled={savingGoal || !draftGoalTitle.trim()}>
-                            <Check size={12} />{savingGoal ? '保存中…' : '保存目标'}
-                          </RuiButton>
-                        </div>
-                      </form>
-                    ) : (
-                      <p>{cleanBoardText(task.description) || titleText}</p>
-                    )}
+                    <span className="board-detail-label">目标 / 说明</span>
+                    <p>{cleanBoardText(task.description) || titleText}</p>
                   </div>
-
-                  <form className="board-report-form" onSubmit={e => void handleSaveReport(e, task)}>
-                    <span className="board-detail-label">记录本次汇报 / 后续任务</span>
-                    <div className="board-report-form-row">
-                      <input
-                        className="board-report-input"
-                        value={draftNote}
-                        onChange={e => setDraftNote(e.target.value)}
-                        placeholder="写下当前完成内容、阶段结论或进度说明…"
-                        maxLength={600}
-                      />
-                      <label className="board-progress-input" title="完成进度百分比">
-                        <span>进度</span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          maxLength={3}
-                          aria-label="完成进度百分比"
-                          value={draftProgress}
-                          onChange={e => setDraftProgress(e.target.value.replace(/\D+/g, '').slice(0, 3))}
-                        />
-                        <span>%</span>
-                      </label>
-                    </div>
-                    <div className="board-report-form-row">
-                      <input
-                        className="board-report-input"
-                        value={draftNext}
-                        onChange={e => setDraftNext(e.target.value)}
-                        placeholder="后续任务 / 下一步安排（可选，例如：补单测 → 交接 Codex）"
-                        maxLength={200}
-                      />
-                      <RuiButton type="submit" variant="primary" size="sm" disabled={savingReport}>
-                        <Check size={13} />{savingReport ? '记录中…' : '保存记录'}
-                      </RuiButton>
-                    </div>
-                  </form>
 
                   <div className="board-detail-block">
                     <span className="board-detail-label board-timeline-label">
@@ -547,7 +480,7 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
                         ))}
                       </ol>
                     ) : (
-                      <p className="board-cell-muted">暂无历史汇报记录，可通过上方表单补充一条。</p>
+                      <p className="board-cell-muted">暂无历史汇报记录，AI 执行后会自动写入。</p>
                     )}
                   </div>
 
@@ -600,7 +533,7 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
                   <RuiButton
                     variant="secondary"
                     size="sm"
-                    onClick={() => perform(() => api.hubDeleteTask(task.id), '任务已删除')}
+                    onClick={() => requestDeleteTask(task)}
                   >
                     <Trash2 size={13} />删除任务
                   </RuiButton>
@@ -666,9 +599,6 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
         <RuiButton variant="secondary" size="sm" onClick={() => perform(() => api.hubClearOffline(), (res: any) => `已清理 ${res?.removed || 0} 个离线工位`)}>
           清理离线
         </RuiButton>
-        <RuiButton variant="primary" size="sm" onClick={() => setCreating(value => !value)}>
-          <Plus size={14} />新建任务
-        </RuiButton>
       </div>
     </div>
 
@@ -679,28 +609,6 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
       <RuiCard className={`board-kpi is-clickable${statusFilter === 'followup' ? ' is-selected' : ''}`} variant="soft" interactive onClick={() => selectFilter(statusFilter === 'followup' ? 'all' : 'followup')}><ArrowRightLeft size={16} /><div><strong>{counts.followup}</strong><span>后续待跟进</span></div></RuiCard>
       <RuiCard className={`board-kpi is-clickable${statusFilter === 'done' ? ' is-selected' : ''}`} variant="soft" interactive onClick={() => selectFilter(statusFilter === 'done' ? 'all' : 'done')}><CheckCircle2 size={16} /><div><strong>{counts.done}</strong><span>已完成任务</span></div></RuiCard>
     </div>
-
-    {creating && <form className="board-create-form" onSubmit={handleCreate}>
-      <div className="board-form-head">
-        <strong>发布新任务到看板</strong>
-        <button type="button" className="icon-button tiny" aria-label="关闭" onClick={() => setCreating(false)}><X size={15} /></button>
-      </div>
-      <div className="board-form-grid">
-        <input value={title} onChange={e => setTitle(e.target.value)} placeholder="目标标题，例如：完成用户鉴权单测" maxLength={140} required autoFocus />
-        <select value={priority} onChange={e => setPriority(e.target.value as any)} aria-label="优先级">
-          <option value="low">低优先级</option>
-          <option value="normal">普通优先级</option>
-          <option value="high">高优先级</option>
-        </select>
-        <input value={handoffTo} onChange={e => setHandoffTo(e.target.value)} placeholder="后续任务 / 下一步安排（可选）" maxLength={200} />
-      </div>
-      <textarea value={description} onChange={e => setDescription(e.target.value)} placeholder="补充目标说明、验收标准或上下文（可选）" rows={2} maxLength={4000} />
-      <input value={targetFiles} onChange={e => setTargetFiles(e.target.value)} placeholder="预计涉及文件（可选，逗号分隔，用于冲突提醒）" />
-      <div className="actions">
-        <RuiButton variant="secondary" size="sm" onClick={() => setCreating(false)} disabled={submitting}>取消</RuiButton>
-        <RuiButton type="submit" variant="primary" size="sm" disabled={submitting}>{submitting ? '发布中…' : '发布任务'}</RuiButton>
-      </div>
-    </form>}
 
     <div className="section-heading"><h2><Radio size={17} /> 在线 Agent 工位</h2></div>
     {visibleAgents.length > 0 ? <div className="board-agents">
@@ -803,12 +711,10 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
               {renderSortTh('title', '目标', 'col-goal')}
               {renderSortTh('progress', '执行进度', 'col-progress')}
               {renderSortTh('status', '阶段', 'col-status')}
-              {renderSortTh('assignee', '负责人', 'col-owner')}
               <th className="col-action">最新汇报记录</th>
               {renderSortTh('followup', '后续任务 / 下一步', 'col-followup')}
               {renderSortTh('workspace', '工作区', 'col-workspace')}
               {renderSortTh('updatedAt', '更新时间', 'col-updated')}
-              <th className="col-ops">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -816,7 +722,7 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
 
             {showDoneGroupHeader && (
               <tr className="board-excel-group-row">
-                <td colSpan={10}>
+                <td colSpan={8}>
                   <button
                     type="button"
                     className="board-group-toggle"
@@ -855,7 +761,7 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
 
             {split.hiddenDoneCount > 0 && split.isDoneExpanded && (
               <tr className="board-excel-more-row">
-                <td colSpan={10}>
+                <td colSpan={8}>
                   <div className="board-more-actions">
                     <button
                       type="button"
@@ -898,14 +804,14 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
 
             {!hasTableRows && (
               <tr>
-                <td colSpan={10} className="board-excel-empty">
+                <td colSpan={8} className="board-excel-empty">
                   {searchQuery.trim()
                     ? `未找到包含「${searchQuery.trim()}」的任务`
                     : statusFilter !== 'all'
                       ? '当前筛选条件下暂无任务'
                       : wsFilter && totalHubTasks > 0
                         ? `当前工作区「${selectedWs?.name || wsFilter}」暂无任务`
-                        : '暂无任务记录，点击右上角「新建任务」或等待 Agent 自动认领汇报'}
+                        : '暂无任务记录，AI 会话运行后会自动登记并汇报进度'}
                 </td>
               </tr>
             )}
@@ -928,11 +834,14 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
                 const descText = cleanBoardText(task.description, task.title);
                 const summaryText = taskProgressSummary(task);
                 const showSummary = summaryText && summaryText !== descText;
-                return <RuiCard key={task.id} className={`board-task-card priority-${task.priority}`} interactive>
+                return <RuiCard
+                  key={task.id}
+                  className={`board-task-card priority-${task.priority}`}
+                  interactive
+                  onContextMenu={e => openContextMenu(e, task)}
+                >
                   <div className="board-task-top">
                     <strong title={task.title}>{task.title}</strong>
-                    <button type="button" className="icon-button tiny" title="删除任务" aria-label={`删除 ${task.title}`}
-                      onClick={() => perform(() => api.hubDeleteTask(task.id), '任务已删除')}><Trash2 size={13} /></button>
                   </div>
                   {descText && <p className="board-task-desc" title={descText}>{descText}</p>}
                   <div className="board-progress-wrap" aria-label={`进度 ${task.progress || 0}%`}>
@@ -970,24 +879,201 @@ export function ProgressBoard({ snapshot, workspace, perform, onClearWorkspace }
       </div>
     )}
 
-    <div className="section-heading"><h2>实时汇报流</h2></div>
-    {visibleReports.length > 0 ? <ol className="board-reports">
-      {visibleReports.slice(0, 30).map((report: any) => <li key={report.id}>
-        <time>{relativeTime(report.createdAt)}</time>
-        <span className={`board-client-pill tiny ${report.client}`}>{report.agentName || clientLabels[report.client] || report.client}</span>
-        <RuiBadge variant={kindBadgeVariant[report.kind] || 'neutral'}>{reportKindLabels[report.kind] || report.kind}</RuiBadge>
-        <span className="board-report-text">{cleanBoardText(report.message)}</span>
-        {typeof report.progress === 'number' && <span className="board-report-pct">{report.progress}%</span>}
-      </li>)}
-    </ol> : <RuiEmpty
-      className="board-empty board-empty--reports"
-      icon="inbox"
-      description={wsFilter && totalHubReports > 0
-        ? `当前工作区「${selectedWs?.name || wsFilter}」暂无进度汇报记录（全部工作区共有 ${totalHubReports} 条记录）。`
-        : '暂无进度汇报记录'}
-      action={wsFilter && totalHubReports > 0 && onClearWorkspace
-        ? <RuiButton variant="secondary" size="sm" onClick={onClearWorkspace}>查看全部工作区</RuiButton>
-        : undefined}
-    />}
+    <div className="section-heading board-reports-heading">
+      <h2>实时汇报流</h2>
+      {visibleReports.length > 0 && (
+        <select
+          className="board-report-filter"
+          aria-label="按任务筛选汇报"
+          value={reportTaskFilter}
+          onChange={e => { setReportTaskFilter(e.target.value); setReportLimit(30); }}
+        >
+          <option value="">全部任务（{visibleReports.length}）</option>
+          {visibleTasks
+            .filter((t: any) => (t.reportCount || 0) > 0)
+            .slice(0, 40)
+            .map((t: any) => (
+              <option key={t.id} value={t.id}>
+                {(cleanBoardText(t.title) || t.title).slice(0, 28)}（{t.reportCount}）
+              </option>
+            ))}
+        </select>
+      )}
+    </div>
+    {(() => {
+      const selectedGroup = reportTaskFilter
+        ? visibleTasks.find((t: any) => t.id === reportTaskFilter)
+        : null;
+      const filterIds = selectedGroup
+        ? new Set(Array.isArray(selectedGroup.mergedIds) ? selectedGroup.mergedIds : [selectedGroup.id])
+        : null;
+      const filteredReports = filterIds
+        ? visibleReports.filter((r: any) => r.taskId && filterIds.has(r.taskId))
+        : visibleReports;
+      const shownReports = filteredReports.slice(0, reportLimit);
+      const remainReports = Math.max(0, filteredReports.length - shownReports.length);
+      if (filteredReports.length === 0) {
+        return <RuiEmpty
+          className="board-empty board-empty--reports"
+          icon="inbox"
+          description={wsFilter && totalHubReports > 0
+            ? `当前工作区「${selectedWs?.name || wsFilter}」暂无进度汇报记录（全部工作区共有 ${totalHubReports} 条记录）。`
+            : '暂无进度汇报记录'}
+          action={wsFilter && totalHubReports > 0 && onClearWorkspace
+            ? <RuiButton variant="secondary" size="sm" onClick={onClearWorkspace}>查看全部工作区</RuiButton>
+            : undefined}
+        />;
+      }
+      return (
+        <>
+          <ol className="board-reports">
+            {shownReports.map((report: any) => <li key={report.id}>
+              <time>{relativeTime(report.createdAt)}</time>
+              <span className={`board-client-pill tiny ${report.client}`}>{report.agentName || clientLabels[report.client] || report.client}</span>
+              <RuiBadge variant={kindBadgeVariant[report.kind] || 'neutral'}>{reportKindLabels[report.kind] || report.kind}</RuiBadge>
+              <span className="board-report-text">{cleanBoardText(report.message)}</span>
+              {typeof report.progress === 'number' && <span className="board-report-pct">{report.progress}%</span>}
+            </li>)}
+          </ol>
+          {remainReports > 0 && (
+            <div className="board-more-actions board-reports-more">
+              <button type="button" className="board-more-btn" onClick={() => setReportLimit(prev => prev + 30)}>
+                加载更多汇报（剩余 {remainReports} 条）
+              </button>
+            </div>
+          )}
+        </>
+      );
+    })()}
+    {ctxMenu && createPortal(
+      <div
+        className="board-ctx-menu"
+        role="menu"
+        aria-label="任务快捷操作"
+        style={{ left: ctxMenu.x, top: ctxMenu.y }}
+        onClick={e => e.stopPropagation()}
+        onContextMenu={e => e.preventDefault()}
+      >
+        <div className="board-ctx-head" title={cleanBoardText(ctxMenu.task.title)}>
+          {cleanBoardText(ctxMenu.task.title) || '未命名任务'}
+        </div>
+        {onAssignTask && (
+          <div className="board-ctx-section">
+            <div className="board-ctx-label"><Send size={11} aria-hidden="true" /> 一键指派给</div>
+            <div className="board-ctx-assign-grid">
+              {ASSIGN_AGENTS.map(item => (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="menuitem"
+                  className="board-ctx-assign-btn"
+                  onClick={() => {
+                    const targetTask = ctxMenu.task;
+                    setCtxMenu(null);
+                    onAssignTask(item.key, targetTask);
+                  }}
+                >
+                  <i style={{ background: item.color }} aria-hidden="true" />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="board-ctx-sep" />
+        {viewMode === 'table' && (
+          <button
+            type="button"
+            role="menuitem"
+            className="board-ctx-item"
+            onClick={() => {
+              const t = ctxMenu.task;
+              setCtxMenu(null);
+              openRowDetail(t);
+            }}
+          >
+            {expandedRowId === ctxMenu.task.id ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span>{expandedRowId === ctxMenu.task.id ? '收起详情' : '展开详情'}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          role="menuitem"
+          className="board-ctx-item"
+          onClick={() => {
+            const t = ctxMenu.task;
+            setCtxMenu(null);
+            const titleText = cleanBoardText(t.title) || t.title || '未命名任务';
+            const summaryText = taskProgressSummary(t);
+            void perform(() => api.copy([
+              `目标：${titleText}`,
+              `进度：${Number(t.progress) || 0}%（${BOARD_STATUS_LABELS[t.status] || t.status}）`,
+              summaryText ? `最新汇报：${summaryText}` : '',
+              t.handoffTo ? `后续任务：${t.handoffTo}` : '',
+            ].filter(Boolean).join('\n')), '任务内容已复制');
+          }}
+        >
+          <Copy size={13} />
+          <span>复制内容</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="board-ctx-item is-danger"
+          onClick={() => {
+            const t = ctxMenu.task;
+            setCtxMenu(null);
+            requestDeleteTask(t);
+          }}
+        >
+          <Trash2 size={13} />
+          <span>{ctxMenu.task.mergedCount > 1 ? `删除任务（含 ${ctxMenu.task.mergedCount} 条合并）` : '删除任务'}</span>
+        </button>
+      </div>,
+      document.querySelector('.app-shell') || document.body,
+    )}
+    {pendingDelete && createPortal(
+      <div className="board-confirm-backdrop" role="presentation" onClick={() => setPendingDelete(null)}>
+        <div
+          className="board-confirm-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="确认删除任务"
+          onClick={e => e.stopPropagation()}
+        >
+          <strong>确认删除以下任务？</strong>
+          <p className="board-confirm-sub">
+            {pendingDelete.mergedCount > 1
+              ? `该行关联 ${pendingDelete.mergedCount} 条同工作区记录，删除后可点左下角「撤销」恢复。`
+              : '删除后关联的汇报记录也会移除，可在提示栏点击「撤销」恢复。'}
+          </p>
+          <ul className="board-confirm-list">
+            <li>
+              <span className="board-confirm-title">{cleanBoardText(pendingDelete.title) || pendingDelete.title}</span>
+              <span className="board-confirm-ws">{workspaceLabel(pendingDelete.workspace)} · {BOARD_STATUS_LABELS[pendingDelete.status] || pendingDelete.status}</span>
+            </li>
+          </ul>
+          <div className="board-confirm-actions">
+            <RuiButton variant="secondary" size="sm" onClick={() => setPendingDelete(null)}>取消</RuiButton>
+            <RuiButton variant="primary" size="sm" onClick={confirmDeleteTask}>
+              <Trash2 size={13} />确认删除
+            </RuiButton>
+          </div>
+        </div>
+      </div>,
+      document.querySelector('.app-shell') || document.body,
+    )}
+    {undoDelete && createPortal(
+      <div className="board-undo-toast" role="status">
+        <span>已删除「{undoDelete.title}」</span>
+        <button type="button" className="board-undo-btn" onClick={handleUndoDelete}>
+          <RotateCcw size={12} />撤销
+        </button>
+        <button type="button" className="board-undo-close" aria-label="关闭提示" onClick={() => setUndoDelete(null)}>
+          <X size={12} />
+        </button>
+      </div>,
+      document.querySelector('.app-shell') || document.body,
+    )}
   </section>;
 }

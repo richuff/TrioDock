@@ -2112,27 +2112,35 @@ main,
 .markdown-file-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
+  gap: 3px;
+  padding: 0 4px;
   margin-inline: 1px;
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
   color: var(--accent);
   text-decoration: none !important;
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-  line-height: 1.4;
-  vertical-align: baseline;
+  font-family: var(--font-sans, inherit);
+  font-size: 0.96em;
+  font-weight: 500;
+  line-height: 1.45;
+  vertical-align: -0.06em;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background 120ms ease, color 120ms ease;
 }
 .markdown-file-link:hover {
-  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: var(--accent);
 }
 .markdown-file-link > svg {
   flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+.file-type-icon {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
 }
 .file-source-tag.from-attachment {
   background: var(--gold-bg, #faf0dd);

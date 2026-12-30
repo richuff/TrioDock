@@ -14,7 +14,7 @@ const allowed = [
   'sshStatus', 'sshStartBackend', 'sshTest', 'sshHealthCheck', 'sshSessionStart', 'sshSessionClose', 'sshExec', 'sshHistory',
   'extensionsSnapshot', 'extensionTogglePlugin', 'extensionCreateSamplePlugin', 'extensionPluginSpec', 'extensionReadSkill', 'extensionSyncMcp',
   'obsidianList', 'obsidianSearch', 'obsidianRead', 'obsidianWrite', 'obsidianOpen',
-  'hubSnapshot', 'hubCheckin', 'hubCreateTask', 'hubClaimTask', 'hubReportProgress', 'hubFinishTask', 'hubUpdateTask', 'hubDeleteTask', 'hubClearOffline',
+  'hubSnapshot', 'hubCheckin', 'hubCreateTask', 'hubClaimTask', 'hubReportProgress', 'hubFinishTask', 'hubUpdateTask', 'hubDeleteTask', 'hubRestoreTask', 'hubClearOffline',
 ];
 
 contextBridge.exposeInMainWorld('triodock', {

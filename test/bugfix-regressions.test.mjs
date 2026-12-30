@@ -422,7 +422,7 @@ test('board-table filters, sorts, merges duplicates, collapses done rows, and ex
     { id: 't1', title: '修复登录', status: 'in_progress', priority: 'high', progress: 60, assigneeName: 'Codex', handoffTo: '补单测', workspace: 'D:\\Mygit\\app', updatedAt: '2026-12-28T01:00:00Z' },
     { id: 't2', title: '接口超时', status: 'failed', priority: 'normal', progress: 30, assigneeName: 'OpenCode', workspace: 'D:\\Mygit\\api', updatedAt: '2026-12-28T02:00:00Z' },
     { id: 'dup-a', title: '帮我卸载一下本机的comfyUI', status: 'done', priority: 'normal', progress: 100, assigneeName: 'CodeBuddy', workspace: 'D:\\Mygit', updatedAt: '2026-12-27T06:00:00Z' },
-    { id: 'dup-b', title: '帮我卸载一下本机的comfyUI', status: 'done', priority: 'normal', progress: 100, assigneeName: 'OpenCode', workspace: 'D:\\Myscript', updatedAt: '2026-12-28T01:00:00Z' },
+    { id: 'dup-b', title: '帮我卸载一下本机的comfyUI', status: 'done', priority: 'normal', progress: 100, assigneeName: 'OpenCode', workspace: 'D:\\Mygit', updatedAt: '2026-12-28T01:00:00Z' },
     ...Array.from({ length: 7 }, (_, i) => ({
       id: `d${i}`,
       title: `已完成任务 ${i}`,
@@ -444,6 +444,29 @@ test('board-table filters, sorts, merges duplicates, collapses done rows, and ex
   const comfy = merged.find(t => t.title === '帮我卸载一下本机的comfyUI');
   assert.equal(comfy.mergedCount, 2);
   assert.equal(comfy.reportCount, 2);
+
+  // Cross-workspace same-title tasks MUST remain distinct and only get a non-destructive hint
+  const crossWs = mergeDuplicateBoardTasks([
+    { id: 'c1', title: '帮我查一下MyScript的TickDock的bug和可以优化的项', description: '', workspace: 'D:\\Mygit', status: 'in_progress', progress: 35, updatedAt: '2026-12-30T07:00:00Z' },
+    { id: 'c2', title: '排查 MyScript/TrioDock 的 Bug 与优化项', description: '帮我查一下MyScript的TickDock的bug和可以优化的项', workspace: 'D:\\Myscript', status: 'failed', progress: 35, updatedAt: '2026-12-29T17:00:00Z' },
+  ], []);
+  assert.equal(crossWs.length, 2);
+  assert.equal(crossWs[0].possibleDuplicate, true);
+  assert.equal(crossWs[1].possibleDuplicate, true);
+
+  // Same-workspace raw-prompt title + AI-summarized twin DO merge cleanly
+  const sameWsMerged = mergeDuplicateBoardTasks([
+    { id: 's1', title: '帮我查一下MyScript的TickDock的bug和可以优化的项', description: '', workspace: 'D:\\Myscript', status: 'in_progress', progress: 35, updatedAt: '2026-12-30T07:00:00Z' },
+    { id: 's2', title: '排查 MyScript/TrioDock 的 Bug 与优化项', description: '帮我查一下MyScript的TickDock的bug和可以优化的项', workspace: 'D:\\Myscript', status: 'failed', progress: 35, updatedAt: '2026-12-29T17:00:00Z' },
+  ], [
+    { id: 'sr1', taskId: 's1', message: '已开始执行', progress: 35, createdAt: '2026-12-30T07:00:00Z' },
+    { id: 'sr2', taskId: 's2', message: '429 rate limit', progress: 35, createdAt: '2026-12-29T17:00:00Z' },
+  ]);
+  assert.equal(sameWsMerged.length, 1);
+  assert.equal(sameWsMerged[0].title, '排查 MyScript/TrioDock 的 Bug 与优化项');
+  assert.equal(sameWsMerged[0].status, 'in_progress');
+  assert.equal(sameWsMerged[0].mergedCount, 2);
+  assert.equal(sameWsMerged[0].reportCount, 2);
 
   const counts = computeBoardCounts(merged);
   assert.equal(counts.all, 10);
@@ -478,22 +501,59 @@ test('board-table filters, sorts, merges duplicates, collapses done rows, and ex
   assert.ok(csv.includes('"含""引号"",标题"'));
 });
 
-test('ProgressHub.deduplicateTasks merges duplicate goals and preserves reports; syncJob records progress changes', () => {
+test('ProgressHub.deduplicateTasks preserves distinct cross-project tasks; boundary matching, active stats, status/progress, and restore work', () => {
   const dir = mkdtempSync(join(tmpdir(), 'triodock-hub-dedup-'));
   const store = new Store(join(dir, 'triodock.sqlite'));
   try {
     const hub = new ProgressHub(store);
+    // P0: Same title across different workspaces must NOT be destructively merged
     hub.syncJob({ id: 'job-1', agent: 'codebuddy', title: '清理本机无用缓存文件并释放空间', prompt: 'p1', cwd: 'D:\\Mygit', state: 'running', created: '2026-12-27T01:00:00Z' }, '开始扫描');
-    hub.syncJob({ id: 'job-1', agent: 'codebuddy', title: '清理本机无用缓存文件并释放空间', prompt: 'p1', cwd: 'D:\\Mygit', state: 'running', created: '2026-12-27T01:00:00Z' }, '已扫描 12 GB');
     hub.syncJob({ id: 'job-2', agent: 'opencode', title: '清理本机无用缓存文件并释放空间', prompt: 'p2', cwd: 'D:\\Myscript', state: 'done', output: '共释放 12 GB', created: '2026-12-27T02:00:00Z' }, '完成');
-    // Retry that fails must NOT downgrade an already-done task from 100%
-    hub.syncJob({ id: 'job-3', agent: 'opencode', title: '清理本机无用缓存文件并释放空间', prompt: 'p3', cwd: 'D:\\Myscript', state: 'failed', error: '额度不足', created: '2026-12-27T03:00:00Z' }, '重试中断');
+    assert.equal(hub.deduplicateTasks().merged, 0);
+    assert.equal(hub.snapshot().tasks.length, 2);
 
-    const snap = hub.snapshot();
-    assert.equal(snap.tasks.length, 1);
-    assert.equal(snap.tasks[0].status, 'done');
-    assert.equal(snap.tasks[0].progress, 100);
-    assert.ok(snap.reports.length >= 4);
+    // P1: Workspace path boundary matching must exclude sibling prefixes (app-old)
+    hub.createTask({ title: 'app task', workspace: 'D:/projects/app' });
+    hub.createTask({ title: 'app sub task', workspace: 'D:/projects/app/web' });
+    hub.createTask({ title: 'app-old task', workspace: 'D:/projects/app-old' });
+    const appList = hub.listTasks({ workspace: 'D:/projects/app', includeDone: true });
+    assert.deepEqual(appList.map(t => t.title).sort(), ['app sub task', 'app task']);
+    const appSnap = hub.snapshot('D:/projects/app');
+    assert.deepEqual(appSnap.tasks.map(t => t.title).sort(), ['app sub task', 'app task']);
+
+    // P2: Unified status <-> progress rules
+    const doneCreated = hub.createTask({ title: '直接已完成', status: 'done', workspace: 'D:/projects/app' });
+    assert.equal(doneCreated.progress, 100);
+    const reopened = hub.updateTask({ taskId: doneCreated.id, status: 'todo' });
+    assert.equal(reopened.progress, 0);
+    const finishedAgain = hub.updateTask({ taskId: doneCreated.id, status: 'done' });
+    assert.equal(finishedAgain.progress, 100);
+
+    // Delete & restore preserves exact ID and reports
+    const deleted = hub.deleteTask(doneCreated.id);
+    assert.equal(deleted.deleted, true);
+    assert.ok(deleted.backup);
+    assert.equal(hub.snapshot('D:/projects/app').tasks.some(t => t.id === doneCreated.id), false);
+    const restored = hub.restoreTask(deleted.backup);
+    assert.equal(restored.id, doneCreated.id);
+    assert.equal(hub.snapshot('D:/projects/app').tasks.some(t => t.id === doneCreated.id), true);
+
+    // P1: Old in_progress task must never vanish behind >300 newer done tasks
+    const oldActive = hub.createTask({ title: '古老进行中任务', status: 'in_progress', workspace: 'D:/projects/busy' });
+    store.db.prepare('UPDATE hub_tasks SET updated_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', oldActive.id);
+    const insertDone = store.db.prepare(`
+      INSERT INTO hub_tasks (id, title, description, workspace, status, priority, progress, target_files, artifacts, summary, current_action, created_by, created_at, updated_at)
+      VALUES (?, ?, '', 'D:/projects/busy', 'done', 'normal', 100, '[]', '[]', '', '', 'user', ?, ?)
+    `);
+    for (let i = 0; i < 310; i++) {
+      const ts = new Date(Date.UTC(2026, 11, 29, 0, Math.floor(i / 60), i % 60)).toISOString();
+      insertDone.run(`done-${i}`, `完成历史 ${i}`, ts, ts);
+    }
+    const busySnap = hub.snapshot('D:/projects/busy');
+    assert.equal(busySnap.stats.activeTasks, 1);
+    assert.equal(busySnap.stats.doneTasks, 310);
+    assert.ok(busySnap.tasks.some(t => t.id === oldActive.id));
+    assert.ok(hub.snapshot('D:/projects/busy', { search: '古老进行中' }).tasks.some(t => t.id === oldActive.id));
   } finally {
     store.db.close();
     rmSync(dir, { recursive: true, force: true });

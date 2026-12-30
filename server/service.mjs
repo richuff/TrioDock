@@ -1545,7 +1545,7 @@ export function createTrioDockService({
       ...(codexProfile ? { codexProfile } : {}),
     }),
     // Multi-agent Progress Hub RPCs
-    hubSnapshot: workspaceFilter => hub.snapshot(workspaceFilter),
+    hubSnapshot: (workspaceFilter, options) => hub.snapshot(workspaceFilter, options),
     hubCheckin: input => hub.checkin({ agent: 'user' }, input),
     hubCreateTask: input => hub.createTask(input),
     hubClaimTask: input => hub.claimTask({ agent: 'user' }, input),
@@ -1553,6 +1553,7 @@ export function createTrioDockService({
     hubFinishTask: input => hub.finishTask({ agent: 'user' }, input),
     hubUpdateTask: input => hub.updateTask(input),
     hubDeleteTask: taskId => hub.deleteTask(taskId),
+    hubRestoreTask: backup => hub.restoreTask(backup),
     hubClearOffline: () => hub.clearOfflineAgents(),
     // agy-ssh-desktop bridge RPCs
     sshStatus: () => sshBridge.status(),
