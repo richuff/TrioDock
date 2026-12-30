@@ -896,6 +896,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
 .agy-eng-codex { background: light-dark(rgba(59, 130, 246, 0.13), rgba(130, 160, 245, 0.22)); color: light-dark(#2457b8, #b0c9ff); }
 .agy-eng-opencode { background: light-dark(rgba(16, 185, 129, 0.13), rgba(114, 206, 152, 0.22)); color: light-dark(#0f7252, #9be4bb); }
 .agy-eng-codebuddy { background: light-dark(rgba(6, 182, 212, 0.13), rgba(78, 210, 190, 0.22)); color: light-dark(#0f6d7c, #8be8dc); }
+.agy-eng-deepseek { background: light-dark(rgba(194, 120, 28, 0.14), rgba(232, 168, 68, 0.22)); color: light-dark(#9a5b0c, #f8d89c); }
 .agy-sc-m { display: flex; align-items: center; gap: 14px; }
 .agy-sc-m .agy-dn-v { font-size: 12px; }
 .agy-sc-m .agy-dn-l { font-size: 9px; }

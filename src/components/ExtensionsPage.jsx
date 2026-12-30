@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Blocks,
   BookOpen,
   Check,
+  CheckCircle2,
   ChevronRight,
+  Copy,
   Edit3,
   ExternalLink,
+  FileCode2,
   FileText,
   Folder,
   FolderOpen,
@@ -18,6 +22,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { api } from '../client/api';
 import { RenderedMarkdown } from './RenderedMarkdown';
 
@@ -30,13 +35,25 @@ const CLI_CLIENTS = [
 
 const SOURCE_LABELS = {
   all: '全部',
-  plugin: '插件',
+  triodock: 'TrioDock',
+  plugin: 'Antigravity',
   builtin: '内置',
   claude: 'Claude',
   codex: 'Codex',
   agents: 'Agents',
   codebuddy: 'CodeBuddy',
 };
+
+const PLUGIN_SOURCE_LABELS = {
+  triodock: 'TrioDock',
+  antigravity: 'Antigravity',
+  obsidian: 'Obsidian',
+  all: '全部',
+};
+
+function pluginPortalTarget() {
+  return (typeof document !== 'undefined' && document.querySelector('.app-shell')) || document.body;
+}
 
 export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
   const [tab, setTab] = useState(initialTab);
@@ -45,10 +62,15 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState('');
   const [query, setQuery] = useState('');
+  const [pluginSource, setPluginSource] = useState('triodock');
   const [skillSource, setSkillSource] = useState('all');
   const [selectedSkill, setSelectedSkill] = useState(null);
   const [skillContent, setSkillContent] = useState('');
   const [skillLoading, setSkillLoading] = useState(false);
+  const [specOpen, setSpecOpen] = useState(false);
+  const [specContent, setSpecContent] = useState('');
+  const [specLoading, setSpecLoading] = useState(false);
+  const [creatingSample, setCreatingSample] = useState(false);
 
   // Obsidian vault state
   const [vaultCwd, setVaultCwd] = useState('');
@@ -203,11 +225,52 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
     return items.filter(m => m.name.toLocaleLowerCase().includes(q) || (m.summary || '').toLocaleLowerCase().includes(q));
   }, [data?.mcp, q]);
 
+  const handleOpenSpec = async () => {
+    setSpecOpen(true);
+    if (specContent) return;
+    setSpecLoading(true);
+    try {
+      const res = await api.extensionPluginSpec();
+      setSpecContent(res?.content || '');
+    } catch (err) {
+      setSpecContent(`无法读取接入规范：${err?.message || '未知错误'}`);
+    } finally {
+      setSpecLoading(false);
+    }
+  };
+
+  const handleTogglePlugin = async (plugin) => {
+    setError('');
+    try {
+      const next = await api.extensionTogglePlugin(plugin.rawId || plugin.id, !plugin.enabled);
+      setData(next);
+      notify(`${plugin.name} 已${plugin.enabled ? '停用' : '启用'}`);
+    } catch (err) {
+      setError(err?.message || '切换插件状态失败');
+    }
+  };
+
+  const handleCreateSample = async () => {
+    setCreatingSample(true);
+    setError('');
+    try {
+      const res = await api.extensionCreateSamplePlugin();
+      if (res?.snapshot) setData(res.snapshot);
+      setPluginSource('triodock');
+      notify('已创建示例插件 hello-triodock');
+    } catch (err) {
+      setError(err?.message || '创建示例插件失败');
+    } finally {
+      setCreatingSample(false);
+    }
+  };
+
   const pluginList = useMemo(() => {
-    const items = data?.plugins || [];
+    let items = data?.plugins || [];
+    if (pluginSource !== 'all') items = items.filter(p => p.source === pluginSource);
     if (!q) return items;
-    return items.filter(p => p.name.toLocaleLowerCase().includes(q) || (p.description || '').toLocaleLowerCase().includes(q) || p.source.includes(q));
-  }, [data?.plugins, q]);
+    return items.filter(p => p.name.toLocaleLowerCase().includes(q) || (p.description || '').toLocaleLowerCase().includes(q) || (p.rawId || '').toLocaleLowerCase().includes(q) || p.source.includes(q));
+  }, [data?.plugins, pluginSource, q]);
 
   const skillList = useMemo(() => {
     let items = data?.skills || [];
@@ -348,31 +411,125 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
       )}
 
       {tab === 'plugins' && (
-        <div className="ext-plugin-grid">
-          {pluginList.map(p => (
-            <div key={p.id} className="ext-plugin-card">
-              <div className="ext-plugin-head">
-                <div>
-                  <strong>{p.name}</strong>
-                  {p.version && <span className="ext-version">v{p.version}</span>}
-                </div>
-                <span className={`ext-source-badge is-${p.source}`}>{p.source === 'obsidian' ? 'Obsidian' : 'Antigravity'}</span>
-              </div>
-              <p className="ext-plugin-desc">{p.description || '本地已安装插件'}</p>
-              <div className="ext-plugin-foot">
-                <div className="ext-plugin-tags">
-                  {p.skillCount > 0 && <span className="ext-mini-tag">{p.skillCount} Skill</span>}
-                  {p.hasMcp && <span className="ext-mini-tag is-accent">MCP</span>}
-                  {p.hasRules && <span className="ext-mini-tag">Rules</span>}
-                </div>
-                <button type="button" className="ext-link-btn" onClick={() => api.openPath(p.path)}>
-                  <FolderOpen size={12} />
-                  <span>打开目录</span>
+        <div className="ext-plugins-view">
+          <div className="ext-plugin-toolbar">
+            <div className="ext-filter-row">
+              {[
+                ['triodock', data?.counts?.plugins ?? 0],
+                ['antigravity', data?.counts?.antigravityPlugins ?? 0],
+                ['obsidian', data?.counts?.obsidianPlugins ?? 0],
+                ['all', (data?.counts?.plugins ?? 0) + (data?.counts?.externalPlugins ?? 0)],
+              ].map(([src, cnt]) => (
+                <button
+                  key={src}
+                  type="button"
+                  className={`ext-chip${pluginSource === src ? ' is-active' : ''}`}
+                  onClick={() => setPluginSource(src)}
+                >
+                  {PLUGIN_SOURCE_LABELS[src]} ({cnt})
                 </button>
-              </div>
+              ))}
             </div>
-          ))}
-          {pluginList.length === 0 && <div className="empty">暂无匹配的插件</div>}
+            <div className="ext-head-actions">
+              <button type="button" className="button" onClick={handleOpenSpec}>
+                <FileCode2 size={13} />
+                <span>接入规范</span>
+              </button>
+              <button type="button" className="button" disabled={creatingSample} onClick={handleCreateSample}>
+                {creatingSample ? <Loader2 size={13} className="spin" /> : <Plus size={13} />}
+                <span>创建示例插件</span>
+              </button>
+              {data?.triodockPluginsDir && (
+                <button type="button" className="button" onClick={() => api.openPath(data.triodockPluginsDir)}>
+                  <FolderOpen size={13} />
+                  <span>打开插件目录</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {pluginSource === 'triodock' && data?.triodockPluginsDir && (
+            <div className="ext-plugin-dir-bar">
+              <span>TrioDock 插件目录：</span>
+              <code>{data.triodockPluginsDir}</code>
+            </div>
+          )}
+
+          {pluginSource !== 'triodock' && (
+            <div className="ext-plugin-dir-bar">
+              <span>外部插件（Antigravity / Obsidian）仅作只读展示，不计入 TrioDock 插件数量。</span>
+            </div>
+          )}
+
+          <div className="ext-plugin-grid">
+            {pluginList.map(p => {
+              const isTd = p.source === 'triodock';
+              return (
+                <div key={p.id} className={`ext-plugin-card${isTd && !p.enabled ? ' is-disabled' : ''}`}>
+                  <div className="ext-plugin-head">
+                    <div>
+                      <strong>{p.name}</strong>
+                      {p.version && <span className="ext-version">v{p.version}</span>}
+                    </div>
+                    <span className={`ext-source-badge is-${p.source}`}>
+                      {PLUGIN_SOURCE_LABELS[p.source] || p.source}
+                    </span>
+                  </div>
+                  <p className="ext-plugin-desc">{p.description || (isTd ? 'TrioDock 本地插件' : '本地已安装插件')}</p>
+                  {isTd && !p.valid && Array.isArray(p.issues) && p.issues.length > 0 && (
+                    <div className="ext-plugin-issues" role="alert">
+                      <AlertTriangle size={12} />
+                      <span>{p.issues[0]}</span>
+                    </div>
+                  )}
+                  <div className="ext-plugin-foot">
+                    <div className="ext-plugin-tags">
+                      {isTd && p.valid && <span className="ext-mini-tag is-ok"><CheckCircle2 size={10} /> 已校验</span>}
+                      {p.skillCount > 0 && <span className="ext-mini-tag">{p.skillCount} Skill</span>}
+                      {p.hasMcp && <span className="ext-mini-tag is-accent">MCP</span>}
+                      {p.hasRules && <span className="ext-mini-tag">Rules</span>}
+                      {p.hasPrompts && <span className="ext-mini-tag">Prompts</span>}
+                    </div>
+                    <div className="ext-head-actions">
+                      {isTd && (
+                        <button
+                          type="button"
+                          className={`ext-toggle-btn${p.enabled ? ' is-on' : ''}`}
+                          onClick={() => handleTogglePlugin(p)}
+                          title={p.enabled ? '停用插件' : '启用插件'}
+                        >
+                          {p.enabled ? '已启用' : '已停用'}
+                        </button>
+                      )}
+                      <button type="button" className="ext-link-btn" onClick={() => api.openPath(p.path)}>
+                        <FolderOpen size={12} />
+                        <span>打开目录</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            {pluginList.length === 0 && (
+              <div className="ext-plugin-empty">
+                {pluginSource === 'triodock' ? (
+                  <>
+                    <Blocks size={22} />
+                    <div>
+                      <strong>尚未安装 TrioDock 原生插件</strong>
+                      <p>将符合规范的插件目录（含 <code>plugin.json</code>）放入插件目录，或点击「创建示例插件」一键生成模板体验。Antigravity 与 Obsidian 插件已隔离到上方外部筛选中。</p>
+                    </div>
+                    <div className="ext-head-actions">
+                      <button type="button" className="button" onClick={handleOpenSpec}>查看接入规范</button>
+                      <button type="button" className="button" disabled={creatingSample} onClick={handleCreateSample}>创建示例插件</button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="empty">暂无匹配的插件</div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -380,7 +537,7 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
         <div className="ext-skills-layout">
           <div className="ext-skills-main">
             <div className="ext-filter-row">
-              {['all', 'plugin', 'builtin', 'claude', 'codex'].map(src => (
+              {['all', 'triodock', 'plugin', 'builtin', 'claude', 'codex'].map(src => (
                 <button
                   key={src}
                   type="button"
@@ -625,6 +782,45 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
             </div>
           </div>
         </div>
+      )}
+      {specOpen && createPortal(
+        <div className="dsh-modal-backdrop is-outer" role="presentation" onClick={e => { if (e.target === e.currentTarget) setSpecOpen(false); }}>
+          <div className="dsh-modal is-wide" role="dialog" aria-modal="true" aria-label="TrioDock 插件接入规范">
+            <div className="dsh-modal-head">
+              <div>
+                <h3>TrioDock 插件接入规范（v1）</h3>
+                <p className="muted small-text">文档路径：<code>docs/plugin-spec.md</code></p>
+              </div>
+              <div className="ext-head-actions">
+                {specContent && (
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => {
+                      void api.copy(specContent).then(() => notify('已复制插件接入规范')).catch(() => {});
+                    }}
+                  >
+                    <Copy size={13} />
+                    <span>复制规范</span>
+                  </button>
+                )}
+                <button type="button" className="icon-button" aria-label="关闭" onClick={() => setSpecOpen(false)}>
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <div className="dsh-modal-body">
+              {specLoading ? (
+                <div className="empty"><Loader2 size={16} className="spin" /> 正在加载规范…</div>
+              ) : (
+                <div className="prose ext-spec-prose">
+                  <RenderedMarkdown>{specContent}</RenderedMarkdown>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>,
+        pluginPortalTarget(),
       )}
     </section>
   );

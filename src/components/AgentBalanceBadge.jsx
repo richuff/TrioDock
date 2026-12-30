@@ -21,6 +21,7 @@ const dotMap = {
 const sourceBadge = {
   'bigmodel-coding-plan': { label: '官方配额', variant: 'brand' },
   'codex-rollout': { label: '官方快照', variant: 'brand' },
+  'codex-provider': { label: '自定义中转', variant: 'neutral' },
   'agy-cli': { label: '官方配额', variant: 'brand' },
   'agy-ls': { label: '官方配额', variant: 'brand' },
   'codebuddy-billing': { label: '官方积分', variant: 'success' },

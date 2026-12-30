@@ -1,9 +1,10 @@
 import React, { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Code2, Copy, CornerDownLeft, Eye, FileText, Image as ImageIcon, MessageSquareQuote, WrapText } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Code2, Copy, CornerDownLeft, Download, Eye, FileText, Image as ImageIcon, MessageSquareQuote, WrapText } from 'lucide-react';
 import { api, isDesktop } from '../client/api';
 import { repairMarkdownTables } from '../state/markdown-tables';
+import { extractTableRows, formatTableCsv, formatTableTsv, inferSnippetExtension } from '../state/markdown-export';
 import { parseMarkdownFileHref, safeMarkdownUrl } from '../state/file-links';
 
 function MermaidDiagram({ source }) {
@@ -53,9 +54,26 @@ function MermaidDiagram({ source }) {
   </figure>;
 }
 
+const COLLAPSE_LINE_THRESHOLD = 18;
+
+function triggerTextDownload(filename, content, mime = 'text/plain;charset=utf-8') {
+  try {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch { /* ignore download errors */ }
+}
+
 function MarkdownPre({ node, children, diagrams = true, ...props }) {
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const timerRef = useRef(null);
   useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
   const code = node?.children[0];
@@ -65,6 +83,8 @@ function MarkdownPre({ node, children, diagrams = true, ...props }) {
   const source = code?.tagName === 'code'
     ? code.children.map(part => part.type === 'text' ? part.value : '').join('').trimEnd()
     : '';
+  const lineCount = source ? source.split(/\r?\n/).length : 0;
+  const canCollapse = lineCount >= COLLAPSE_LINE_THRESHOLD;
   if (diagrams && lang === 'mermaid' && source) {
     return <MermaidDiagram key={source} source={source} />;
   }
@@ -75,6 +95,12 @@ function MarkdownPre({ node, children, diagrams = true, ...props }) {
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => setCopied(false), 1500);
     }).catch(() => {});
+  };
+  const handleDownload = () => {
+    if (!source) return;
+    const ext = inferSnippetExtension(lang);
+    const filename = ext === 'Dockerfile' ? 'Dockerfile' : `snippet.${ext}`;
+    triggerTextDownload(filename, source + '\n');
   };
   const handleInsert = () => {
     if (!source) return;
@@ -102,9 +128,23 @@ function MarkdownPre({ node, children, diagrams = true, ...props }) {
   };
   if (!source) return <pre {...props}>{children}</pre>;
   return (
-    <div className={`markdown-code-block${wrapped ? ' is-wrapped' : ''}`}>
+    <div className={`markdown-code-block${wrapped ? ' is-wrapped' : ''}${collapsed ? ' is-collapsed' : ''}`}>
       <div className="markdown-code-head">
-        <span>{lang || 'text'}</span>
+        <span className="markdown-code-lang">
+          {canCollapse && (
+            <button
+              type="button"
+              className="markdown-code-copy"
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? '展开代码' : '收起代码'}
+              onClick={() => setCollapsed(v => !v)}
+            >
+              {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            </button>
+          )}
+          <span>{lang || 'text'}</span>
+          {lineCount >= 2 && <span className="markdown-code-lines">· {lineCount} 行</span>}
+        </span>
         <div className="markdown-code-actions">
           {canPreview && (
             <button
@@ -145,12 +185,27 @@ function MarkdownPre({ node, children, diagrams = true, ...props }) {
           >
             <CornerDownLeft size={12} />引用
           </button>
+          <button
+            type="button"
+            className="markdown-code-copy"
+            aria-label="下载代码片段"
+            title="下载为本地文件"
+            onClick={handleDownload}
+          >
+            <Download size={12} />下载
+          </button>
           <button type="button" className="markdown-code-copy" aria-label={copied ? '已复制代码' : '复制代码'} onClick={handleCopy}>
             {copied ? <><Check size={12} />已复制</> : <><Copy size={12} />复制</>}
           </button>
         </div>
       </div>
-      <pre {...props}>{children}</pre>
+      {collapsed ? (
+        <button type="button" className="markdown-code-collapsed-note" onClick={() => setCollapsed(false)}>
+          已收起 {lineCount} 行代码，点击展开
+        </button>
+      ) : (
+        <pre {...props}>{children}</pre>
+      )}
     </div>
   );
 }
@@ -160,9 +215,44 @@ function StreamingPre(props) {
 }
 
 function MarkdownTable({ node, children, ...props }) {
-  return <div className="markdown-table-scroll" tabIndex={0} role="region" aria-label="表格">
-    <table {...props}>{children}</table>
-  </div>;
+  const tableRef = useRef(null);
+  const [copiedTsv, setCopiedTsv] = useState(false);
+  const timerRef = useRef(null);
+  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
+
+  const handleCopyTsv = () => {
+    const rows = extractTableRows(tableRef.current);
+    const tsv = formatTableTsv(rows);
+    if (!tsv) return;
+    void api.copy(tsv).then(() => {
+      setCopiedTsv(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopiedTsv(false), 1500);
+    }).catch(() => {});
+  };
+
+  const handleDownloadCsv = () => {
+    const rows = extractTableRows(tableRef.current);
+    const csv = formatTableCsv(rows);
+    if (!csv) return;
+    triggerTextDownload('table.csv', csv, 'text/csv;charset=utf-8');
+  };
+
+  return (
+    <div className="markdown-table-wrap">
+      <div className="markdown-table-bar">
+        <button type="button" className="markdown-table-btn" onClick={handleCopyTsv} title="复制为 TSV，可直接粘贴到 Excel / 飞书 / WPS">
+          {copiedTsv ? <><Check size={11} />已复制</> : <><Copy size={11} />复制表格</>}
+        </button>
+        <button type="button" className="markdown-table-btn" onClick={handleDownloadCsv} title="导出为 UTF-8 CSV 文件">
+          <Download size={11} />CSV
+        </button>
+      </div>
+      <div className="markdown-table-scroll" tabIndex={0} role="region" aria-label="表格">
+        <table ref={tableRef} {...props}>{children}</table>
+      </div>
+    </div>
+  );
 }
 
 function fileLinkIcon(path) {

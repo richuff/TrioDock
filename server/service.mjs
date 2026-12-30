@@ -18,6 +18,16 @@ import {
   testClaudeProviderConnection,
 } from '../desktop/claude-providers.mjs';
 import {
+  deleteCodexProvider,
+  getCodexProvidersSnapshot,
+  importCodexProvidersFromHome,
+  resolveActiveCodexProvider,
+  saveCodexProvider,
+  setActiveCodexProvider,
+  syncCodexRunnerConfig,
+  testCodexProviderConnection,
+} from '../desktop/codex-providers.mjs';
+import {
   deleteDeepSeekProvider,
   fetchDeepSeekProviderModels,
   getDeepSeekProvidersSnapshot,
@@ -69,7 +79,7 @@ export function createTrioDockService({
 
   const events = new EventEmitter();
   const sshBridge = createSshBridge();
-  const extensionsHub = createExtensionsHub({ homeDir: nativeHistoryHome });
+  const extensionsHub = createExtensionsHub({ homeDir: nativeHistoryHome, dataDir, env });
   const connections = {};
   const taskTokens = new Map();
   let commands = {};
@@ -111,6 +121,7 @@ export function createTrioDockService({
     env,
     getCommands: () => commands,
     getCodexProfile: () => codexProfile,
+    getCodexProvider: () => (commands.codex ? resolveActiveCodexProvider(store, platform.secretBox) : null),
     skipCli: Boolean(env.TRIODOCK_NATIVE_HISTORY_HOME),
   });
   const workspaceFileCache = new Map();
@@ -424,6 +435,8 @@ export function createTrioDockService({
           },
         }
       : rawPrefs;
+    const activeCodexProvider = commands.codex ? resolveActiveCodexProvider(store, platform.secretBox) : null;
+    const codexEffectiveReady = Boolean(commands.codex && (codexReady || activeCodexProvider));
     return {
       mode,
       serverInfo: {
@@ -445,7 +458,7 @@ export function createTrioDockService({
       claudeImportedProjects: store.get('claudeImportedProjects', []),
       modelCatalogs: {
         claude: modelCatalog.snapshot('claude', commands.claude),
-        codex: modelCatalog.snapshot('codex', codexReady && !signIn && commands.codex),
+        codex: modelCatalog.snapshot('codex', codexEffectiveReady && !signIn && commands.codex),
         antigravity: agyCatalog,
         opencode: modelCatalog.snapshot('opencode', commands.opencode),
         codebuddy: modelCatalog.snapshot('codebuddy', commands.codebuddy),
@@ -466,7 +479,12 @@ export function createTrioDockService({
             activeProviderName: activeCp?.displayName || '',
           };
         })() : {}),
-        automatic: agent === 'codex' ? codexReady : agent === 'claude' ? Boolean(commands.claude) : Boolean(commands[agent]),
+        ...(agent === 'codex' ? {
+          oauthReady: codexReady,
+          activeProviderId: activeCodexProvider?.id || '',
+          activeProviderName: activeCodexProvider?.displayName || '',
+        } : {}),
+        automatic: agent === 'codex' ? codexEffectiveReady : agent === 'claude' ? Boolean(commands.claude) : Boolean(commands[agent]),
       }])),
     };
   }
@@ -638,8 +656,10 @@ export function createTrioDockService({
       return buildRemoteStatus();
     },
     discover: async () => {
+      for (const a of agents) delete connections[a];
       await discover();
       if (!closed && commands.claude) void handlers.claudeModels(true).catch(() => {});
+      if (!closed && commands.codex) void handlers.codexModels(true).catch(() => {});
       if (!closed && commands.codebuddy) void handlers.codebuddyModels(true).catch(() => {});
       if (!closed && commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
       void configureNativeMcp().catch(err => console.warn('MCP registration:', err.message));
@@ -734,7 +754,10 @@ export function createTrioDockService({
             detail = `已就绪（ACP 自定义供应商 ${acpCount} 个${unsynced ? `，另有 ${unsynced} 个 Web 供应商待同步` : ''}${defTxt}）。`;
           }
           if (agent === 'codex') {
-            detail = codexReady ? 'TrioDock 独立 CLI 已登录。' : '检测到 CLI，请先登录 TrioDock 的独立执行器。';
+            const activeCodex = resolveActiveCodexProvider(store, platform.secretBox);
+            detail = activeCodex
+              ? `已就绪（当前供应商：${activeCodex.displayName}）。`
+              : (codexReady ? 'TrioDock 独立 CLI 已登录。' : '检测到 CLI，请先登录或切换供应商。');
           }
           connections[agent] = { ok: true, text: `${version} ${detail}` };
           void refreshNativeHistory();
@@ -819,6 +842,15 @@ export function createTrioDockService({
     },
     pickExecutable: async (value, explicitPath) => {
       const agent = agentId.parse(value);
+      if (explicitPath === '') {
+        const complete = { ...chosen() };
+        delete complete[agent];
+        store.set('executables', complete);
+        delete connections[agent];
+        modelCatalog.invalidate(agent);
+        await discover();
+        return;
+      }
       let filePath = explicitPath ? z.string().trim().min(1).max(1000).parse(explicitPath) : null;
       if (!filePath) {
         if (!platform.pickFiles) throw new Error('网页端请填写可执行文件路径');
@@ -862,7 +894,7 @@ export function createTrioDockService({
         lastPage: prefPage,
         lastWorkspace: z.string().max(120),
         sidebarCollapsed: z.boolean(),
-        composerModel: z.object({ agent: agentId, modelId: z.string().max(160), effort: z.string().max(32) }),
+        composerModel: z.object({ agent: agentId, modelId: z.string().max(160), effort: z.string().max(32), serviceTier: z.enum(['default', 'fast']).optional() }),
         composerPermission: z.object({
           agent: agentId,
           write: z.boolean().optional(),
@@ -1118,9 +1150,91 @@ export function createTrioDockService({
     terminal: (jobId, action) => scheduler.terminal(jobId, action),
     codexModels: force => {
       const file = commands.codex;
-      if (!codexReady || signIn || !file) throw new Error('请先登录 TrioDock 独立 Codex 执行器');
-      return modelCatalog.refresh('codex', file, signal => listCodexModels(file, codexProfile, undefined, signal), z.boolean().optional().parse(force));
+      const activeCodex = resolveActiveCodexProvider(store, platform.secretBox);
+      if ((!codexReady && !activeCodex) || signIn || !file) throw new Error('请先登录 TrioDock 独立 Codex 执行器或切换供应商');
+      const defaultCodexEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+      return modelCatalog.refresh('codex', file, async signal => {
+        if (activeCodex) {
+          let listed = [];
+          try {
+            const raw = await listCodexModels(file, codexProfile, undefined, signal, activeCodex);
+            if (Array.isArray(raw)) listed = raw;
+          } catch {
+            listed = [];
+          }
+          const listedMap = new Map(listed.filter(m => m?.id).map(m => [m.id, m]));
+          const custom = [];
+          const seen = new Set();
+          const push = (modelId, label, isDefault = false, extra = null) => {
+            if (!modelId || seen.has(modelId)) return;
+            seen.add(modelId);
+            const matched = extra || listedMap.get(modelId) || null;
+            const efforts = Array.isArray(matched?.efforts) && matched.efforts.length
+              ? matched.efforts
+              : defaultCodexEfforts;
+            const defaultEffort = (matched?.defaultEffort && efforts.includes(matched.defaultEffort))
+              ? matched.defaultEffort
+              : (efforts.includes('medium') ? 'medium' : efforts[0]);
+            custom.push({
+              id: modelId,
+              label: label || matched?.label || modelId,
+              description: activeCodex.displayName,
+              efforts,
+              defaultEffort,
+              isDefault,
+            });
+          };
+          if (activeCodex.defaultModel) push(activeCodex.defaultModel, activeCodex.defaultModel, true);
+          for (const m of activeCodex.models || []) push(m.id, m.name || m.id, false);
+          // Only fall back to Codex CLI's full model listing when the provider hasn't defined its own list;
+          // otherwise use listedMap purely to enrich reasoning efforts on the configured models.
+          if (!custom.length) {
+            for (const m of listed) push(m.id, m.label || m.id, !custom.length && Boolean(m.isDefault), m);
+          }
+          if (!custom.length) {
+            throw new Error(`无法从供应商「${activeCodex.displayName}」获取模型列表，请在供应商配置中手动填写`);
+          }
+          return custom;
+        }
+        return listCodexModels(file, codexProfile, undefined, signal);
+      }, z.boolean().optional().parse(force));
     },
+    codexProviders: () => getCodexProvidersSnapshot(store, platform.secretBox),
+    codexHomeProviders: () => ({
+      ...importCodexProvidersFromHome(nativeHistoryHome),
+      runnerConfigPath: codexProfile ? join(codexProfile, 'config.toml') : '',
+    }),
+    codexSaveProvider: input => {
+      const snap = saveCodexProvider(store, platform.secretBox, input);
+      syncCodexRunnerConfig(codexProfile, resolveActiveCodexProvider(store, platform.secretBox));
+      balanceService.invalidate?.('codex');
+      delete connections.codex;
+      modelCatalog.invalidate('codex');
+      if (commands.codex) void handlers.codexModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    codexDeleteProvider: providerId => {
+      const snap = deleteCodexProvider(store, platform.secretBox, z.string().min(1).max(60).parse(providerId));
+      syncCodexRunnerConfig(codexProfile, resolveActiveCodexProvider(store, platform.secretBox));
+      balanceService.invalidate?.('codex');
+      delete connections.codex;
+      modelCatalog.invalidate('codex');
+      if (commands.codex) void handlers.codexModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    codexSetActiveProvider: providerId => {
+      const snap = setActiveCodexProvider(store, platform.secretBox, z.string().max(60).optional().parse(providerId));
+      syncCodexRunnerConfig(codexProfile, resolveActiveCodexProvider(store, platform.secretBox));
+      balanceService.invalidate?.('codex');
+      delete connections.codex;
+      modelCatalog.invalidate('codex');
+      if (commands.codex) void handlers.codexModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    codexTestProvider: input => testCodexProviderConnection(input, { store, secretBox: platform.secretBox }),
     opencodeModels: force => {
       const file = commands.opencode;
       if (!file) throw new Error('请先配置 OpenCode 执行器');
@@ -1218,6 +1332,7 @@ export function createTrioDockService({
         prompt: z.string().trim().min(1).max(12000),
         modelId: z.string().max(160).optional(),
         effort: z.string().max(32).optional(),
+        serviceTier: z.enum(['default', 'fast']).optional(),
         write: z.boolean().optional(),
         review: taskReview.optional(),
         followUp: z.boolean().optional(),
@@ -1452,6 +1567,12 @@ export function createTrioDockService({
     sshHistory: (server = '', limit = 12) => sshBridge.history(String(server || '').slice(0, 160), Number(limit) || 12),
     // Extensions (Plugins / MCP / Skills) & Obsidian vault RPCs
     extensionsSnapshot: () => extensionsHub.snapshot(),
+    extensionTogglePlugin: (pluginId, enabled) => extensionsHub.togglePlugin(
+      z.string().min(1).max(80).parse(pluginId),
+      z.boolean().parse(enabled),
+    ),
+    extensionCreateSamplePlugin: () => extensionsHub.createSamplePlugin(),
+    extensionPluginSpec: () => extensionsHub.readPluginSpec(),
     extensionReadSkill: skillPath => extensionsHub.readSkill(z.string().min(1).max(1024).parse(skillPath)),
     extensionSyncMcp: input => extensionsHub.syncMcp(z.object({
       name: z.string().min(1).max(120),
@@ -1498,6 +1619,7 @@ export function createTrioDockService({
     }
     if (tokensChanged) store.set('tokens', tokens);
     saveDefinition(store, reviewPipeline);
+    syncCodexRunnerConfig(codexProfile, resolveActiveCodexProvider(store, platform.secretBox));
     const claudeProfile = join(dataDir, 'claude-runner');
     await mkdir(claudeProfile, { recursive: true });
     scheduler = new Scheduler(store, {
@@ -1509,7 +1631,8 @@ export function createTrioDockService({
       nodePath: () => nodePath,
       systemNodePath: () => commands.node || '',
       packagedRuntime,
-      commands: () => ({ ...commands, codex: codexReady ? commands.codex : '' }),
+      commands: () => ({ ...commands, codex: (codexReady || resolveActiveCodexProvider(store, platform.secretBox)) ? commands.codex : '' }),
+      codexProvider: () => (commands.codex ? resolveActiveCodexProvider(store, platform.secretBox) : null),
       codexProfile,
       changed,
       worktreeRoot: join(dataDir, 'worktrees'),

@@ -65,7 +65,7 @@ export function fallbackTitle(userPrompt) {
     .trim();
   if (!s) return '';
   s = s
-    .replace(/^(?:@(?:claude|antigravity|codex|opencode|codebuddy)\s+)+/i, '')
+    .replace(/^(?:@(?:claude|antigravity|codex|opencode|codebuddy|deepseek(?:\s+harness)?|dsh)\s+)+/i, '')
     .replace(/^(?:请|麻烦|帮忙|帮我|给我|请你|你可以|你和\s*[A-Za-z]+\s*|能不能|可不可以)+/, '')
     .replace(/(?:一下|吧|啊|呢|嘛|？|\?|！|!|。)+$/g, '')
     .trim();

@@ -1,10 +1,69 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SKIP_DIRS = new Set(['.git', '.obsidian', '.trash', 'node_modules', '.DS_Store']);
 const MAX_NOTE_BYTES = 200 * 1024;
 const MAX_SEARCH_RESULTS = 30;
+const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+const VALID_CAPABILITIES = new Set(['mcp', 'skills', 'rules', 'prompts', 'ui']);
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+const FALLBACK_PLUGIN_SPEC = `# TrioDock 插件接入规范（v1）
+
+插件目录：\`<TrioDock dataDir>/plugins/<plugin-id>/\`
+
+必备文件：\`plugin.json\`（包含 \`schemaVersion: 1\`、\`id\`、\`name\`、\`version\`、\`description\`、\`capabilities\`）。
+可选目录/文件：\`mcp.json\`、\`skills/<name>/SKILL.md\`、\`rules/*.md\`、\`prompts/templates.json\`、\`README.md\`。
+安全红线：禁止硬编码密钥、禁止 \`..\` 路径越界、扫描阶段不执行插件脚本。
+`;
+
+function isSafeRelativeEntry(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || isAbsolute(trimmed) || trimmed.includes('\0')) return false;
+  const norm = trimmed.replace(/\\/g, '/');
+  if (norm.split('/').some(part => part === '..')) return false;
+  return true;
+}
+
+function validateTrioDockManifest(manifest, dirName) {
+  const issues = [];
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return ['缺少或无法解析 plugin.json'];
+  }
+  const id = String(manifest.id || '').trim();
+  if (!id) issues.push('缺少 id 字段');
+  else if (!PLUGIN_ID_RE.test(id)) issues.push('id 仅支持小写字母、数字、点、下划线、短横线（1-64位）');
+  if (!String(manifest.name || '').trim()) issues.push('缺少 name 字段');
+  const version = String(manifest.version || '').trim();
+  if (!version) issues.push('缺少 version 字段');
+  else if (!VERSION_RE.test(version)) issues.push('version 建议使用语义化版本（如 1.0.0）');
+  if (manifest.schemaVersion !== undefined && manifest.schemaVersion !== 1) {
+    issues.push(`暂不支持的 schemaVersion：${manifest.schemaVersion}`);
+  }
+  if (manifest.capabilities !== undefined) {
+    if (!Array.isArray(manifest.capabilities)) {
+      issues.push('capabilities 必须为数组');
+    } else {
+      for (const cap of manifest.capabilities) {
+        if (!VALID_CAPABILITIES.has(cap)) issues.push(`未知 capability：${cap}`);
+      }
+    }
+  }
+  if (manifest.entry && typeof manifest.entry === 'object') {
+    for (const [k, v] of Object.entries(manifest.entry)) {
+      if (v !== undefined && v !== '' && !isSafeRelativeEntry(v)) {
+        issues.push(`entry.${k} 不能使用绝对路径或包含 ..`);
+      }
+    }
+  }
+  if (id && dirName && id !== dirName) {
+    issues.push(`建议目录名（${dirName}）与 plugin.json 的 id（${id}）保持一致`);
+  }
+  return issues;
+}
 
 function readJsonSafe(filePath, fallback = null) {
   try {
@@ -157,8 +216,18 @@ function summarizeCommand(def) {
   return [basename(def.command || ''), ...args].filter(Boolean).join(' ').slice(0, 120);
 }
 
-export function createExtensionsHub({ homeDir = homedir(), vaultPathOverride = '' } = {}) {
+export function createExtensionsHub({ homeDir = homedir(), dataDir = '', vaultPathOverride = '', env = process.env } = {}) {
+  const defaultTrioDockPluginsDir = dataDir
+    ? join(dataDir, 'plugins')
+    : join(homeDir, '.triodock', 'plugins');
+  const extraDirs = String(env?.TRIODOCK_PLUGINS_DIR || '')
+    .split(delimiter)
+    .map(s => s.trim())
+    .filter(Boolean);
   const paths = {
+    triodockPlugins: defaultTrioDockPluginsDir,
+    triodockExtraPlugins: extraDirs,
+    triodockStateFile: join(defaultTrioDockPluginsDir, '.state.json'),
     antigravityMcp: join(homeDir, '.gemini', 'config', 'mcp_config.json'),
     claude: join(homeDir, '.claude.json'),
     codex: join(homeDir, '.codex', 'config.toml'),
@@ -173,6 +242,20 @@ export function createExtensionsHub({ homeDir = homedir(), vaultPathOverride = '
     agentsSkills: join(homeDir, '.agents', 'skills'),
     codebuddySkills: join(homeDir, '.codebuddy', 'skills'),
   };
+
+  function readPluginState() {
+    const raw = readJsonSafe(paths.triodockStateFile, null);
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  }
+
+  function writePluginState(nextState) {
+    mkdirSync(paths.triodockPlugins, { recursive: true });
+    writeJsonAtomic(paths.triodockStateFile, nextState);
+  }
+
+  function allTrioDockPluginRoots() {
+    return [...new Set([paths.triodockPlugins, ...paths.triodockExtraPlugins])];
+  }
 
   function resolveVault() {
     if (vaultPathOverride) {
@@ -255,8 +338,83 @@ export function createExtensionsHub({ homeDir = homedir(), vaultPathOverride = '
     return list;
   }
 
+  function collectTrioDockPlugins() {
+    const state = readPluginState();
+    const list = [];
+    const seenIds = new Set();
+    for (const root of allTrioDockPluginRoots()) {
+      if (!existsSync(root)) continue;
+      let dirs = [];
+      try {
+        dirs = readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.'));
+      } catch {
+        continue;
+      }
+      for (const entry of dirs) {
+        const dir = join(root, entry.name);
+        const manifestPath = join(dir, 'plugin.json');
+        const manifest = readJsonSafe(manifestPath, null);
+        const issues = validateTrioDockManifest(manifest, entry.name);
+        const rawId = String(manifest?.id || entry.name).trim();
+        const pluginId = `triodock:${rawId}`;
+        if (seenIds.has(pluginId)) continue;
+        seenIds.add(pluginId);
+
+        const skillsRel = isSafeRelativeEntry(manifest?.entry?.skillsDir) ? manifest.entry.skillsDir : 'skills';
+        const rulesRel = isSafeRelativeEntry(manifest?.entry?.rulesDir) ? manifest.entry.rulesDir : 'rules';
+        const mcpRel = isSafeRelativeEntry(manifest?.entry?.mcp) ? manifest.entry.mcp : 'mcp.json';
+        const promptsRel = isSafeRelativeEntry(manifest?.entry?.prompts) ? manifest.entry.prompts : join('prompts', 'templates.json');
+
+        const skillsDir = join(dir, skillsRel);
+        let skillCount = 0;
+        if (isInsideDir(dir, skillsDir) && existsSync(skillsDir)) {
+          try {
+            skillCount = readdirSync(skillsDir, { withFileTypes: true })
+              .filter(d => d.isDirectory() && existsSync(join(skillsDir, d.name, 'SKILL.md'))).length;
+          } catch {}
+        }
+        const rulesDir = join(dir, rulesRel);
+        let hasRules = false;
+        if (isInsideDir(dir, rulesDir) && existsSync(rulesDir)) {
+          try {
+            hasRules = readdirSync(rulesDir).some(f => /\.md$/i.test(f));
+          } catch {}
+        }
+        const mcpFile = join(dir, mcpRel);
+        const hasMcp = isInsideDir(dir, mcpFile) && (existsSync(mcpFile) || existsSync(join(dir, 'mcp-server.mjs')));
+        const promptsFile = join(dir, promptsRel);
+        const hasPrompts = isInsideDir(dir, promptsFile) && existsSync(promptsFile);
+        const enabled = state[rawId]?.enabled !== false;
+
+        list.push({
+          id: pluginId,
+          rawId,
+          name: String(manifest?.name || entry.name),
+          source: 'triodock',
+          version: manifest?.version ? String(manifest.version) : '',
+          description: String(manifest?.description || '').slice(0, 180),
+          author: manifest?.author ? String(manifest.author) : '',
+          license: manifest?.license ? String(manifest.license) : '',
+          path: dir,
+          manifestExists: Boolean(manifest),
+          valid: issues.length === 0,
+          issues,
+          enabled,
+          skillCount,
+          hasMcp,
+          hasRules,
+          hasPrompts,
+          skillsDir: skillCount > 0 ? skillsDir : '',
+          capabilities: Array.isArray(manifest?.capabilities) ? manifest.capabilities.filter(c => VALID_CAPABILITIES.has(c)) : [],
+        });
+      }
+    }
+    return list.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  }
+
   function collectPlugins(vault) {
-    const plugins = [];
+    const triodockPlugins = collectTrioDockPlugins();
+    const externalPlugins = [];
     if (existsSync(paths.antigravityPlugins)) {
       let dirs = [];
       try { dirs = readdirSync(paths.antigravityPlugins, { withFileTypes: true }).filter(d => d.isDirectory()); } catch {}
@@ -273,17 +431,21 @@ export function createExtensionsHub({ homeDir = homedir(), vaultPathOverride = '
         }
         const hasMcp = existsSync(join(dir, 'mcp-server.mjs')) || existsSync(join(dir, 'mcp_config.json'));
         const hasRules = existsSync(join(dir, 'rules'));
-        plugins.push({
+        externalPlugins.push({
           id: `antigravity:${entry.name}`,
+          rawId: entry.name,
           name: String(manifest.name || entry.name),
           source: 'antigravity',
           version: manifest.version ? String(manifest.version) : '',
           description: String(manifest.description || '').slice(0, 180),
           path: dir,
           enabled: true,
+          valid: true,
+          issues: [],
           skillCount,
           hasMcp,
           hasRules,
+          hasPrompts: false,
         });
       }
     }
@@ -294,23 +456,28 @@ export function createExtensionsHub({ homeDir = homedir(), vaultPathOverride = '
         for (const id of community) {
           const dir = join(vault.path, '.obsidian', 'plugins', String(id));
           const manifest = readJsonSafe(join(dir, 'manifest.json'), null) || {};
-          plugins.push({
+          externalPlugins.push({
             id: `obsidian:${id}`,
+            rawId: String(id),
             name: String(manifest.name || id),
             source: 'obsidian',
             version: manifest.version ? String(manifest.version) : '',
             description: String(manifest.description || '').slice(0, 180),
             path: dir,
             enabled: true,
+            valid: true,
+            issues: [],
             skillCount: 0,
             hasMcp: String(id).includes('rest-api') || String(id).includes('mcp'),
             hasRules: false,
+            hasPrompts: false,
           });
         }
       }
     }
 
-    return plugins.sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
+    externalPlugins.sort((a, b) => a.source.localeCompare(b.source) || a.name.localeCompare(b.name));
+    return { triodockPlugins, externalPlugins, all: [...triodockPlugins, ...externalPlugins] };
   }
 
   function scanSkillDir(baseDir, source, pluginName = '') {
@@ -337,8 +504,12 @@ export function createExtensionsHub({ homeDir = homedir(), vaultPathOverride = '
     return found;
   }
 
-  function collectSkills() {
+  function collectSkills(triodockPlugins = []) {
     const skills = [];
+    for (const p of triodockPlugins) {
+      if (!p.enabled || !p.skillsDir) continue;
+      skills.push(...scanSkillDir(p.skillsDir, 'triodock', p.rawId || p.name));
+    }
     if (existsSync(paths.antigravityPlugins)) {
       let dirs = [];
       try { dirs = readdirSync(paths.antigravityPlugins, { withFileTypes: true }).filter(d => d.isDirectory()); } catch {}
@@ -356,6 +527,7 @@ export function createExtensionsHub({ homeDir = homedir(), vaultPathOverride = '
 
   function allowedSkillRoots() {
     return [
+      ...allTrioDockPluginRoots(),
       paths.antigravityPlugins,
       paths.antigravityBuiltinSkills,
       paths.claudeSkills,
@@ -399,19 +571,102 @@ export function createExtensionsHub({ homeDir = homedir(), vaultPathOverride = '
   function snapshot() {
     const vault = resolveVault();
     const mcp = collectMcpMatrix();
-    const plugins = collectPlugins(vault);
-    const skills = collectSkills();
+    const { triodockPlugins, externalPlugins, all } = collectPlugins(vault);
+    const skills = collectSkills(triodockPlugins);
     return {
       mcp,
-      plugins,
+      plugins: all,
+      triodockPlugins,
+      externalPlugins,
+      triodockPluginsDir: paths.triodockPlugins,
       skills,
       obsidian: obsidianStatus(mcp, vault),
       counts: {
         mcp: mcp.length,
-        plugins: plugins.length,
+        plugins: triodockPlugins.length,
+        externalPlugins: externalPlugins.length,
+        antigravityPlugins: externalPlugins.filter(p => p.source === 'antigravity').length,
+        obsidianPlugins: externalPlugins.filter(p => p.source === 'obsidian').length,
         skills: skills.length,
       },
     };
+  }
+
+  function togglePlugin(pluginId, enabled) {
+    const raw = String(pluginId || '').replace(/^triodock:/, '').trim();
+    if (!PLUGIN_ID_RE.test(raw)) throw new Error('无效的 TrioDock 插件 ID');
+    const state = readPluginState();
+    state[raw] = { ...(state[raw] || {}), enabled: Boolean(enabled), updatedAt: new Date().toISOString() };
+    writePluginState(state);
+    return snapshot();
+  }
+
+  function ensurePluginsDir() {
+    mkdirSync(paths.triodockPlugins, { recursive: true });
+    return paths.triodockPlugins;
+  }
+
+  function createSamplePlugin() {
+    const root = ensurePluginsDir();
+    const sampleDir = join(root, 'hello-triodock');
+    if (existsSync(sampleDir)) {
+      throw new Error('示例插件 hello-triodock 已存在，可直接打开目录编辑');
+    }
+    const manifest = {
+      schemaVersion: 1,
+      id: 'hello-triodock',
+      name: 'Hello TrioDock',
+      version: '1.0.0',
+      description: 'TrioDock 原生插件示例，包含一条 Skill 与规则文件，可按接入规范继续扩展。',
+      author: 'TrioDock',
+      license: 'MIT',
+      minTrioDockVersion: '0.1.0',
+      capabilities: ['skills', 'rules'],
+      engines: ['claude', 'codex', 'antigravity', 'opencode', 'codebuddy', 'deepseek'],
+      entry: {
+        skillsDir: 'skills',
+        rulesDir: 'rules',
+      },
+      permissions: {
+        network: false,
+        fsWrite: false,
+        env: [],
+      },
+    };
+    mkdirSync(join(sampleDir, 'skills', 'hello'), { recursive: true });
+    mkdirSync(join(sampleDir, 'rules'), { recursive: true });
+    writeJsonAtomic(join(sampleDir, 'plugin.json'), manifest);
+    writeFileSync(
+      join(sampleDir, 'skills', 'hello', 'SKILL.md'),
+      '---\nname: hello-triodock\ndescription: TrioDock 插件示例技能，演示如何编写自定义工作流指令。\n---\n\n# Hello TrioDock\n\n当用户触发此技能时，用简明中文总结当前任务目标并给出 3 条可执行步骤。\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(sampleDir, 'rules', 'default.md'),
+      '# Hello TrioDock 规则示例\n\n- 保持输出精炼，避免泄露任何本地密钥。\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(sampleDir, 'README.md'),
+      '# Hello TrioDock\n\n这是一个符合 TrioDock 插件接入规范 v1 的示例插件。\n修改 `plugin.json`、`skills/hello/SKILL.md` 或 `rules/default.md` 后，在「扩展与知识库 → 插件」点击刷新即可生效。\n',
+      'utf8',
+    );
+    return { path: sampleDir, snapshot: snapshot() };
+  }
+
+  function readPluginSpec() {
+    const candidates = [
+      join(MODULE_DIR, '..', 'docs', 'plugin-spec.md'),
+      join(process.cwd(), 'docs', 'plugin-spec.md'),
+    ];
+    for (const p of candidates) {
+      try {
+        if (existsSync(p)) {
+          return { path: p, content: readFileSync(p, 'utf8') };
+        }
+      } catch {}
+    }
+    return { path: '', content: FALLBACK_PLUGIN_SPEC };
   }
 
   function readSkill(filePath) {
@@ -594,6 +849,10 @@ export function createExtensionsHub({ homeDir = homedir(), vaultPathOverride = '
 
   return {
     snapshot,
+    togglePlugin,
+    ensurePluginsDir,
+    createSamplePlugin,
+    readPluginSpec,
     readSkill,
     syncMcp,
     obsidianList,

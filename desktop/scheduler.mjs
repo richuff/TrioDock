@@ -16,6 +16,7 @@ const taskInput = z.object({
   agent: z.enum(agents), workspaceId: taskId, title: z.string().trim().min(1).max(100),
   prompt: z.string().trim().min(1).max(12000), requestId: z.string().min(1).max(100).optional(),
   modelId: z.string().trim().min(1).max(160).optional(), effort: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
+  serviceTier: z.enum(['default', 'fast']).optional(),
   review: taskReview.optional(),
   write: z.boolean().optional(), followUp: z.boolean().optional(),
   sideQuestion: z.boolean().optional(),
@@ -270,7 +271,9 @@ export class Scheduler {
     }
     const prompt = taskInput.shape.prompt.parse(text);
     return this.submit({
-      modelId: Object.hasOwn(settings,'modelId') ? settings.modelId : parent.modelId, effort: Object.hasOwn(settings,'effort') ? settings.effort : parent.effort, review,
+      modelId: Object.hasOwn(settings,'modelId') ? settings.modelId : parent.modelId, effort: Object.hasOwn(settings,'effort') ? settings.effort : parent.effort,
+      serviceTier: Object.hasOwn(settings, 'serviceTier') ? settings.serviceTier : parent.serviceTier,
+      review,
       agent: parent.agent, workspaceId: parent.workspaceId, prompt,
       title: prompt.split(/\r?\n/)[0].slice(0, 100), write, followUp: settings.followUp,
       ...(parent.sideQuestion ? { sideQuestion: true, ...(parent.sideParentId ? { sideParentId: parent.sideParentId } : {}) } : {}),
@@ -416,6 +419,7 @@ export class Scheduler {
         controls: controls => { worker.controls = controls; },
         log, stream, launch: this.launch, claudeProfile: this.claudeProfile,
         claudeProvider: this.claudeProvider?.() || null,
+        codexProvider: this.codexProvider?.() || null,
         nodePath: typeof this.nodePath === 'function' ? this.nodePath() : this.nodePath,
         systemNodePath: typeof this.systemNodePath === 'function' ? this.systemNodePath() : this.systemNodePath,
         packagedRuntime: Boolean(this.packagedRuntime),

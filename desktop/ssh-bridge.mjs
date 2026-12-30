@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { resolveDshHome } from './deepseek-providers.mjs';
 
 const DEFAULT_DESKTOP_DIR = process.env.AGY_SSH_DESKTOP_DIR || 'D:\\Mygit\\agy-ssh-desktop';
 const DEFAULT_DATA_DIR = process.env.AGY_SSH_DATA_DIR || join(homedir(), '.agy-ssh');
@@ -63,11 +64,22 @@ function inspectMcpConfigs() {
       codex = /\[mcp_servers\.agy-ssh\]/i.test(text);
     }
   } catch {}
+  let deepseek = false;
+  try {
+    const dshHome = resolveDshHome({ home });
+    if (dshHome) {
+      const acpPatch = join(dshHome, 'profiles', 'acp', 'cordis.patch.yml');
+      if (existsSync(acpPatch)) {
+        deepseek = /agy-ssh/i.test(readFileSync(acpPatch, 'utf8'));
+      }
+    }
+  } catch {}
   return {
     claude: checkJson(join(home, '.claude.json'), d => Boolean(d?.mcpServers?.['agy-ssh'])),
     codex,
     opencode: checkJson(join(home, '.config', 'opencode', 'opencode.json'), d => Boolean(d?.mcp?.['agy-ssh'] || d?.mcp?.servers?.['agy-ssh'] || d?.mcpServers?.['agy-ssh'])),
     codebuddy: checkJson(join(home, '.codebuddy', 'mcp.json'), d => Boolean(d?.mcpServers?.['agy-ssh'])),
+    deepseek,
   };
 }
 

@@ -341,6 +341,10 @@ export function scanInstalledSkills(homeDir = HOME) {
   scanDir(path.join(homeDir, '.agents', 'skills'), 'global', 'Agents');
   scanDir(path.join(homeDir, '.config', 'opencode', 'skills'), 'opencode', 'OpenCode');
   scanDir(path.join(homeDir, '.codebuddy', 'skills'), 'codebuddy', 'CodeBuddy');
+  try {
+    const dshHome = resolveDshHome({ home: homeDir });
+    if (dshHome) scanDir(path.join(dshHome, 'skills'), 'deepseek', 'DeepSeek');
+  } catch { /* ignore */ }
   const sorted = list.sort((a, b) => a.name.localeCompare(b.name));
   skillsCache.set(homeDir, { at: Date.now(), list: sorted });
   return sorted;

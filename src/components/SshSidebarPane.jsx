@@ -434,12 +434,13 @@ export function SshSidebarPane({ visible }) {
       <div className="ssh-mcp-footer">
         <span className="ssh-mcp-label">MCP 接入：</span>
         {[
-          ['Claude', mcp.claude],
-          ['Codex', mcp.codex],
-          ['OpenCode', mcp.opencode],
-          ['CodeBuddy', mcp.codebuddy],
-        ].map(([label, ok]) => (
-          <span key={label} className={`ssh-mcp-chip${ok ? ' is-ok' : ''}`}>
+          ['Claude', mcp.claude, ''],
+          ['Codex', mcp.codex, ''],
+          ['OpenCode', mcp.opencode, ''],
+          ['CodeBuddy', mcp.codebuddy, ''],
+          ['DeepSeek', Boolean(mcp.deepseek), mcp.deepseek ? '已在 DSH ACP 配置中检测到 agy-ssh' : '尚未在 DSH ACP 配置中检测到 agy-ssh'],
+        ].map(([label, ok, tip]) => (
+          <span key={label} className={`ssh-mcp-chip${ok ? ' is-ok' : ''}`} title={tip || undefined}>
             {ok ? '●' : '○'} {label}
           </span>
         ))}

@@ -114,16 +114,15 @@ export function GitStatus({ workspaceId, job }) {
   }, [workspaceId, job?.id, job?.cwd, job?.state]);
   if (!workspaceId) return null;
   const hasGit = Boolean(state?.branch || state?.commit);
+  if (!hasGit && !job?.isolated) return null;
   const branch = state?.branch || state?.commit?.slice(0, 8) || '';
   return (
     <div className="git-state">
-      {hasGit ? (
+      {hasGit && (
         <span className="git-chip" title={branch}>
           <GitBranch size={12} aria-hidden="true" />
           <span>{branch}</span>
         </span>
-      ) : (
-        <span className="git-plain">本地目录</span>
       )}
       {state?.commit && !state.branch && <span className="git-badge">detached HEAD</span>}
       {job?.isolated && <b className="git-worktree">worktree</b>}

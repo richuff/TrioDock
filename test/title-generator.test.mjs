@@ -35,6 +35,8 @@ test('fallbackTitle strips polite filler and repeated agent mentions', () => {
   assert.equal(fallbackTitle('请帮我修复一下弹层溢出的问题，有一部分超出页面了'), '修复一下弹层溢出的问题');
   assert.equal(fallbackTitle('@codebuddy 帮我排查登录接口超时'), '排查登录接口超时');
   assert.equal(fallbackTitle('@claude @codebuddy 帮我修复登录接口超时'), '修复登录接口超时');
+  assert.equal(fallbackTitle('@deepseek 帮我排查构建报错'), '排查构建报错');
+  assert.equal(fallbackTitle('@dsh @deepseek harness 帮我优化性能'), '优化性能');
 });
 
 test('generateConversationTitle skips very short prompts and falls back cleanly without CLIs', async () => {

@@ -1333,6 +1333,26 @@ export function createBalanceService(deps = {}) {
     if (agent === 'codebuddy') return fetchCodeBuddyBalance({ home, env, fetchImpl });
     if (agent === 'opencode') return fetchOpenCodeBalance({ home, ...(env.XDG_DATA_HOME ? { dbPath: path.join(env.XDG_DATA_HOME, 'opencode', 'opencode.db') } : {}) });
     if (agent === 'codex') {
+      const activeCodex = deps.getCodexProvider?.();
+      if (activeCodex && typeof activeCodex === 'object') {
+        return {
+          agent: 'codex',
+          ok: true,
+          kind: 'quota',
+          source: 'codex-provider',
+          isOfficial: false,
+          plan: activeCodex.displayName || activeCodex.id,
+          badge: activeCodex.displayName || activeCodex.id,
+          status: 'ok',
+          summary: `自定义供应商：${activeCodex.displayName || activeCodex.id}`,
+          bars: [],
+          details: [
+            { label: '接口地址', value: activeCodex.baseURL || '自定义接口' },
+            { label: '模式', value: '不使用 ChatGPT Plus 配额' },
+          ],
+          fetchedAt: new Date().toISOString(),
+        };
+      }
       const codexProfile = deps.getCodexProfile?.();
       const dirs = [
         ...(codexProfile ? [path.join(codexProfile, 'sessions')] : []),
@@ -1381,5 +1401,12 @@ export function createBalanceService(deps = {}) {
     return Object.fromEntries(entries);
   }
 
-  return { getOne, getAll };
+  return {
+    getOne,
+    getAll,
+    invalidate(agent) {
+      if (agent) cache.delete(agent);
+      else cache.clear();
+    },
+  };
 }

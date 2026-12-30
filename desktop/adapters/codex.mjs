@@ -1,6 +1,8 @@
 import { CodexControls, listModels } from '../runtime/codex-controls.mjs';
 import { worker } from '../process.mjs';
 import { codexEnvironment, codexProfileArgs } from '../codex-profile.mjs';
+import { buildCodexProviderArgs, buildCodexProviderEnv } from '../codex-providers.mjs';
+const redactCodex = (text, token) => (token ? String(text).replaceAll(token, '[REDACTED]') : String(text));
 const maxResult = 120000;
 const approvalMethods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval']);
 const timeout = (action, milliseconds, error) => {
@@ -10,12 +12,13 @@ const timeout = (action, milliseconds, error) => {
   })]).finally(() => clearTimeout(timer));
 };
 
-export async function listCodexModels(file, profile, launch, signal) {
+export async function listCodexModels(file, profile, launch, signal, codexProvider = null) {
   signal?.throwIfAborted();
   let abort;
   try {
     return await runCodex(file, { cwd: profile }, {
       launch,
+      codexProvider,
       useServer: ({ request }) => listModels(request),
       cancel(stop) {
         abort = () => { void stop().catch(() => {}); };
@@ -80,6 +83,14 @@ export async function runCodex(file, job, context, mcp, profile) {
   const finished = new Promise(resolve => { completed = resolve; });
   const pending = new Map();
   const args = [...codexProfileArgs, 'app-server', '--listen', 'stdio://'];
+  const activeProvider = context.codexProvider && typeof context.codexProvider === 'object' ? context.codexProvider : null;
+  const providerToken = activeProvider?.token || '';
+  if (activeProvider) {
+    args.unshift(...buildCodexProviderArgs(activeProvider));
+  }
+  if (job.serviceTier === 'fast') {
+    args.unshift('-c', 'service_tier="fast"');
+  }
   if (mcp) {
     const fields = [
       `command = ${JSON.stringify(mcp.command)}`,
@@ -91,7 +102,7 @@ export async function runCodex(file, job, context, mcp, profile) {
   }
 
   const process = (context.launch || worker)(file, args, {
-    cwd: job.cwd, env: codexEnvironment(profile),
+    cwd: job.cwd, env: codexEnvironment(profile, globalThis.process.env, activeProvider ? buildCodexProviderEnv(activeProvider) : null),
     onMessage(message) {
       const id = message.id;
       const method = message.method;
@@ -102,7 +113,7 @@ export async function runCodex(file, job, context, mcp, profile) {
       if (!method && pending.has(id)) {
         const { resolve, reject } = pending.get(id);
         pending.delete(id);
-        if (message.error) reject(new Error(message.error.message));
+        if (message.error) reject(new Error(redactCodex(message.error.message, providerToken)));
         else resolve(message.result);
         return;
       }
@@ -196,7 +207,7 @@ export async function runCodex(file, job, context, mcp, profile) {
     : { type: 'readOnly', access: { type: 'fullAccess' }, networkAccess: false };
   const terminals = new CodexControls(request, job.cwd, sandboxPolicy, context);
   const exited = process.done.then(info => {
-    throw new Error(info.diagnostic || `Codex 提前退出（${info.code ?? info.signal}）`);
+    throw new Error(redactCodex(info.diagnostic || `Codex 提前退出（${info.code ?? info.signal}）`, providerToken));
   });
   exited.catch(() => {});
   context.cancel?.(async () => {
@@ -231,7 +242,7 @@ export async function runCodex(file, job, context, mcp, profile) {
     }), exited]);
     turnId = started.turn.id;
     const turn = await Promise.race([finished, exited]);
-    if (!turn || turn.status !== 'completed') throw new Error(turn?.error?.message || `Codex：${turn?.status || '未收到完成状态'}`);
+    if (!turn || turn.status !== 'completed') throw new Error(redactCodex(turn?.error?.message || `Codex：${turn?.status || '未收到完成状态'}`, providerToken));
     for (const item of turn.items || []) context.stream.codex('item/completed', { item });
     return turn.items?.filter(item => item.type === 'agentMessage').map(item => item.text).join('\n') || [...completedMessages.values()].join('\n') || output;
   } finally {

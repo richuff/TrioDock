@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUp, Check, ChevronDown, Clipboard, Code2, ExternalLink,
-  FilePlus2, FileText, Hand, Image as ImageIcon, Lock, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Square, X,
+  ArrowUp, Check, ChevronDown, ChevronRight, Clipboard, Code2, ExternalLink,
+  FilePlus2, FileText, Hand, Image as ImageIcon, Infinity as InfinityIcon, Lock, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Square, X, Zap,
 } from 'lucide-react';
 import { api } from '../client/api';
 import { formatThroughput, formatTtft } from '../state/telemetry';
@@ -14,7 +14,7 @@ const claudeFallbackModels = [
   { id: 'haiku', label: 'Claude Haiku', description: '快速响应与轻量任务', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
   { id: 'opusplan', label: 'Claude Opus Plan', description: '规划用 Opus，执行用 Sonnet', efforts: claudeEfforts, defaultEffort: 'high' },
 ];
-const effortLabels = { off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高' };
+const effortLabels = { off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最高', ultra: '极高', persistent: '持久' };
 const effortDescriptions = {
   off: '关闭深度思考，直接作答',
   minimal: '最简思考，速度最快',
@@ -23,6 +23,8 @@ const effortDescriptions = {
   high: '深入分析复杂问题',
   xhigh: '更充分的多步推理',
   max: '最大推理投入',
+  ultra: '超长深度推理投入',
+  persistent: '持续深入思考直至收敛',
 };
 const permissionModes = [
   { id: 'read-only', title: '只读', description: '仅读取和分析文件，不修改代码或执行写入操作。', icon: Lock },
@@ -257,17 +259,17 @@ function ModelMenu({
       <span>选择模型</span>
       {!handoff && (
         <div className="model-menu-head-actions">
-          {(agent === 'deepseek' || agent === 'claude') && onManageProviders && (
+          {(agent === 'deepseek' || agent === 'claude' || agent === 'codex') && onManageProviders && (
             <button
               type="button"
               className="model-menu-providers-btn"
               role="menuitem"
               tabIndex={-1}
-              title={agent === 'claude' ? (activeProviderName ? `管理 Claude 供应商（当前：${activeProviderName}）` : '管理 Claude Code 供应商与模型') : '管理 DeepSeek Harness 供应商与自定义模型'}
+              title={(agent === 'claude' || agent === 'codex') ? (activeProviderName ? `管理供应商（当前：${activeProviderName}）` : '管理供应商与自定义模型') : '管理 DeepSeek Harness 供应商与自定义模型'}
               onClick={onManageProviders}
             >
               <SlidersHorizontal size={12} aria-hidden="true" />
-              <span>{agent === 'claude' && activeProviderName ? `供应商 · ${activeProviderName}` : '供应商'}</span>
+              <span>{(agent === 'claude' || agent === 'codex') && activeProviderName ? `供应商 · ${activeProviderName}` : '供应商'}</span>
             </button>
           )}
           <button
@@ -403,6 +405,280 @@ function ModelMenu({
       {!loading && <button type="button" role="menuitem" tabIndex={-1} onClick={retry}>重试</button>}</>}
     {!handoff && !ready && (!models || usingFallback) && <p role="status">连接执行器后可读取模型。</p>}
   </div>;
+}
+
+const codexEffortShort = {
+  off: 'Off',
+  minimal: 'Min',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+  ultra: 'Ultra',
+  persistent: '∞',
+};
+
+const codexEffortHeading = {
+  off: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+  ultra: 'Ultra',
+  persistent: 'Persistent',
+};
+
+function CodexModelEffortPopover({
+  id, name, models, currentModelId, modelLabel, efforts, activeEffort, defaultEffort,
+  fastMode, toggleFast,
+  loading, error, ready, retry, onManageProviders, activeProviderName, chooseModel, chooseEffort,
+}) {
+  const [subView, setSubView] = useState('slider');
+  const popRef = useRef(null);
+  const trackRef = useRef(null);
+  const draggingRef = useRef(false);
+  const { style: popStyle, placement } = usePopoverPlacement(null, popRef, {
+    align: 'right',
+    maxHeightCap: subView === 'models' ? 380 : 220,
+    maxWidthCap: subView === 'models' ? 290 : 300,
+  });
+
+  const hasPersistent = efforts.includes('persistent');
+  const sliderLevels = useMemo(
+    () => efforts.filter(level => level !== 'persistent'),
+    [efforts],
+  );
+  const isPersistent = activeEffort === 'persistent';
+  const activeIdx = useMemo(() => {
+    if (!sliderLevels.length) return -1;
+    if (isPersistent) return sliderLevels.length - 1;
+    const found = sliderLevels.indexOf(activeEffort);
+    if (found >= 0) return found;
+    const defIdx = sliderLevels.indexOf(defaultEffort);
+    return defIdx >= 0 ? defIdx : 0;
+  }, [sliderLevels, isPersistent, activeEffort, defaultEffort]);
+
+  const pct = sliderLevels.length <= 1
+    ? 100
+    : Math.max(0, Math.min(100, (Math.max(0, activeIdx) / (sliderLevels.length - 1)) * 100));
+
+  const pickByClientX = useCallback(clientX => {
+    const el = trackRef.current;
+    if (!el || !sliderLevels.length) return;
+    const rect = el.getBoundingClientRect();
+    const usable = Math.max(1, rect.width - 34);
+    const rel = Math.max(0, Math.min(1, (clientX - rect.left - 17) / usable));
+    const idx = sliderLevels.length === 1 ? 0 : Math.round(rel * (sliderLevels.length - 1));
+    const next = sliderLevels[idx];
+    if (next && next !== activeEffort) chooseEffort(next);
+  }, [sliderLevels, activeEffort, chooseEffort]);
+
+  const handleTrackPointerDown = e => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    draggingRef.current = true;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pickByClientX(e.clientX);
+  };
+  const handleTrackPointerMove = e => {
+    if (!draggingRef.current) return;
+    pickByClientX(e.clientX);
+  };
+  const handleTrackPointerUp = e => {
+    draggingRef.current = false;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+  };
+
+  const handleSliderKeyDown = e => {
+    if (!sliderLevels.length) return;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = sliderLevels[Math.min(sliderLevels.length - 1, Math.max(0, activeIdx) + 1)];
+      if (next) chooseEffort(next);
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const next = sliderLevels[Math.max(0, Math.max(0, activeIdx) - 1)];
+      if (next) chooseEffort(next);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      chooseEffort(sliderLevels[0]);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      chooseEffort(sliderLevels[sliderLevels.length - 1]);
+    }
+  };
+
+  if (subView === 'models') {
+    return (
+      <div id={id} ref={popRef} className="composer-popover codex-model-list-pop engine-codex" role="menu" aria-label={name + ' 模型'}
+        data-placement={placement} style={popStyle || undefined} tabIndex={-1}>
+        <div className="codex-ml-head">
+          <button type="button" className="codex-ml-back" onClick={() => setSubView('slider')}>
+            <span>选择模型</span>
+          </button>
+          <div className="model-menu-head-actions">
+            {onManageProviders && (
+              <button
+                type="button"
+                className="model-menu-providers-btn"
+                title={activeProviderName ? `管理供应商（当前：${activeProviderName}）` : '管理供应商与自定义模型'}
+                onClick={onManageProviders}
+              >
+                <SlidersHorizontal size={12} aria-hidden="true" />
+                <span>{activeProviderName ? `供应商 · ${activeProviderName}` : '供应商'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="model-menu-refresh"
+              aria-label="刷新模型列表"
+              title="刷新模型列表"
+              disabled={loading || !ready}
+              onClick={() => retry?.()}
+            >
+              <RotateCcw size={13} className={loading ? 'is-spinning' : ''} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div className="codex-ml-scroll">
+          <button
+            type="button"
+            className="codex-ml-item"
+            role="menuitemradio"
+            aria-checked={!currentModelId}
+            onClick={() => { chooseModel(''); setSubView('slider'); }}
+          >
+            <span className="codex-ml-item-text">
+              <strong>默认</strong>
+              <small>推荐模型集</small>
+            </span>
+            {!currentModelId && <Check size={16} aria-hidden="true" />}
+          </button>
+
+          {loading && !models?.length && <p className="codex-ml-status">正在读取可用模型…</p>}
+          {error && <p className="codex-ml-status is-err">{error}</p>}
+
+          {(models || []).map(model => {
+            const checked = model.id === currentModelId;
+            return (
+              <button
+                key={model.id}
+                type="button"
+                className="codex-ml-item"
+                role="menuitemradio"
+                aria-checked={checked}
+                onClick={() => { chooseModel(model.id); setSubView('slider'); }}
+              >
+                <span className="codex-ml-item-text">
+                  <strong>{model.label || model.id}</strong>
+                </span>
+                {checked && <Check size={16} aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  const heading = codexEffortHeading[activeEffort] || effortLabels[activeEffort] || 'Default';
+
+  return (
+    <div id={id} ref={popRef} className="composer-popover codex-effort-pop engine-codex" role="dialog" aria-label="模型与推理档位"
+      data-placement={placement} style={popStyle || undefined}>
+      <div className="codex-ep-top">
+        <button
+          type="button"
+          className={`codex-ep-icon codex-ep-fast${fastMode ? ' is-fast-on' : ''}`}
+          aria-pressed={fastMode}
+          title={fastMode ? 'Fast 加速模式（1.5x 消耗）：已开启，点击关闭' : 'Fast 加速模式（1.5x 消耗）：已关闭，点击开启'}
+          aria-label={fastMode ? '关闭 Fast 加速模式（1.5x 消耗）' : '开启 Fast 加速模式（1.5x 消耗）'}
+          onClick={() => toggleFast?.()}
+        >
+          <Zap size={16} fill={fastMode ? 'currentColor' : 'none'} aria-hidden="true" />
+        </button>
+
+        <div className="codex-ep-center">
+          <div className="codex-ep-title">
+            <span>{heading}</span>
+            {fastMode && <em className="codex-ep-fast-badge">1.5x</em>}
+          </div>
+          <button
+            type="button"
+            className="codex-ep-model-btn"
+            onClick={() => setSubView('models')}
+            title="点击切换模型"
+          >
+            <span>{modelLabel}</span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="codex-ep-icon"
+          title={loading ? '正在刷新…' : '重置为默认档位 / 刷新模型'}
+          aria-label="重置为默认档位"
+          onClick={() => {
+            if (defaultEffort && activeEffort !== defaultEffort) chooseEffort('');
+            else if (ready) retry?.();
+          }}
+        >
+          <RotateCcw size={15} className={loading ? 'is-spinning' : ''} aria-hidden="true" />
+        </button>
+      </div>
+
+      {sliderLevels.length > 0 ? (
+        <div className="codex-ep-slider-row">
+          <div
+            ref={trackRef}
+            className={`codex-ep-track${isPersistent ? ' is-muted' : ''}`}
+            role="slider"
+            tabIndex={0}
+            aria-label="推理档位滑块"
+            aria-valuemin={0}
+            aria-valuemax={Math.max(0, sliderLevels.length - 1)}
+            aria-valuenow={Math.max(0, activeIdx)}
+            aria-valuetext={codexEffortHeading[activeEffort] || activeEffort}
+            onPointerDown={handleTrackPointerDown}
+            onPointerMove={handleTrackPointerMove}
+            onPointerUp={handleTrackPointerUp}
+            onPointerCancel={handleTrackPointerUp}
+            onKeyDown={handleSliderKeyDown}
+          >
+            <div className="codex-ep-fill" style={{ width: `calc(36px + (100% - 36px) * ${sliderLevels.length <= 1 ? 1 : Math.max(0, activeIdx) / (sliderLevels.length - 1)})` }} />
+            <div className="codex-ep-dots" aria-hidden="true">
+              {sliderLevels.map((lvl, idx) => (
+                <i key={lvl} className={idx <= activeIdx && !isPersistent ? 'is-filled' : ''} />
+              ))}
+            </div>
+            <span
+              className="codex-ep-thumb"
+              style={{ left: `calc(18px + (100% - 36px) * ${sliderLevels.length <= 1 ? 1 : Math.max(0, activeIdx) / (sliderLevels.length - 1)})` }}
+            />
+          </div>
+
+          {hasPersistent && (
+            <button
+              type="button"
+              className={`codex-ep-infinity${isPersistent ? ' is-active' : ''}`}
+              aria-pressed={isPersistent}
+              title="Persistent（持续深入推理）"
+              aria-label="切换 Persistent 持久档"
+              onClick={() => chooseEffort(isPersistent ? (defaultEffort || sliderLevels[sliderLevels.length - 1] || '') : 'persistent')}
+            >
+              <InfinityIcon size={17} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      ) : (
+        <p className="codex-ml-status">当前模型暂未声明推理档位</p>
+      )}
+    </div>
+  );
 }
 
 function EffortMenu({ id, agent, efforts, viewEffort, defaultEffort, choose }) {
@@ -761,54 +1037,111 @@ export function ComposerToolbar({
         );
       })()}
       <div className="composer-control composer-model">
-        <div className="model-trigger-group">
-          <button ref={modelButton} className="composer-trigger model-trigger" type="button" aria-label="选择模型" title={modelTitle}
-            aria-haspopup="menu" aria-expanded={open === 'model'} aria-controls={open === 'model' ? modelMenuId : undefined}
-            onClick={event => {
-              if (open !== 'model' && !handoff && !hasCachedModels) loadModels();
-              toggle('model', event);
-            }}>
-            <span>{modelLabel}</span><ChevronDown size={13} aria-hidden="true" />
-          </button>
-          {!handoff && efforts.length > 0 && <button className="composer-trigger effort-trigger" type="button" aria-label="调整推理档位"
-            title="调整推理档位" aria-haspopup="menu" aria-expanded={open === 'effort'} aria-controls={open === 'effort' ? effortPanelId : undefined}
-            onClick={event => toggle('effort', event)}>
-            <span>{effortLabel}</span><ChevronDown size={12} aria-hidden="true" />
-          </button>}
-        </div>
-        {open === 'model' && <ModelMenu
-          id={modelMenuId}
-          name={name}
-          agent={agent}
-          models={models}
-          usingFallback={usingFallback}
-          ready={ready}
-          handoff={handoff}
-          modelId={currentModelId}
-          loading={Boolean(catalog?.loading)}
-          error={catalog?.error}
-          retry={() => loadModels(true)}
-          onManageProviders={onManageProviders ? () => { setOpen(''); onManageProviders(); } : undefined}
-          activeProviderName={activeProviderName}
-          choose={modelId => {
-            saveModel?.(modelId === currentModelId ? { modelId } : { modelId, effort: '' });
-            setOpen('');
-            modelButton.current?.focus();
-          }}
-        />}
-        {open === 'effort' && !handoff && efforts.length > 0 && (
-          <EffortMenu
-            id={effortPanelId}
-            agent={agent}
-            efforts={efforts}
-            viewEffort={rawEffort}
-            defaultEffort={selected?.defaultEffort}
-            choose={nextEffort => {
-              saveModel?.({ effort: nextEffort });
-              setOpen('');
-              opener.current?.focus();
-            }}
-          />
+        {agent === 'codex' && !handoff ? (
+          <>
+            <button
+              ref={modelButton}
+              className="composer-trigger codex-merged-trigger"
+              type="button"
+              aria-label="选择模型与推理档位"
+              title={modelTitle}
+              aria-haspopup="dialog"
+              aria-expanded={open === 'model'}
+              aria-controls={open === 'model' ? modelMenuId : undefined}
+              onClick={event => {
+                if (open !== 'model' && !hasCachedModels) loadModels();
+                toggle('model', event);
+              }}
+            >
+              <span className="codex-merged-model">{modelLabel}</span>
+              {view.serviceTier === 'fast' && <Zap size={12} className="codex-merged-fast" fill="currentColor" aria-label="Fast 1.5x" />}
+              {efforts.length > 0 && (
+                <span className="codex-merged-effort">{codexEffortShort[activeEffort] || effortLabel}</span>
+              )}
+            </button>
+            {open === 'model' && (
+              <CodexModelEffortPopover
+                id={modelMenuId}
+                name={name}
+                models={models}
+                currentModelId={currentModelId}
+                modelLabel={modelLabel}
+                efforts={efforts}
+                activeEffort={activeEffort}
+                defaultEffort={selected?.defaultEffort}
+                fastMode={view.serviceTier === 'fast'}
+                toggleFast={() => {
+                  const next = view.serviceTier === 'fast' ? 'default' : 'fast';
+                  change({ serviceTier: next });
+                  saveModel?.({ serviceTier: next });
+                }}
+                loading={Boolean(catalog?.loading)}
+                error={catalog?.error}
+                ready={ready}
+                retry={() => loadModels(true)}
+                onManageProviders={onManageProviders ? () => { setOpen(''); onManageProviders(); } : undefined}
+                activeProviderName={activeProviderName}
+                chooseModel={modelId => {
+                  saveModel?.(modelId === currentModelId ? { modelId } : { modelId, effort: '' });
+                }}
+                chooseEffort={nextEffort => {
+                  saveModel?.({ effort: nextEffort });
+                }}
+              />
+            )}
+          </>
+        ) : (
+          <>
+            <div className="model-trigger-group">
+              <button ref={modelButton} className="composer-trigger model-trigger" type="button" aria-label="选择模型" title={modelTitle}
+                aria-haspopup="menu" aria-expanded={open === 'model'} aria-controls={open === 'model' ? modelMenuId : undefined}
+                onClick={event => {
+                  if (open !== 'model' && !handoff && !hasCachedModels) loadModels();
+                  toggle('model', event);
+                }}>
+                <span>{modelLabel}</span><ChevronDown size={13} aria-hidden="true" />
+              </button>
+              {!handoff && efforts.length > 0 && <button className="composer-trigger effort-trigger" type="button" aria-label="调整推理档位"
+                title="调整推理档位" aria-haspopup="menu" aria-expanded={open === 'effort'} aria-controls={open === 'effort' ? effortPanelId : undefined}
+                onClick={event => toggle('effort', event)}>
+                <span>{effortLabel}</span><ChevronDown size={12} aria-hidden="true" />
+              </button>}
+            </div>
+            {open === 'model' && <ModelMenu
+              id={modelMenuId}
+              name={name}
+              agent={agent}
+              models={models}
+              usingFallback={usingFallback}
+              ready={ready}
+              handoff={handoff}
+              modelId={currentModelId}
+              loading={Boolean(catalog?.loading)}
+              error={catalog?.error}
+              retry={() => loadModels(true)}
+              onManageProviders={onManageProviders ? () => { setOpen(''); onManageProviders(); } : undefined}
+              activeProviderName={activeProviderName}
+              choose={modelId => {
+                saveModel?.(modelId === currentModelId ? { modelId } : { modelId, effort: '' });
+                setOpen('');
+                modelButton.current?.focus();
+              }}
+            />}
+            {open === 'effort' && !handoff && efforts.length > 0 && (
+              <EffortMenu
+                id={effortPanelId}
+                agent={agent}
+                efforts={efforts}
+                viewEffort={rawEffort}
+                defaultEffort={selected?.defaultEffort}
+                choose={nextEffort => {
+                  saveModel?.({ effort: nextEffort });
+                  setOpen('');
+                  opener.current?.focus();
+                }}
+              />
+            )}
+          </>
         )}
       </div></>}
       {draftBudget && (draftBudget.chars >= 120 || draftBudget.attachmentChars > 0) && (() => {

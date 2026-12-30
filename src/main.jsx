@@ -56,6 +56,7 @@ import { ExecutionTrace, RunBlocks } from './components/RunBlocks';
 import { FileDiff } from 'lucide-react';
 import { Knowledge } from './components/Knowledge';
 import { ClaudeProvidersModal, ClaudeProvidersPanel } from './components/ClaudeProvidersPanel';
+import { CodexProvidersModal, CodexProvidersPanel } from './components/CodexProvidersPanel';
 import { DeepSeekProvidersModal, DeepSeekProvidersPanel } from './components/DeepSeekProvidersPanel';
 import { RemoteAccessSection } from './components/RemoteAccessSection';
 import { PromptTemplatesModal, expandPromptTemplate } from './components/PromptTemplatesModal';
@@ -348,7 +349,7 @@ function Sidebar({ snapshot, page, workspace, onNav, pick, agentView, changeAgen
         }}>
           {(page === 'claude' || page === 'codebuddy' || page === 'deepseek') && <><span className="new-icon-dot"><Plus size={14} strokeWidth={2.6} /></span><span>新建对话</span><kbd>Ctrl+N</kbd></>}
           {page === 'antigravity' && <><SquarePen size={14} /><span>新建对话</span><kbd>Ctrl+N</kbd></>}
-          {page === 'codex' && <><SquarePen size={14} /><span>新线程</span><kbd>Ctrl+N</kbd></>}
+          {page === 'codex' && <><SquarePen size={14} /><span>新对话</span><kbd>Ctrl+N</kbd></>}
           {page === 'opencode' && <><SquarePen size={14} /><span>新建会话</span><kbd>Ctrl+N</kbd></>}
         </button>
         {searchOpen && <label className="sidebar-search-always">
@@ -647,7 +648,7 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
       const pendingLogin = login?.state === 'starting' || login?.state === 'waiting';
       return <div className="settings-row connection" key={agent}><Logo agent={agent} /><div className="settings-info">
         <strong className="settings-conn-name"><i className={`settings-conn-dot${automatic ? ' connected' : ''}`} aria-hidden="true" />{name}</strong>
-        <span>{[cli ? automatic ? '执行器已配置' : '执行器已找到，待登录或填写密钥' : '未发现 CLI', agent === 'claude' && activeProviderName ? `当前供应商：${activeProviderName}` : '', desktop ? `已检测到 ${desktop}` : ''].filter(Boolean).join(' · ')}</span>
+        <span>{[cli ? automatic ? '执行器已配置' : '执行器已找到，待登录或填写密钥' : '未发现 CLI', (agent === 'claude' || agent === 'codex') && activeProviderName ? `当前供应商：${activeProviderName}` : '', desktop ? `已检测到 ${desktop}` : ''].filter(Boolean).join(' · ')}</span>
         {cli && <span className="connection-path" title={cli}>{source} · {cli}</span>}
         {testing[agent] ? <span role="status">正在检查执行器…</span> : check && <span className="check-result" role="status" data-ok={check.ok}>{check.text}</span>}
         {login && <span className="check-result" role="status" data-ok={login.state !== 'error'}>{login.text}</span>}
@@ -665,8 +666,10 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
       </div><div className="actions">
         <Button disabled={testing[agent]} onClick={() => connect(agent)}>{testing[agent] ? '测试中…' : '测试'}</Button>
         <Button onClick={() => perform(() => api.pickExecutable(agent))}>选 CLI</Button>
+        {source === '手动选择' && <Button onClick={() => perform(() => api.pickExecutable(agent, ''), `已恢复 ${name} 自动扫描`)}>恢复自动</Button>}
         {agent === 'deepseek' && <Button onClick={() => document.getElementById('dsh-providers-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>供应商</Button>}
         {agent === 'claude' && <Button onClick={() => document.getElementById('claude-providers-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>供应商</Button>}
+        {agent === 'codex' && <Button onClick={() => document.getElementById('codex-providers-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>供应商</Button>}
         {agent === 'codex' && cli && !automatic && (pendingLogin
           ? <Button onClick={() => perform(() => api.cancelCodexLogin())}>取消登录</Button>
           : <Button disabled={requestingLogin} onClick={async () => {
@@ -687,6 +690,8 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
         </div>
       </form>
     </div>
+    <h2 id="codex-providers-section" className="settings-title"><Cpu size={17} />Codex 供应商</h2>
+    <CodexProvidersPanel perform={perform} />
     <h2 id="claude-providers-section" className="settings-title"><Cpu size={17} />Claude Code 供应商</h2>
     <ClaudeProvidersPanel perform={perform} />
     <h2 id="dsh-providers-section" className="settings-title"><Cpu size={17} />DeepSeek Harness 供应商</h2>
@@ -946,6 +951,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const [dismissedSelfDelegation, setDismissedSelfDelegation] = useState('');
   const [dshProvidersOpen, setDshProvidersOpen] = useState(false);
   const [claudeProvidersOpen, setClaudeProvidersOpen] = useState(false);
+  const [codexProvidersOpen, setCodexProvidersOpen] = useState(false);
   const [promptTemplatesOpen, setPromptTemplatesOpen] = useState(false);
   const scrollBody = useRef(null);
   const changesToggle = useRef(null);
@@ -1195,6 +1201,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const attachments = view.attachments || [];
   const rawModelId = view.modelId ?? savedModel?.modelId ?? job?.modelId ?? '';
   const rawEffort = view.effort ?? savedModel?.effort ?? job?.effort ?? '';
+  const serviceTier = (view.serviceTier ?? savedModel?.serviceTier ?? job?.serviceTier) === 'fast' ? 'fast' : 'default';
   const catalog = snapshot.modelCatalogs?.[agent];
   const directCatalogModel = catalog?.models?.find(model => rawModelId ? model.id === rawModelId : model.isDefault);
   const variantCatalogModel = !directCatalogModel && rawModelId
@@ -1217,7 +1224,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     : 'request-review';
   const followUp = view.followUp ?? savedPermission?.followUp ?? false;
   const useKnowledge = view.useKnowledge ?? savedPermission?.useKnowledge ?? false;
-  const composerView = { ...view, modelId, effort, write, review, followUp, useKnowledge };
+  const composerView = { ...view, modelId, effort, serviceTier, write, review, followUp, useKnowledge };
   const effectiveEffort = supportedEffort && effort ? effort : (catalogModel?.defaultEffort || '');
   const resolvedVariantId = catalogModel?.variantIds
     ? (catalogModel.variantIds[effectiveEffort] || catalogModel.variantIds[catalogModel.defaultEffort] || modelId)
@@ -1225,6 +1232,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const settings = resolvedVariantId
     ? { modelId: resolvedVariantId, effort: undefined, write, review: write ? review : 'request-review', followUp: write ? followUp : false }
     : { modelId: modelId || undefined, effort: supportedEffort && effort ? effort : undefined,
+        ...(agent === 'codex' ? { serviceTier } : {}),
         write, review: write ? review : 'request-review', followUp: write ? followUp : false };
   const retryWithNewPermission = job?.prompt && (Boolean(job.write) !== write || (write && (previousReview ?? 'request-review') !== review));
   const canResend = Boolean((activeWorkspace || desktopTransfer) && !sendingBlocked && !saving
@@ -1250,7 +1258,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       : (agent !== 'codex' || !followUp || !write || snapshot.connections.antigravity?.automatic)));
 
   function saveModel(patch) {
-    const selection = { modelId, effort, ...patch };
+    const selection = { modelId, effort, ...(agent === 'codex' ? { serviceTier } : {}), ...patch };
     // Immediate optimistic update + immediate SQLite persistence (survives restarts instantly).
     remember(modelPreferenceKey, selection);
     void perform(() => api.preferences({ composerModel: { agent, ...selection } }));
@@ -1981,6 +1989,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     const onOpenPrompts = () => setPromptTemplatesOpen(true);
     const onOpenProviders = () => { if (agent === 'deepseek') setDshProvidersOpen(true); };
     const onOpenClaudeProviders = () => { if (agent === 'claude') setClaudeProvidersOpen(true); };
+    const onOpenCodexProviders = () => { if (agent === 'codex') setCodexProvidersOpen(true); };
     const onExportFile = () => downloadMarkdown();
     const onSideAskEvent = e => {
       const text = e?.detail?.text;
@@ -1999,6 +2008,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     window.addEventListener('triodock:open-prompts', onOpenPrompts);
     window.addEventListener('triodock:open-dsh-providers', onOpenProviders);
     window.addEventListener('triodock:open-claude-providers', onOpenClaudeProviders);
+    window.addEventListener('triodock:open-codex-providers', onOpenCodexProviders);
     window.addEventListener('triodock:export-md-file', onExportFile);
     window.addEventListener('triodock:side-question', onSideAskEvent);
     window.addEventListener('keydown', onCopyLatestShortcut);
@@ -2006,6 +2016,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       window.removeEventListener('triodock:open-prompts', onOpenPrompts);
       window.removeEventListener('triodock:open-dsh-providers', onOpenProviders);
       window.removeEventListener('triodock:open-claude-providers', onOpenClaudeProviders);
+      window.removeEventListener('triodock:open-codex-providers', onOpenCodexProviders);
       window.removeEventListener('triodock:export-md-file', onExportFile);
       window.removeEventListener('triodock:side-question', onSideAskEvent);
       window.removeEventListener('keydown', onCopyLatestShortcut);
@@ -2079,7 +2090,15 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   };
   const composerElement = (
     <>
-      {!connection.automatic && !desktopTransfer && !handoff && <div className="agent-setup" role="status"><span>{setup}</span><Button icon={Settings2} onClick={openSettings}>打开设置</Button></div>}
+      {!connection.automatic && !desktopTransfer && !handoff && <div className="agent-setup" role="status">
+        <span>{setup}</span>
+        <div className="actions">
+          {(agent === 'codex' || agent === 'claude') && connection.cli && (
+            <Button onClick={() => agent === 'codex' ? setCodexProvidersOpen(true) : setClaudeProvidersOpen(true)}>切换供应商</Button>
+          )}
+          <Button icon={Settings2} onClick={openSettings}>打开设置</Button>
+        </div>
+      </div>}
       <form className={'agent-composer' + (draggingFiles ? ' is-dragging-files' : '')} onSubmit={submit}
         onDragEnter={event => {
           if (!event.dataTransfer?.types?.includes('Files')) return;
@@ -2451,8 +2470,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           running={Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping')}
           stopping={job?.state === 'stopping'}
           onStop={() => job && perform(() => api.cancel(job.id))}
-          onManageProviders={agent === 'deepseek' ? () => setDshProvidersOpen(true) : agent === 'claude' ? () => setClaudeProvidersOpen(true) : undefined}
-          activeProviderName={agent === 'claude' ? (snapshot.connections.claude?.activeProviderName || '') : ''}
+          onManageProviders={agent === 'deepseek' ? () => setDshProvidersOpen(true) : agent === 'claude' ? () => setClaudeProvidersOpen(true) : agent === 'codex' ? () => setCodexProvidersOpen(true) : undefined}
+          activeProviderName={(agent === 'claude' || agent === 'codex') ? (snapshot.connections[agent]?.activeProviderName || '') : ''}
           {...{ change, saveModel, savePermission, handoff, handoffWrite, saving, canSend, perform, catalog, desktopTransfer, desktopAutoSend }} />
       </form>
       {agent === 'codex' && hasTranscript && <div className="codex-status-strip">
@@ -2466,7 +2485,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
       <div className="native-titlebar-left">
         <button className="icon-button sidebar-toggle" aria-label="切换工程侧栏" aria-controls="workspace-sidebar" aria-expanded={!collapsed} onClick={toggleSidebar}><PanelLeft size={15}/></button>
         {agent === 'antigravity' && activeWorkspace && <><span className="native-titlebar-crumb">{activeWorkspace.name}</span><ChevronRight size={12} className="muted" /></>}
-        <span className="native-titlebar-title" title={chatTitle}>{chatTitle || (agent === 'claude' || agent === 'codebuddy' ? '新对话' : agent === 'codex' ? '新线程' : '新会话')}</span>
+        <span className="native-titlebar-title" title={chatTitle}>{chatTitle || (agent === 'claude' || agent === 'codebuddy' || agent === 'codex' ? '新对话' : '新会话')}</span>
         {activeWorkspace && <GitStatus workspaceId={activeWorkspace.id} job={job} />}
       </div>
       <div className="native-titlebar-actions">
@@ -2600,9 +2619,9 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
                 {turn.permissionNotice && <p className="inline-notice" role="status">{turn.permissionNotice}</p>}
                 {turn.error && <div className="inline-notice">
                   <p style={{ margin: 0 }}>{turn.error}</p>
-                  {isLatestTurn && (agent === 'claude' || agent === 'deepseek') && /not logged in|\/login|401|unauthorized|authentication|api.?key|429|rate[_ -]?limit|has no configured model|model_not_found|internal error|econnrefused|fetch failed|timeout|已从 dsh/i.test(turn.error) && (
+                  {isLatestTurn && (agent === 'claude' || agent === 'deepseek' || agent === 'codex') && /not logged in|\/login|401|unauthorized|authentication|api.?key|429|rate[_ -]?limit|has no configured model|model_not_found|internal error|econnrefused|fetch failed|timeout|已从 dsh/i.test(turn.error) && (
                     <div className="dsh-inline-err-actions">
-                      <Button onClick={() => agent === 'claude' ? setClaudeProvidersOpen(true) : setDshProvidersOpen(true)}>切换供应商</Button>
+                      <Button onClick={() => agent === 'claude' ? setClaudeProvidersOpen(true) : agent === 'codex' ? setCodexProvidersOpen(true) : setDshProvidersOpen(true)}>切换供应商</Button>
                       {canResend && turn.prompt && <Button icon={RotateCcw} onClick={() => handleResendMessage(turn.prompt)}>重试</Button>}
                     </div>
                   )}
@@ -2860,6 +2879,13 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         onClose={() => setClaudeProvidersOpen(false)}
         perform={perform}
         onChanged={() => { void api.claudeModels(true).catch(() => {}); }}
+      />
+    )}
+    {codexProvidersOpen && agent === 'codex' && (
+      <CodexProvidersModal
+        onClose={() => setCodexProvidersOpen(false)}
+        perform={perform}
+        onChanged={() => { void api.codexModels(true).catch(() => {}); }}
       />
     )}
     {promptTemplatesOpen && (

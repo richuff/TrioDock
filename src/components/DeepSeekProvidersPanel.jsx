@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle, Check, CheckCircle2, CloudDownload, Eye, EyeOff, KeyRound,
+  AlertTriangle, Check, CheckCircle2, CloudDownload, Copy, Eye, EyeOff, KeyRound,
   Layers, Plus, RefreshCw, Search, Server, Star, Trash2, X, Pencil, Sparkles,
 } from 'lucide-react';
 import { api } from '../client/api';
@@ -949,6 +949,24 @@ export function DeepSeekProvidersPanel({ perform, onChanged, compact = false }) 
                   </button>
                   <button
                     type="button"
+                    className="dsh-btn-ghost"
+                    title="复制为新供应商"
+                    onClick={() => setEditor({
+                      ...createEditEditor(p, null),
+                      isNew: true,
+                      id: `${p.id}-copy`.slice(0, 60),
+                      displayName: `${p.displayName || p.id} 副本`.slice(0, 80),
+                      apiKeyEnv: suggestEnvRef(`${p.id}_copy`),
+                      autoEnv: true,
+                      hasExistingKey: false,
+                      existingKeyPreview: '',
+                      setAsDefault: false,
+                    })}
+                  >
+                    <Copy size={13} />复制
+                  </button>
+                  <button
+                    type="button"
                     className="dsh-btn-ghost is-danger"
                     title="删除供应商"
                     onClick={() => setConfirmDelete({ provider: p, removeCredential: false })}
@@ -959,7 +977,17 @@ export function DeepSeekProvidersPanel({ perform, onChanged, compact = false }) 
               </div>
 
               <div className="dsh-card-meta">
-                <span className="dsh-url" title={p.baseURL}>{p.baseURL}</span>
+                <button
+                  type="button"
+                  className="dsh-url dsh-url-copy"
+                  title={`点击复制接口地址：${p.baseURL}`}
+                  onClick={() => {
+                    if (perform) void perform(() => api.copy(p.baseURL), '已复制接口地址');
+                    else void api.copy(p.baseURL).catch(() => {});
+                  }}
+                >
+                  {p.baseURL}
+                </button>
                 <span className={`dsh-key-badge${p.hasApiKey ? ' is-ok' : ''}`}>
                   <KeyRound size={11} />
                   {p.hasApiKey
