@@ -18,14 +18,14 @@
   }
 
   /* Prevent iOS/Android auto-zoom on form controls */
-  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not(.model-search-input),
   textarea,
   select {
     font-size: 16px !important;
   }
 
   .app-shell {
-    --mobile-rail-h: 56px;
+    --mobile-rail-h: 68px;
     grid-template-columns: minmax(0, 1fr) !important;
     grid-template-rows: minmax(0, 1fr) !important;
     height: 100dvh;
@@ -46,36 +46,46 @@
     pointer-events: none;
   }
 
-  /* ── 1. Bottom Navigation Bar (.rail) ─────────────────────────────── */
+  /* ── 1. Bottom Navigation Bar (.rail) — Floating Pill Dock ────────── */
   .app-shell > .rail,
   .app-shell[data-wallpaper]:not([data-wallpaper='off']) > .rail {
     position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    left: max(10px, env(safe-area-inset-left, 0px));
+    right: max(10px, env(safe-area-inset-right, 0px));
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
     z-index: 60;
     display: flex;
     flex-direction: row;
     justify-content: flex-start;
     align-items: center;
-    gap: 4px;
-    height: calc(var(--mobile-rail-h) + env(safe-area-inset-bottom, 0px));
-    padding: 4px max(16px, env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
-    border-right: 0;
-    border-top: 1px solid var(--line);
+    gap: 5px;
+    height: 54px;
+    padding: 5px 9px;
+    border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+    border-radius: 22px;
     background: light-dark(
-      color-mix(in srgb, var(--surface) 92%, var(--canvas)),
-      color-mix(in srgb, var(--surface) 94%, var(--canvas))
+      color-mix(in srgb, var(--surface) 90%, #ffffff),
+      color-mix(in srgb, var(--surface) 90%, #101018)
     );
-    backdrop-filter: blur(18px) saturate(1.2);
-    -webkit-backdrop-filter: blur(18px) saturate(1.2);
+    box-shadow:
+      0 10px 28px rgba(15, 12, 28, 0.16),
+      0 2px 6px rgba(15, 12, 28, 0.06),
+      inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.08));
+    backdrop-filter: blur(24px) saturate(1.4);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4);
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
-    mask-image: linear-gradient(90deg, #000 0%, #000 94%, transparent 100%);
-    -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 94%, transparent 100%);
-    transition: transform 160ms ease;
+    scroll-snap-type: x proximity;
+    mask-image: none;
+    -webkit-mask-image: none;
+    transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease;
+  }
+
+  .app-shell[data-kb-open='true'] > .rail {
+    transform: translateY(calc(100% + 24px));
+    opacity: 0;
   }
 
   .app-shell > .rail::-webkit-scrollbar {
@@ -91,11 +101,11 @@
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     flex: 0 0 auto;
-    padding-left: 6px;
-    margin-left: 2px;
-    border-left: 1px solid var(--line);
+    padding-left: 0;
+    margin-left: 0;
+    border-left: 0;
   }
 
   .rail .rail-bottom {
@@ -104,45 +114,62 @@
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     flex: 0 0 auto;
-    padding-left: 6px;
-    border-left: 1px solid var(--line);
+    padding-left: 0;
+    border-left: 0;
   }
 
   .rail .rail-app,
   .rail .rail-tool {
+    position: relative;
     flex: 0 0 auto;
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    border-radius: 10px;
+    width: 42px;
+    min-width: 42px;
+    height: 42px;
+    border-radius: 14px;
+    scroll-snap-align: center;
+    transition: background 140ms ease, transform 120ms ease, color 140ms ease;
+  }
+
+  .rail .rail-app.current,
+  .rail .rail-tool.current {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+
+  .rail .rail-app:active,
+  .rail .rail-tool:active {
+    transform: scale(0.92);
   }
 
   .rail .rail-app.current::before,
   .rail .rail-tool.current::before {
-    left: 11px;
-    right: 11px;
+    left: 50%;
+    right: auto;
     top: auto;
     bottom: 2px;
-    width: auto;
+    width: 14px;
     height: 3px;
-    border-radius: 3px 3px 0 0;
+    transform: translateX(-50%);
+    border-radius: 99px;
   }
 
   .rail .rail-tool-badge {
-    top: 3px;
-    right: 3px;
+    top: 2px;
+    right: 2px;
+    transform: scale(0.92);
   }
 
   .rail .rail-count {
     right: 2px;
     bottom: 2px;
+    transform: scale(0.92);
   }
 
   .rail .provider-logo {
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
     border-radius: 8px;
   }
 
@@ -512,6 +539,25 @@
     gap: 8px;
   }
 
+  /* Remove heavy nested blur and entrance animations on mobile welcome heatmap */
+  .agy-home-host,
+  .agy-home-host .agy-card,
+  .agy-home-host .agy-hm-k {
+    animation: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    contain: layout style;
+  }
+
+  .agy-home-host .agy-card,
+  .agy-home-host .agy-hm-k {
+    background: color-mix(in srgb, var(--surface) 94%, var(--canvas));
+  }
+
+  .agy-home-host .agy-hc {
+    transition: none;
+  }
+
   /* Dark-mode legibility boost over floral wallpapers */
   .app-shell[data-theme='dark'] .agy-home-kpi,
   .app-shell[data-theme='dark'] .agy-home-heat,
@@ -561,6 +607,10 @@
     opacity: 1;
     pointer-events: auto;
     justify-content: flex-end;
+  }
+
+  .chat-request .chat-message-actions.user-actions {
+    display: none;
   }
 
   .prose :not(pre) > code {
@@ -644,16 +694,34 @@
     min-width: 0;
   }
 
+  /* Icon-only permission button on mobile to keep composer bar spacious */
   .composer-toolbar .permission-trigger {
-    max-width: 104px;
+    width: 34px;
+    min-width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 50%;
+    justify-content: center;
+    background: color-mix(in srgb, var(--surface) 75%, var(--canvas));
+    border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  }
+
+  .composer-toolbar .permission-trigger[data-permission='full-access'] {
+    color: var(--gold, #b45309);
+    border-color: color-mix(in srgb, var(--gold, #d97706) 35%, transparent);
+    background: color-mix(in srgb, var(--gold, #f59e0b) 10%, var(--surface));
+  }
+
+  .composer-toolbar .permission-trigger[data-permission='workspace-write'],
+  .composer-toolbar .permission-trigger[data-permission='request-review'] {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
   }
 
   .composer-toolbar .permission-trigger > span,
-  .composer-toolbar .model-trigger > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
+  .composer-toolbar .permission-trigger > svg:last-child {
+    display: none;
   }
 
   .composer-toolbar .composer-model {
@@ -673,12 +741,95 @@
     flex: 0 1 auto;
     min-width: 0;
     max-width: 100%;
-    padding-inline: 7px;
+    padding-inline: 9px;
+    border-radius: 999px;
+    gap: 5px;
   }
 
+  .composer-toolbar .model-trigger > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  /* Hide standalone effort button on mobile; use Level-2 picker inside ModelMenu */
   .composer-toolbar .model-trigger-group .effort-trigger {
+    display: none;
+  }
+
+  .composer-toolbar .model-mobile-effort {
+    display: inline-flex;
+    align-items: center;
     flex: 0 0 auto;
-    padding: 0 6px;
+    font-style: normal;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    padding: 2px 6px;
+    border-radius: 999px;
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    white-space: nowrap;
+  }
+
+  /* Level-2 effort row & sub-view inside ModelMenu on mobile */
+  .composer-popover.model-menu button.model-menu-effort-entry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: 0 0 auto;
+    width: auto;
+    margin: 6px 4px 2px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--canvas));
+    color: var(--ink);
+    font-size: 12.5px;
+  }
+
+  .model-menu-effort-entry-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+    font-weight: 560;
+  }
+
+  .model-menu-effort-entry-val {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--accent);
+  }
+
+  .model-menu-effort-entry-val strong {
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+
+  .composer-popover.model-menu button.model-menu-effort-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    width: auto;
+    height: 30px;
+    padding: 0 8px 0 4px;
+    border-radius: 8px;
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 650;
+  }
+
+  .model-menu-effort-default {
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .model-menu-effort-list {
+    padding-top: 2px;
   }
 
   .composer-toolbar .composer-draft-budget {
@@ -728,20 +879,71 @@
   .composer-popover.effort-menu,
   .composer-popover.model-menu,
   .composer-popover.attach-menu {
-    width: min(340px, calc(100vw - 24px));
-    max-width: calc(100vw - 24px);
+    width: min(328px, calc(100vw - 20px));
+    max-width: calc(100vw - 20px);
   }
 
-  .composer-popover button,
+  .composer-popover.model-menu {
+    max-height: min(360px, 60dvh);
+    padding: 5px;
+  }
+
+  .composer-popover.model-menu label.model-search-box {
+    margin: 0 2px 5px;
+    padding: 3px 7px;
+    gap: 5px;
+  }
+
+  .composer-popover.model-menu .model-search-input {
+    min-height: 20px;
+    font-size: 12.5px;
+    line-height: 1.2;
+  }
+
+  .composer-popover.model-menu .model-provider-tabs {
+    min-height: 28px;
+    padding: 0 2px 5px;
+    gap: 4px;
+  }
+
+  .composer-popover button:not(.model-free-pill):not(.model-prov-tab):not(.model-menu-providers-btn):not(.model-menu-refresh):not(.model-search-clear),
   .model-menu .model-option,
   .slash-menu-item,
   .mention-menu-item {
-    min-height: 38px;
+    min-height: 36px;
   }
 
-  .model-menu-refresh {
-    width: 32px;
-    height: 32px;
+  .composer-popover.model-menu button.model-free-pill {
+    height: 24px;
+    min-height: 24px;
+    padding: 0 8px;
+  }
+
+  .composer-popover.model-menu button.model-prov-tab {
+    height: 25px;
+    min-height: 25px;
+    padding: 0 8px;
+  }
+
+  .composer-popover.model-menu button.model-menu-providers-btn {
+    height: 26px;
+    min-height: 26px;
+    padding: 0 8px;
+  }
+
+  .composer-popover.model-menu button.model-search-clear {
+    width: 22px;
+    height: 22px;
+    min-height: 22px;
+    flex: 0 0 22px;
+  }
+
+  .model-menu-refresh,
+  .composer-popover.model-menu button.model-menu-refresh {
+    width: 26px;
+    height: 26px;
+    min-height: 26px;
+    flex: 0 0 26px;
   }
 
   .selection-toolbar {
@@ -1495,27 +1697,28 @@
 @media (max-width: 380px) {
   .app-shell > .rail,
   .app-shell[data-wallpaper]:not([data-wallpaper='off']) > .rail {
-    gap: 2px;
+    gap: 3px;
+    padding: 5px 7px;
+    border-radius: 20px;
   }
 
   .rail .rail-app,
   .rail .rail-tool {
-    width: 40px;
-    min-width: 40px;
-    height: 42px;
+    width: 38px;
+    min-width: 38px;
+    height: 40px;
+    border-radius: 12px;
   }
 
   .composer-toolbar .permission-trigger {
-    max-width: 86px;
-    padding: 0 6px;
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+    padding: 0;
   }
 
   .composer-toolbar .model-trigger-group .model-trigger {
-    padding-inline: 6px;
-  }
-
-  .composer-toolbar .model-trigger-group .effort-trigger {
-    padding: 0 5px;
+    padding-inline: 8px;
   }
 
   .composer-toolbar .composer-icon {

@@ -543,3 +543,66 @@ test('DeepSeek ACP preserves JSON-RPC error.data.details instead of bare Interna
     rmSync(dshHome, { recursive: true, force: true });
   }
 });
+
+test('fetchDeepSeekProviderModels clamps oversized maxTokens so DSH compaction keeps message budget', async () => {
+  const { fetchDeepSeekProviderModels } = await import('../desktop/deepseek-providers.mjs');
+  const res = await fetchDeepSeekProviderModels({
+    baseURL: 'https://example.invalid/v1',
+    apiKey: 'dummy',
+    api: 'openai-completions',
+  }, {
+    fetchImpl: async () => new Response(JSON.stringify({
+      data: [
+        { id: 'adaption-style', max_tokens: 1048576 },
+        { id: 'equal-limit', context_length: 1048576, max_tokens: 1048576 },
+        { id: 'normal-model', context_length: 128000, max_tokens: 8192 },
+      ],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.models[0], { id: 'adaption-style', name: 'adaption-style', contextWindow: 1048576, maxTokens: 65536 });
+  assert.deepEqual(res.models[1], { id: 'equal-limit', name: 'equal-limit', contextWindow: 1048576, maxTokens: 65536 });
+  assert.deepEqual(res.models[2], { id: 'normal-model', name: 'normal-model', contextWindow: 128000, maxTokens: 8192 });
+});
+
+test('saveDeepSeekProvider clearApiKey preserves shared credential referenced by another provider', async () => {
+  const { saveDeepSeekProvider, getDeepSeekProvidersSnapshot } = await import('../desktop/deepseek-providers.mjs');
+  const dshHome = makeTempDshHome();
+  try {
+    await saveDeepSeekProvider({
+      id: 'prov-a',
+      displayName: 'Prov A',
+      api: 'openai-completions',
+      baseURL: 'https://a.example.invalid/v1',
+      apiKeyEnv: 'SHARED_RELAY_KEY',
+      apiKey: 'sk-shared-secret-value',
+      models: [{ id: 'm1', name: 'm1' }],
+    }, { env: { DSH_HOME: dshHome }, home: dshHome });
+
+    await saveDeepSeekProvider({
+      id: 'prov-b',
+      displayName: 'Prov B',
+      api: 'openai-completions',
+      baseURL: 'https://b.example.invalid/v1',
+      apiKeyEnv: 'SHARED_RELAY_KEY',
+      models: [{ id: 'm2', name: 'm2' }],
+    }, { env: { DSH_HOME: dshHome }, home: dshHome });
+
+    // Clearing prov-a must NOT delete SHARED_RELAY_KEY since prov-b still references it.
+    await saveDeepSeekProvider({
+      id: 'prov-a',
+      displayName: 'Prov A',
+      api: 'openai-completions',
+      baseURL: 'https://a.example.invalid/v1',
+      apiKeyEnv: 'SHARED_RELAY_KEY',
+      clearApiKey: true,
+      models: [{ id: 'm1', name: 'm1' }],
+    }, { env: { DSH_HOME: dshHome }, home: dshHome });
+
+    const snap = await getDeepSeekProvidersSnapshot({ env: { DSH_HOME: dshHome }, home: dshHome });
+    const provB = snap.providers.find(p => p.id === 'prov-b');
+    assert.equal(provB?.hasApiKey, true);
+  } finally {
+    rmSync(dshHome, { recursive: true, force: true });
+  }
+});

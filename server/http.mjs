@@ -211,7 +211,7 @@ export async function startHttpServer({
 
   function setAuthCookie(res, req) {
     const secure = req && isHttpsRequest(req) ? '; Secure' : '';
-    res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(authToken)}; HttpOnly; SameSite=Strict; Path=/${secure}`);
+    res.setHeader('Set-Cookie', `${COOKIE_NAME}=${encodeURIComponent(authToken)}; Max-Age=31536000; HttpOnly; SameSite=Strict; Path=/${secure}`);
   }
 
   const server = createServer(async (req, res) => {

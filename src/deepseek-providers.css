@@ -830,7 +830,7 @@
 
 /* Quick link & provider grouping inside DeepSeek model picker popover */
 .composer-model .model-menu.is-grouped-menu {
-  width: min(376px, calc(100vw - 24px));
+  width: min(340px, calc(100vw - 24px));
 }
 .model-menu-head-actions {
   display: inline-flex;
@@ -871,9 +871,12 @@
 .model-provider-tabs {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
+  min-height: 28px;
   gap: 5px;
   overflow-x: auto;
-  padding: 0 4px 7px;
+  overflow-y: hidden;
+  padding: 0 4px 5px;
   margin-bottom: 2px;
   scrollbar-width: none;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);

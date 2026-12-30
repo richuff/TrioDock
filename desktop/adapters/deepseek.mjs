@@ -1,9 +1,15 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
-import { zstdDecompressSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { zstdDecompress } from 'node:zlib';
 import { resolveDshHome } from '../deepseek-providers.mjs';
 import { nodeScriptExecutable, worker } from '../process.mjs';
 import { appendStreamSegment } from './stream-text.mjs';
+
+const zstdDecompressAsync = typeof zstdDecompress === 'function' ? promisify(zstdDecompress) : null;
+const usageLogCache = new Map();
+const USAGE_LOG_CACHE_MAX = 16;
 
 function isElectronBinary(filePath) {
   return /(?:^|[\\/])(?:triodock|electron)(?:\.exe)?$/i.test(String(filePath || '').trim());
@@ -237,12 +243,29 @@ function findSessionLogPath(dshHome, sessionId) {
   return '';
 }
 
-function readDeepSeekTurnUsage(dshHome, sessionId, turnStartedAt) {
-  if (typeof zstdDecompressSync !== 'function') return null;
+async function readDeepSeekTurnUsage(dshHome, sessionId, turnStartedAt) {
+  if (!zstdDecompressAsync) return null;
   const logPath = findSessionLogPath(dshHome, sessionId);
   if (!logPath) return null;
   try {
-    const raw = zstdDecompressSync(readFileSync(logPath)).toString('utf8');
+    const st = await stat(logPath);
+    const cacheKey = logPath;
+    const cached = usageLogCache.get(cacheKey);
+    let raw;
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      raw = cached.raw;
+      // Refresh LRU position
+      usageLogCache.delete(cacheKey);
+      usageLogCache.set(cacheKey, cached);
+    } else {
+      const compressed = await readFile(logPath);
+      raw = (await zstdDecompressAsync(compressed)).toString('utf8');
+      if (usageLogCache.size >= USAGE_LOG_CACHE_MAX) {
+        const oldestKey = usageLogCache.keys().next().value;
+        if (oldestKey !== undefined) usageLogCache.delete(oldestKey);
+      }
+      usageLogCache.set(cacheKey, { mtimeMs: st.mtimeMs, size: st.size, raw });
+    }
     const lines = raw.split(/\r?\n/);
     let inputTokens = 0;
     let outputTokens = 0;
@@ -591,7 +614,10 @@ export async function runDeepSeek(file, job, context, mcp) {
     }
     if (!closing) canReuse = true;
     if (context.cost) {
-      const logUsage = !context.launch ? readDeepSeekTurnUsage(dshHome, sessionId, turnStartedAt) : null;
+      const hasAcpUsage = Number.isFinite(lastUsage?.inputTokens) && Number.isFinite(lastUsage?.outputTokens);
+      const logUsage = (!context.launch && !hasAcpUsage)
+        ? await readDeepSeekTurnUsage(dshHome, sessionId, turnStartedAt)
+        : null;
       const inputTokens = logUsage
         ? logUsage.inputTokens
         : (Number.isFinite(lastUsage?.inputTokens) ? lastUsage.inputTokens : null);

@@ -307,17 +307,32 @@ function upsertPatchEntry(entries, id, name, nextConfig) {
   return list;
 }
 
+function normalizeModelLimits(rawCw, rawMt) {
+  let cw = Number.isFinite(Number(rawCw)) && Number(rawCw) >= 1024 ? Math.floor(Number(rawCw)) : undefined;
+  let mt = Number.isFinite(Number(rawMt)) && Number(rawMt) >= 1 ? Math.floor(Number(rawMt)) : undefined;
+  // Some relays return context_length in max_tokens without context_length set,
+  // or set maxTokens === contextWindow which breaks DSH compaction-basic.
+  if (cw === undefined && mt !== undefined && mt >= 131072) {
+    cw = mt;
+    mt = Math.min(65536, Math.max(8192, Math.floor(cw / 4)));
+  } else if (cw !== undefined && mt !== undefined && mt >= cw) {
+    mt = Math.min(65536, Math.max(4096, Math.floor(cw / 4)));
+  }
+  return {
+    ...(cw !== undefined ? { contextWindow: cw } : {}),
+    ...(mt !== undefined ? { maxTokens: mt } : {}),
+  };
+}
+
 function normalizeModelEntry(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = String(raw.id || '').trim();
   if (!id) return null;
-  const out = { id, name: String(raw.name || id).trim() || id };
-  if (Number.isFinite(Number(raw.contextWindow)) && Number(raw.contextWindow) >= 1024) {
-    out.contextWindow = Math.floor(Number(raw.contextWindow));
-  }
-  if (Number.isFinite(Number(raw.maxTokens)) && Number(raw.maxTokens) >= 1) {
-    out.maxTokens = Math.floor(Number(raw.maxTokens));
-  }
+  const out = {
+    id,
+    name: String(raw.name || id).trim() || id,
+    ...normalizeModelLimits(raw.contextWindow, raw.maxTokens),
+  };
   if (Array.isArray(raw.input)) {
     const modalities = [...new Set(raw.input.filter(m => m === 'text' || m === 'image'))];
     if (modalities.length) out.input = modalities;
@@ -498,8 +513,31 @@ export async function saveDeepSeekProvider(input, { env = process.env, home = ho
     ? [...new Set(input.defaultInput.filter(m => m === 'text' || m === 'image'))]
     : undefined;
 
+  const acpPath = join(dshHome, 'profiles', 'acp', 'cordis.patch.yml');
+  const webPath = join(dshHome, 'profiles', 'web', 'cordis.patch.yml');
+  const headlessPath = join(dshHome, 'profiles', 'headless', 'cordis.patch.yml');
+
   if (clearApiKey && apiKeyEnv) {
-    await writeDshCredentialRef(dshHome, apiKeyEnv, null);
+    let sharedElsewhere = false;
+    for (const patchPath of [acpPath, webPath, headlessPath]) {
+      if (!existsSync(patchPath)) continue;
+      const { entries } = await readPatchEntries(patchPath);
+      for (const entry of entries) {
+        if (entry?.id === 'llm-pi-ai' && entry?.config?.providers) {
+          for (const [provId, provCfg] of Object.entries(entry.config.providers)) {
+            if (provId !== id && typeof provCfg?.apiKeyEnv === 'string' && provCfg.apiKeyEnv.trim() === apiKeyEnv) {
+              sharedElsewhere = true;
+              break;
+            }
+          }
+        }
+        if (sharedElsewhere) break;
+      }
+      if (sharedElsewhere) break;
+    }
+    if (!sharedElsewhere) {
+      await writeDshCredentialRef(dshHome, apiKeyEnv, null);
+    }
   } else if (rawApiKey && apiKeyEnv) {
     await writeDshCredentialRef(dshHome, apiKeyEnv, rawApiKey);
   }
@@ -507,10 +545,6 @@ export async function saveDeepSeekProvider(input, { env = process.env, home = ho
   const syncTargets = Array.isArray(input?.syncTargets) && input.syncTargets.length
     ? input.syncTargets
     : ['acp', 'web'];
-
-  const acpPath = join(dshHome, 'profiles', 'acp', 'cordis.patch.yml');
-  const webPath = join(dshHome, 'profiles', 'web', 'cordis.patch.yml');
-  const headlessPath = join(dshHome, 'profiles', 'headless', 'cordis.patch.yml');
 
   const writeProfile = async (patchPath, { createIfMissing = false } = {}) => {
     if (!createIfMissing && !existsSync(dirname(patchPath))) return;
@@ -844,8 +878,7 @@ export async function fetchDeepSeekProviderModels(input, { env = process.env, ho
       models.push({
         id,
         name: String(item?.display_name || item?.name || id).trim() || id,
-        ...(Number.isFinite(cw) && cw >= 1024 ? { contextWindow: Math.floor(cw) } : {}),
-        ...(Number.isFinite(mt) && mt >= 1 ? { maxTokens: Math.floor(mt) } : {}),
+        ...normalizeModelLimits(cw, mt),
       });
     }
     return {

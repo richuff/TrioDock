@@ -343,6 +343,18 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
     }
   }
 
+  useEffect(() => {
+    const onKey = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
   return createPortal(
     <div className="dsh-modal-backdrop" role="presentation" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="dsh-modal" role="dialog" aria-modal="true" aria-label={editor.isNew ? '新增 DeepSeek 供应商' : `编辑供应商 ${editor.displayName}`}>

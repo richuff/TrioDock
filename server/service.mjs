@@ -87,6 +87,7 @@ export function createTrioDockService({
   const extensionsHub = createExtensionsHub({ homeDir: nativeHistoryHome, dataDir, env });
   const connections = {};
   const taskTokens = new Map();
+  const taskTokenIndex = new Map();
   let commands = {};
   let discovered = {};
   let executiveCatalog = {};
@@ -477,7 +478,9 @@ export function createTrioDockService({
     const workspace = scheduler.workspace(job.workspaceId);
     if (!nodePath || !workspace.shared.includes(job.agent)) return null;
     const token = createIdentity();
-    taskTokens.set(job.id, {
+    const existingPrincipal = taskTokens.get(job.id);
+    if (existingPrincipal) taskTokenIndex.delete(existingPrincipal.token);
+    const principal = {
       token,
       jobId: job.id,
       agent: job.agent,
@@ -486,12 +489,17 @@ export function createTrioDockService({
       depth: job.depth,
       isolated: job.isolated,
       baseCommit: job.baseCommit,
-    });
+    };
+    taskTokens.set(job.id, principal);
+    taskTokenIndex.set(token, principal);
     return mcpConfigFor(token, job.agent);
   }
 
   function authorize(token) {
-    for (const principal of taskTokens.values()) if (matchToken(principal.token, token)) return principal;
+    if (typeof token === 'string' && token) {
+      const hit = taskTokenIndex.get(token);
+      if (hit && matchToken(hit.token, token)) return hit;
+    }
     for (const agent of agents) if (matchToken(tokens[agent], token)) return { agent };
     return null;
   }
@@ -1948,7 +1956,11 @@ export function createTrioDockService({
       claudeReady: () => Boolean(commands.claude),
       claudeProvider: () => (commands.claude ? resolveActiveClaudeProvider(store, platform.secretBox) : null),
       claudeKey: () => (commands.claude && !resolveActiveClaudeProvider(store, platform.secretBox) ? claudeKey() : ''),
-      releaseMcp: jobId => taskTokens.delete(jobId),
+      releaseMcp: jobId => {
+        const existingPrincipal = taskTokens.get(jobId);
+        if (existingPrincipal) taskTokenIndex.delete(existingPrincipal.token);
+        taskTokens.delete(jobId);
+      },
       onNewConversation: job => {
         if (closed || prefs().autoTitle === false) return;
         if (isMeaninglessTaskText(job.prompt)) return;

@@ -127,15 +127,30 @@ function browserPickTextFiles(): Promise<{ items: Array<Record<string, any>>; er
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
+    let settled = false;
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (value: { items: Array<Record<string, any>>; errors: string[] }) => {
+      if (settled) return;
+      settled = true;
+      if (focusTimer) clearTimeout(focusTimer);
+      window.removeEventListener('focus', onWindowFocus);
+      resolve(value);
+    };
+    const onWindowFocus = () => {
+      if (focusTimer) clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => finish({ items: [], errors: [] }), 400);
+    };
     input.onchange = async () => {
+      if (focusTimer) clearTimeout(focusTimer);
       const files = [...(input.files || [])];
       const result = await collectBrowserAttachments(
         files,
         payload => invokeWeb('saveImageAttachment', payload),
       );
-      resolve(result);
+      finish(result);
     };
-    input.oncancel = () => resolve({ items: [], errors: [] });
+    input.oncancel = () => finish({ items: [], errors: [] });
+    window.addEventListener('focus', onWindowFocus, { once: true });
     input.click();
   });
 }

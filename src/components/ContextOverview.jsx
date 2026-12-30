@@ -1002,10 +1002,41 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
 /* ==========================================================================
    3. New-Chat Home Inline Overview Widget (HOME_ID parity)
    ========================================================================== */
+const homeOverviewMemCache = new Map();
+const homeHtmlMemCache = new Map();
+const HOME_HTML_CACHE_PREFIX = 'triodock:ctx-home-html:';
+
+function readHomeHtmlCache(engine, heatMetric) {
+  const key = `${engine || 'all'}:${heatMetric || 'tokens'}`;
+  if (homeHtmlMemCache.has(key)) return homeHtmlMemCache.get(key);
+  try {
+    const raw = localStorage.getItem(HOME_HTML_CACHE_PREFIX + key);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.html === 'string' && parsed.html) {
+        homeHtmlMemCache.set(key, parsed);
+        return parsed;
+      }
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function writeHomeHtmlCache(engine, heatMetric, dataHash, html) {
+  const key = `${engine || 'all'}:${heatMetric || 'tokens'}`;
+  const entry = { dataHash: dataHash || '', html };
+  homeHtmlMemCache.set(key, entry);
+  try {
+    localStorage.setItem(HOME_HTML_CACHE_PREFIX + key, JSON.stringify(entry));
+  } catch { /* ignore quota errors */ }
+}
+
 export const ContextHomeWidget = memo(function ContextHomeWidget({ engine, onOpenOverview }) {
   const prefs = useAgyPrefs();
-  const [overview, setOverview] = useState(null);
+  const engKey = engine || 'all';
   const [heatMetric, setHeatMetric] = useState('tokens');
+  const [overview, setOverview] = useState(() => homeOverviewMemCache.get(engKey) || null);
+  const [cachedEntry, setCachedEntry] = useState(() => readHomeHtmlCache(engKey, 'tokens'));
   const hostRef = useRef(null);
   const onOpenOverviewRef = useRef(onOpenOverview);
   const renderKeyRef = useRef('');
@@ -1018,22 +1049,46 @@ export const ContextHomeWidget = memo(function ContextHomeWidget({ engine, onOpe
   }, []);
 
   useEffect(() => {
+    setOverview(homeOverviewMemCache.get(engKey) || null);
+    setCachedEntry(readHomeHtmlCache(engKey, heatMetric));
+    renderKeyRef.current = '';
+  }, [engKey, heatMetric]);
+
+  useEffect(() => {
     if (!prefs.showHome) return undefined;
     let active = true;
-    api.contextStats({ days: 0, engine: engine || 'all', compact: true, force: false })
-      .then(res => { if (active) setOverview(prev => (prev && res && prev.dataHash && prev.dataHash === res.dataHash && prev.engine === res.engine ? prev : res)); })
+    api.contextStats({ days: 0, engine: engKey, compact: true, force: false })
+      .then(res => {
+        if (!active || !res) return;
+        homeOverviewMemCache.set(engKey, res);
+        setOverview(prev => (prev && prev.dataHash && prev.dataHash === res.dataHash && prev.engine === res.engine ? prev : res));
+      })
       .catch(() => {});
     return () => { active = false; };
-  }, [engine, prefs.showHome]);
+  }, [engKey, prefs.showHome]);
 
   useEffect(() => {
     const el = hostRef.current;
-    if (!el || !overview) return;
-    const key = `${overview.engine || 'all'}:${overview.dataHash || ''}:${heatMetric}`;
-    if (renderKeyRef.current !== key || !el.childElementCount) {
-      el.innerHTML = homeBodyHtml(overview, heatMetric);
-      applyI18nToRoot(el);
-      renderKeyRef.current = key;
+    if (!el) return undefined;
+
+    if (overview && overview.totals?.sessions > 0) {
+      const key = `${overview.engine || 'all'}:${overview.dataHash || ''}:${heatMetric}`;
+      if (renderKeyRef.current !== key || !el.childElementCount) {
+        if (renderKeyRef.current) el.classList.add('agy-no-anim');
+        const html = homeBodyHtml(overview, heatMetric);
+        el.innerHTML = html;
+        applyI18nToRoot(el);
+        writeHomeHtmlCache(engKey, heatMetric, overview.dataHash, html);
+        renderKeyRef.current = key;
+      }
+    } else if (cachedEntry?.html) {
+      const key = `cache:${engKey}:${cachedEntry.dataHash}:${heatMetric}`;
+      if (renderKeyRef.current !== key || !el.childElementCount) {
+        el.classList.add('agy-no-anim');
+        el.innerHTML = cachedEntry.html;
+        applyI18nToRoot(el);
+        renderKeyRef.current = key;
+      }
     }
 
     const onClick = e => {
@@ -1043,9 +1098,10 @@ export const ContextHomeWidget = memo(function ContextHomeWidget({ engine, onOpe
     };
     el.addEventListener('click', onClick);
     return () => el.removeEventListener('click', onClick);
-  }, [overview, heatMetric]);
+  }, [overview, cachedEntry, engKey, heatMetric]);
 
-  if (!prefs.showHome || !overview || !(overview.totals?.sessions > 0)) return null;
+  const hasContent = Boolean((overview && overview.totals?.sessions > 0) || cachedEntry?.html);
+  if (!prefs.showHome || !hasContent) return null;
   return <div ref={hostRef} className="agy-scope agy-home-host" />;
 });
 

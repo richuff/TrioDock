@@ -64,7 +64,8 @@ export function usePopoverPlacement(anchorRef, popoverRef, { align = 'left', max
       // Prefer opening downward when below has >= 220px or more room than above.
       const placeBottom = availBelow >= 220 || availBelow >= availAbove;
       const rawMaxH = placeBottom ? availBelow : availAbove;
-      const maxHeight = Math.max(0, Math.round(Math.min(maxHeightCap, rawMaxH)));
+      const minUsableH = Math.min(maxHeightCap, 140);
+      const maxHeight = Math.max(minUsableH, Math.round(Math.min(maxHeightCap, rawMaxH)));
       const availW = Math.max(0, b.right - b.left);
       const maxWidth = Math.max(0, Math.round(Math.min(maxWidthCap, availW)));
       // Temporarily apply the new maxWidth so widening the viewport isn't clamped by the stale inline style.

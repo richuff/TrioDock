@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUp, Check, ChevronDown, ChevronRight, Clipboard, Code2, ExternalLink,
+  ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Code2, ExternalLink,
   FilePlus2, FileText, Hand, Image as ImageIcon, Infinity as InfinityIcon, Lock, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, SlidersHorizontal, Square, X, Zap,
 } from 'lucide-react';
 import { api } from '../client/api';
@@ -94,11 +94,13 @@ function isFreeModel(model) {
 function ModelMenu({
   id, name, agent, models, usingFallback, modelId, loading, error, ready, handoff,
   retry, choose, onManageProviders, activeProviderName,
+  efforts = [], activeEffort = '', defaultEffort = '', effortLabel = '', onChooseEffort,
 }) {
   const menu = useRef(null);
   const [filter, setFilter] = useState('');
   const [activeProvider, setActiveProvider] = useState('all');
   const [onlyFree, setOnlyFree] = useState(false);
+  const [showEffortStep, setShowEffortStep] = useState(false);
   const defaultModel = models?.find(model => model.isDefault);
   const missingModel = Boolean(modelId && !models?.some(model =>
     model.id === modelId || (model.variantIds && Object.values(model.variantIds).includes(modelId))));
@@ -196,7 +198,8 @@ function ModelMenu({
   });
 
   function navigate(event) {
-    if (event.target?.closest?.('input')) return;
+    const inInput = Boolean(event.target?.closest?.('input'));
+    if (inInput && !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     const items = [...menu.current.querySelectorAll('.model-option:not(:disabled)')];
     if (!items.length) return;
@@ -254,6 +257,58 @@ function ModelMenu({
 
   const defaultProvMeta = defaultModel && useGrouping ? resolveModelProviderMeta(defaultModel, agent) : null;
 
+  if (showEffortStep && !handoff && efforts.length > 0 && onChooseEffort) {
+    return <div id={id} ref={menu} className={`composer-popover model-menu engine-${agent} is-effort-step`} role="menu" aria-label={name + ' 推理档位'}
+      data-placement={placement} style={popStyle || undefined}
+      tabIndex={-1} onKeyDown={event => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          setShowEffortStep(false);
+          return;
+        }
+        navigate(event);
+      }}>
+      <div className="model-menu-heading" role="presentation">
+        <button
+          type="button"
+          className="model-menu-effort-back"
+          onClick={() => setShowEffortStep(false)}
+          aria-label="返回模型列表"
+        >
+          <ChevronLeft size={15} aria-hidden="true" />
+          <span>推理档位</span>
+        </button>
+        {defaultEffort && (
+          <small className="model-menu-effort-default">默认：{effortLabels[defaultEffort] || defaultEffort}</small>
+        )}
+      </div>
+      <div className="model-menu-list model-menu-effort-list" role="presentation">
+        {efforts.map(level => {
+          const checked = level === activeEffort;
+          return <button
+            key={level}
+            type="button"
+            className="model-option"
+            role="menuitemradio"
+            aria-checked={checked}
+            tabIndex={-1}
+            onClick={() => onChooseEffort(level)}
+          >
+            <span className="model-option-main">
+              <span className="model-option-title">
+                {effortLabels[level] || level}
+                {level === defaultEffort && <em className="model-option-prov-tag">默认</em>}
+              </span>
+              {effortDescriptions[level] && <small>{effortDescriptions[level]}</small>}
+            </span>
+            {checked && <Check size={17} aria-hidden="true" />}
+          </button>;
+        })}
+      </div>
+    </div>;
+  }
+
   return <div id={id} ref={menu} className={`composer-popover model-menu engine-${agent}${useGrouping ? ' is-grouped-menu' : ''}`} role="menu" aria-label={name + ' 模型'}
     data-placement={placement} style={popStyle || undefined}
     tabIndex={-1} onKeyDown={navigate}>
@@ -304,12 +359,6 @@ function ModelMenu({
               event.preventDefault();
               event.stopPropagation();
               if (filteredModels?.[0]) choose(filteredModels[0].id);
-            } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.nativeEvent.isComposing) {
-              const items = [...(menu.current?.querySelectorAll('.model-option:not(:disabled)') || [])];
-              if (items.length) {
-                event.preventDefault();
-                items[event.key === 'ArrowDown' ? 0 : items.length - 1].focus();
-              }
             }
           }}
         />
@@ -395,6 +444,22 @@ function ModelMenu({
         : filteredModels?.map(model => option(model.id, model.label || model.id, formatModelDescription(model)))}
       {filteredModels && !filteredModels.length && <p className="model-empty-search">没有匹配的模型</p>}
     </div>}
+    {!handoff && efforts.length > 0 && onChooseEffort && (
+      <button
+        type="button"
+        className="model-menu-effort-entry"
+        onClick={() => setShowEffortStep(true)}
+      >
+        <span className="model-menu-effort-entry-label">
+          <SlidersHorizontal size={13} aria-hidden="true" />
+          <span>推理档位</span>
+        </span>
+        <span className="model-menu-effort-entry-val">
+          <strong>{effortLabel || effortLabels[activeEffort] || '默认'}</strong>
+          <ChevronRight size={14} aria-hidden="true" />
+        </span>
+      </button>
+    )}
     {handoff && <p role="status">接力任务使用目标执行器的默认模型。</p>}
     {!handoff && !error && ready && (!models || (usingFallback && loading)) && (
       <p role="status" aria-live="polite">正在读取本机模型…</p>
@@ -1122,7 +1187,9 @@ export function ComposerToolbar({
                   if (open !== 'model' && !handoff && !hasCachedModels) loadModels();
                   toggle('model', event);
                 }}>
-                <span>{modelLabel}</span><ChevronDown size={13} aria-hidden="true" />
+                <span>{modelLabel}</span>
+                {!handoff && efforts.length > 0 && <em className="model-mobile-effort">{effortLabel}</em>}
+                <ChevronDown size={13} aria-hidden="true" />
               </button>
               {!handoff && efforts.length > 0 && <button className="composer-trigger effort-trigger" type="button" aria-label="调整推理档位"
                 title="调整推理档位" aria-haspopup="menu" aria-expanded={open === 'effort'} aria-controls={open === 'effort' ? effortPanelId : undefined}
@@ -1146,6 +1213,15 @@ export function ComposerToolbar({
               activeProviderName={activeProviderName}
               choose={modelId => {
                 saveModel?.(modelId === currentModelId ? { modelId } : { modelId, effort: '' });
+                setOpen('');
+                modelButton.current?.focus();
+              }}
+              efforts={efforts}
+              activeEffort={activeEffort}
+              defaultEffort={selected?.defaultEffort}
+              effortLabel={effortLabel}
+              onChooseEffort={nextEffort => {
+                saveModel?.({ effort: nextEffort });
                 setOpen('');
                 modelButton.current?.focus();
               }}

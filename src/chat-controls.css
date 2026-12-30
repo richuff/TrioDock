@@ -2583,26 +2583,36 @@ body.resizing iframe, body.resizing webview { pointer-events: none !important; }
 .composer-model .model-menu {
   width: min(336px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
+  max-height: min(380px, calc(100dvh - 32px));
+  overflow: hidden;
   padding: 6px;
   border-radius: 14px;
   box-shadow: var(--lift);
   animation: none;
 }
-.model-search-box {
+.composer-popover.model-menu label.model-search-box {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
+  width: auto;
+  max-width: none;
   gap: 6px;
-  margin: 0 4px 6px;
-  padding: 5px 9px;
+  margin: 0 4px 7px;
+  padding: 5px 8px;
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--canvas);
   color: var(--muted);
+  box-sizing: border-box;
+}
+.model-search-box > svg {
+  flex: 0 0 auto;
 }
 .model-search-box input.model-search-input {
-  flex: 1;
+  flex: 1 1 auto;
+  width: auto;
   min-width: 0;
-  min-height: 20px;
+  min-height: 22px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2610,7 +2620,7 @@ body.resizing iframe, body.resizing webview { pointer-events: none !important; }
   font-size: 12.5px;
 }
 .model-search-box input.model-search-input:focus { outline: none; }
-.model-search-clear {
+.composer-popover.model-menu button.model-search-clear {
   display: inline-grid;
   place-items: center;
   width: 18px;
@@ -2621,31 +2631,37 @@ body.resizing iframe, body.resizing webview { pointer-events: none !important; }
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  flex: 0 0 auto;
+  flex: 0 0 18px;
 }
-.model-search-clear:hover {
+.composer-popover.model-menu button.model-search-clear:hover {
   background: var(--hover);
   color: var(--ink);
 }
-.model-free-pill {
+.composer-popover.model-menu button.model-free-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
-  height: 21px;
-  padding: 0 7px;
+  width: auto;
+  height: 22px;
+  padding: 0 8px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--muted);
   font-size: 11px;
   font-weight: 560;
+  line-height: 1;
   cursor: pointer;
   white-space: nowrap;
   transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
 }
-.model-free-pill:hover {
+.composer-popover.model-menu button.model-free-pill:hover {
   border-color: var(--accent);
   color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
 }
-.model-free-pill.is-active {
+.composer-popover.model-menu button.model-free-pill.is-active {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-ink);
@@ -2660,6 +2676,7 @@ body.resizing iframe, body.resizing webview { pointer-events: none !important; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex: 0 0 auto;
   gap: 8px;
   padding: 6px 10px 7px;
   color: var(--muted);
@@ -2684,14 +2701,22 @@ body.resizing iframe, body.resizing webview { pointer-events: none !important; }
   color: var(--ink);
 }
 .model-menu-list {
-  max-height: min(300px, 44vh);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(256px, 42vh);
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   contain: layout style;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--muted) 42%, transparent) transparent;
   scrollbar-gutter: stable;
   padding-right: 2px;
+}
+.model-menu-list::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 .model-menu .model-option {
   min-height: 35px;
@@ -2824,6 +2849,10 @@ body.resizing iframe, body.resizing webview { pointer-events: none !important; }
 }
 .model-menu-refresh:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
 .model-menu-refresh .spinning { animation: spin 0.9s linear infinite; }
+.model-mobile-effort,
+.model-menu-effort-entry {
+  display: none;
+}
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .permission-trigger[data-permission='read-only'] { color: var(--muted); }
