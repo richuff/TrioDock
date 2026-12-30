@@ -422,12 +422,13 @@ export class ProgressHub {
   }
 
   resolveAgentId(principal, input) {
+    if (principal?.jobId) return `triodock:${principal.agent || 'custom'}`;
     if (input?.agentId) return input.agentId;
-    if (principal?.jobId) return `${principal.agent}:job:${principal.jobId}`;
     return `${principal?.agent || 'custom'}:default`;
   }
 
   resolveAgentName(principal, input, existing) {
+    if (existing?.id?.startsWith('triodock:') && existing?.name) return existing.name;
     if (input?.name || input?.agentName) return input.name || input.agentName;
     if (existing?.name) return existing.name;
     const labels = { claude: 'Claude', antigravity: 'Antigravity', codex: 'Codex', opencode: 'OpenCode', codebuddy: 'CodeBuddy', deepseek: 'DeepSeek', user: '用户', custom: 'Agent' };

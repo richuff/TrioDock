@@ -1,7 +1,8 @@
 import { homedir, tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { join, basename, parse, relative, isAbsolute } from 'node:path';
+import { existsSync } from 'node:fs';
+import { mkdir, open, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
+import { join, basename, parse, relative, isAbsolute, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { z } from 'zod';
 import { createIdentity, matchToken, listenBridge } from '../desktop/bridge.mjs';
@@ -53,6 +54,7 @@ import { createBalanceService } from '../desktop/usage.mjs';
 import { collectContextStatsAsync } from '../desktop/context-stats-async.mjs';
 import { createSshBridge } from '../desktop/ssh-bridge.mjs';
 import { createExtensionsHub } from '../desktop/extensions-hub.mjs';
+import { AGY_BROWSER_ACTIONS, callAgyBrowser, findExternalBrowsers, launchExternalBrowser, probeAgyBrowserStatus } from '../desktop/browser-bridge.mjs';
 import { readGitWorkspaceDiff, readGitWorkspaceStatus } from '../desktop/git-status.mjs';
 import { generateConversationTitle } from '../desktop/title-generator.mjs';
 import { normalizeAllowedHosts, probeTailscale } from '../desktop/remote-access.mjs';
@@ -60,7 +62,7 @@ import { HUB_ACTIONS, ProgressHub, extractPromptTaskTitle, isMeaninglessTaskText
 
 const agentId = z.enum(agents);
 const id = z.string().uuid();
-const defaults = { theme: 'system', colorTheme: 'auto', wallpaperStyle: 'soft', motion: true, linkOpenMode: 'sidebar', autoTitle: true };
+const defaults = { theme: 'system', colorTheme: 'auto', wallpaperStyle: 'soft', motion: true, linkOpenMode: 'sidebar', externalBrowser: 'chrome', autoTitle: true };
 
 export function createTrioDockService({
   dataDir,
@@ -125,6 +127,7 @@ export function createTrioDockService({
     getCommands: () => commands,
     getCodexProfile: () => codexProfile,
     getCodexProvider: () => (commands.codex ? resolveActiveCodexProvider(store, platform.secretBox) : null),
+    browserFetch: platform.browserFetch,
     skipCli: Boolean(env.TRIODOCK_NATIVE_HISTORY_HOME),
   });
   const workspaceFileCache = new Map();
@@ -525,7 +528,10 @@ export function createTrioDockService({
       preferences: normalizedPrefs,
       promptQueues: promptQueue ? promptQueue.list() : [],
       mcpRegistration,
-      workspaces: workspaces(),
+      workspaces: workspaces().map(item => ({
+        ...item,
+        missing: item.path ? !existsSync(item.path) : true,
+      })),
       jobs: store.jobs().map(({ importedSeed: _seed, ...rest }) => rest),
       hub: hub.snapshot(),
       conversationArchives: store.get('conversationArchives', {}),
@@ -916,6 +922,51 @@ export function createTrioDockService({
       });
       changed();
     },
+    relocateWorkspace: async (workspaceIdValue, explicitPath) => {
+      const workspaceId = id.parse(workspaceIdValue);
+      const list = workspaces();
+      const existing = list.find(item => item.id === workspaceId);
+      if (!existing) throw new Error('工作区不存在');
+      if (store.jobs().some(job => job.workspaceId === workspaceId && [...activeStates, 'manual', 'permission', 'blocked', 'gate'].includes(job.state))) {
+        throw new Error('工作区仍有未完成任务，请先等待或取消后再重新定位');
+      }
+      let selectedPath = explicitPath ? z.string().trim().min(1).max(1000).parse(explicitPath) : null;
+      if (!selectedPath) {
+        if (!platform.pickDirectory) throw new Error('网页端请填写新的项目目录路径');
+        selectedPath = await platform.pickDirectory({ title: `重新定位工作区：${existing.name}` });
+        if (!selectedPath) return null;
+      }
+      const nextPath = await realpath(selectedPath);
+      if (nextPath === parse(nextPath).root) throw new Error('请选择项目子目录');
+      const conflict = list.find(item => item.id !== workspaceId && item.path.toLowerCase() === nextPath.toLowerCase());
+      if (conflict) throw new Error(`该目录已绑定到工作区「${conflict.name}」，请先移除重复项或选择原目录`);
+      const oldPath = existing.path;
+      const updated = { ...existing, name: basename(nextPath), path: nextPath };
+      store.transaction(() => {
+        store.set('dismissedNativeWorkspaces', store.get('dismissedNativeWorkspaces', []).filter(entry => (
+          entry !== nextPath.toLowerCase() && entry !== oldPath.toLowerCase()
+        )));
+        store.set('workspaces', list.map(item => item.id === workspaceId ? updated : item));
+        const oldNorm = oldPath.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+        if (oldNorm) {
+          const taskRows = store.db.prepare('SELECT id, workspace FROM hub_tasks').all();
+          const updTask = store.db.prepare('UPDATE hub_tasks SET workspace = ? WHERE id = ?');
+          for (const row of taskRows) {
+            const rowNorm = String(row.workspace || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+            if (rowNorm === oldNorm) updTask.run(nextPath, row.id);
+          }
+          const agentRows = store.db.prepare('SELECT id, workspace FROM hub_agents').all();
+          const updAgent = store.db.prepare('UPDATE hub_agents SET workspace = ? WHERE id = ?');
+          for (const row of agentRows) {
+            const rowNorm = String(row.workspace || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+            if (rowNorm === oldNorm) updAgent.run(nextPath, row.id);
+          }
+        }
+      });
+      workspaceFileCache.delete(workspaceId);
+      changed();
+      return { ...updated, missing: false };
+    },
     pickExecutable: async (value, explicitPath) => {
       const agent = agentId.parse(value);
       if (explicitPath === '') {
@@ -966,6 +1017,7 @@ export function createTrioDockService({
         colorTheme: z.enum(['auto', 'wisteria', 'sakura', 'iris', 'gardenia', 'lotus']),
         wallpaperStyle: z.enum(['soft', 'subtle', 'off']),
         linkOpenMode: z.enum(['sidebar', 'external']),
+        externalBrowser: z.enum(['chrome', 'edge']),
         autoTitle: z.boolean(),
         lastPage: prefPage,
         lastWorkspace: z.string().max(120),
@@ -1079,42 +1131,80 @@ export function createTrioDockService({
     pickAttachments: async () => {
       if (!platform.pickFiles) throw new Error('请在浏览器中使用文件选择器添加附件');
       const filePaths = await platform.pickFiles({ title: '添加文件或图片附件', multi: true });
-      if (!filePaths?.length) return [];
-      if (filePaths.length > 8) throw new Error('一次最多选择 8 个附件');
+      if (!filePaths?.length) return { items: [], errors: [] };
       const imgMimes = {
         '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
         '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
       };
       const attachDir = join(dataDir, 'attachments');
-      return Promise.all(filePaths.map(async filePath => {
+      const items = [];
+      const errors = [];
+      const capped = filePaths.slice(0, 8);
+      if (filePaths.length > 8) {
+        errors.push(`一次最多选择 8 个附件，已忽略多余的 ${filePaths.length - 8} 个文件`);
+      }
+      for (const filePath of capped) {
         const name = basename(filePath);
-        const st = await stat(filePath);
-        if (!st.isFile()) throw new Error('请选择文件');
-        const ext = parse(name).ext.toLowerCase();
-        if (imgMimes[ext]) {
-          if (st.size > 10 * 1024 * 1024) throw new Error(name + ' 图片超过 10MB 限制');
-          const buffer = await readFile(filePath);
-          await mkdir(attachDir, { recursive: true });
-          const savedPath = join(attachDir, `${randomUUID()}${ext}`);
-          await writeFile(savedPath, buffer);
-          const mimeType = imgMimes[ext];
-          const dataUrl = buffer.length <= 2 * 1024 * 1024
-            ? `data:${mimeType};base64,${buffer.toString('base64')}`
-            : '';
-          return { name, kind: 'image', mimeType, path: savedPath, size: buffer.length, dataUrl };
-        }
-        const file = await open(filePath, 'r');
+        let writtenPath = '';
         try {
-          const buffer = Buffer.alloc(49153);
-          const { bytesRead } = await file.read(buffer);
-          if (bytesRead === buffer.length) throw new Error(name + ' 超过文本附件大小限制');
-          let text;
-          try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead)); }
-          catch { throw new Error(name + ' 需要使用 UTF-8 文本格式或常见图片格式'); }
-          if (!text.trim() || text.includes('\0')) throw new Error(name + ' 不是可用的文本附件');
-          return { name, text };
-        } finally { await file.close(); }
-      }));
+          const st = await stat(filePath);
+          if (!st.isFile()) throw new Error(`${name} 不是普通文件`);
+          const ext = parse(name).ext.toLowerCase();
+          if (imgMimes[ext]) {
+            if (!st.size) throw new Error(`${name} 图片内容为空`);
+            if (st.size > 10 * 1024 * 1024) throw new Error(`${name} 图片超过 10MB 限制`);
+            const buffer = await readFile(filePath);
+            await mkdir(attachDir, { recursive: true });
+            const savedPath = join(attachDir, `${randomUUID()}${ext}`);
+            await writeFile(savedPath, buffer);
+            writtenPath = savedPath;
+            const mimeType = imgMimes[ext];
+            const dataUrl = buffer.length <= 2 * 1024 * 1024
+              ? `data:${mimeType};base64,${buffer.toString('base64')}`
+              : '';
+            items.push({ name, kind: 'image', mimeType, path: savedPath, size: buffer.length, dataUrl });
+            continue;
+          }
+          if (!st.size) throw new Error(`${name} 文件为空`);
+          const file = await open(filePath, 'r');
+          try {
+            const buffer = Buffer.alloc(49153);
+            const { bytesRead } = await file.read(buffer);
+            if (bytesRead === buffer.length) throw new Error(`${name} 超过文本附件大小限制（48KB）`);
+            let text;
+            try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead)); }
+            catch { throw new Error(`${name} 需要使用 UTF-8 文本格式或常见图片格式`); }
+            if (!text.trim() || text.includes('\0')) throw new Error(`${name} 不是可用的文本附件`);
+            items.push({ name, text });
+          } finally { await file.close(); }
+        } catch (err) {
+          if (writtenPath) await unlink(writtenPath).catch(() => {});
+          errors.push(err instanceof Error ? err.message : `${name} 添加失败`);
+        }
+      }
+      return { items, errors };
+    },
+    removeAttachment: async filePath => {
+      const target = z.string().trim().min(1).max(1000).parse(filePath);
+      const attachDir = resolve(join(dataDir, 'attachments'));
+      const resolved = resolve(target);
+      const rel = relative(attachDir, resolved);
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) return { removed: false };
+      const needle = resolved.toLowerCase();
+      const inJobs = store.jobs().some(job => (
+        (typeof job.prompt === 'string' && job.prompt.toLowerCase().includes(needle))
+        || (Array.isArray(job.attachments) && job.attachments.some(att => String(att?.path || '').toLowerCase() === needle))
+      ));
+      const inQueue = promptQueue
+        ? promptQueue.list().some(q => Array.isArray(q.attachments) && q.attachments.some(att => String(att?.path || '').toLowerCase() === needle))
+        : false;
+      if (inJobs || inQueue) return { removed: false, reason: 'referenced' };
+      try {
+        await unlink(resolved);
+        return { removed: true };
+      } catch {
+        return { removed: false };
+      }
     },
     saveImageAttachment: async payload => {
       const data = z.object({
@@ -1678,13 +1768,26 @@ export function createTrioDockService({
         return null;
       }
     },
-    openExternal: async rawUrl => {
+    externalBrowserStatus: async () => {
+      const installed = findExternalBrowsers({ env });
+      const bridge = await probeAgyBrowserStatus();
+      return {
+        installed: { chrome: Boolean(installed.chrome), edge: Boolean(installed.edge) },
+        preferred: prefs().externalBrowser === 'edge' ? 'edge' : 'chrome',
+        bridge,
+      };
+    },
+    openExternal: async (rawUrl, browserChoice) => {
       let parsed;
       try { parsed = new URL(String(rawUrl || '')); } catch { return false; }
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-      if (!platform.openExternal) return false;
-      await platform.openExternal(parsed.href);
-      return true;
+      const result = await launchExternalBrowser(parsed.href, {
+        browser: browserChoice,
+        preferred: prefs().externalBrowser === 'edge' ? 'edge' : 'chrome',
+        env,
+        fallbackOpen: platform.openExternal,
+      });
+      return result.opened;
     },
     openPath: async targetPath => {
       try {
@@ -1910,11 +2013,15 @@ export function createTrioDockService({
 
   async function dispatchMcp(principal, action, input) {
     if (action === 'get_link_open_mode') {
-      return { mode: prefs().linkOpenMode === 'external' ? 'external' : 'sidebar' };
+      return {
+        mode: prefs().linkOpenMode === 'external' ? 'external' : 'sidebar',
+        externalBrowser: prefs().externalBrowser === 'edge' ? 'edge' : 'chrome',
+      };
     }
     if (action === 'open_browser_url') {
       const data = z.object({
         url: z.string().trim().min(1).max(2048),
+        browser: z.enum(['chrome', 'edge']).optional(),
         reason: z.string().trim().max(200).optional(),
       }).parse(input);
       let parsed;
@@ -1923,15 +2030,22 @@ export function createTrioDockService({
         throw new Error('仅支持打开 http:// 或 https:// 网页');
       }
       const mode = prefs().linkOpenMode === 'external' ? 'external' : 'sidebar';
-      if (mode === 'external') {
-        if (!platform.openExternal) throw new Error('当前运行模式不支持打开外部浏览器');
-        await platform.openExternal(parsed.href);
-        return { opened: true, mode: 'external', url: parsed.href };
+      if (data.browser || mode === 'external') {
+        const res = await launchExternalBrowser(parsed.href, {
+          browser: data.browser,
+          preferred: prefs().externalBrowser === 'edge' ? 'edge' : 'chrome',
+          env,
+          fallbackOpen: platform.openExternal,
+        });
+        return { opened: true, mode: 'external', browser: res.browser, fallback: res.fallback, url: parsed.href };
       }
       if (!closed) {
         events.emit('open-browser', { url: parsed.href, reason: data.reason || '', nonce: Date.now() });
       }
       return { opened: true, mode: 'sidebar', url: parsed.href, hint: '已在 TrioDock 右侧边栏「网页」中打开' };
+    }
+    if (action.startsWith('browser_') && AGY_BROWSER_ACTIONS.includes(action.slice('browser_'.length))) {
+      return callAgyBrowser(action, input || {});
     }
     const browserMap = {
       sidebar_browser_snapshot: 'snapshot',

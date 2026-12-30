@@ -268,21 +268,14 @@ export function ProgressBoard({
   const matchesWorkspace = (value?: string) => matchesWorkspacePath(value, selectedWs?.path || '');
 
   const hub = snapshot.hub || { agents: [], tasks: [], reports: [], stats: {} };
-  const visibleAgents = useMemo(() => {
-    const online = hub.agents.filter((a: any) => a.status !== 'offline' && matchesWorkspace(a.workspace));
-    const normWs = (v: any) => String(v || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
-    const customAgents = online.filter((a: any) => !String(a.id || '').startsWith('triodock:'));
-    return online.filter((a: any) => {
-      if (!String(a.id || '').startsWith('triodock:')) return true;
-      const ws = normWs(a.workspace);
-      const hasMoreSpecific = customAgents.some((other: any) => {
-        if (other.client !== a.client || other.status !== a.status) return false;
-        const ows = normWs(other.workspace);
-        return !ws || !ows || ows === ws || ows.startsWith(ws + '/') || ws.startsWith(ows + '/');
-      });
-      return !hasMoreSpecific;
-    });
-  }, [hub.agents, wsFilter]);
+  const trioDockAgents = useMemo(
+    () => (hub.agents || []).filter((a: any) => String(a.id || '').startsWith('triodock:')),
+    [hub.agents],
+  );
+  const visibleAgents = useMemo(
+    () => trioDockAgents.filter((a: any) => a.status !== 'offline' && matchesWorkspace(a.workspace)),
+    [trioDockAgents, wsFilter],
+  );
   const rawVisibleTasks = useMemo(
     () => hub.tasks.filter((t: any) => matchesWorkspace(t.workspace)),
     [hub.tasks, wsFilter],
@@ -548,7 +541,7 @@ export function ProgressBoard({
 
   const webUrl = serverDetails?.accessUrl || serverDetails?.httpUrl;
   const totalHubTasks = hub.tasks?.length || 0;
-  const totalHubAgents = hub.agents?.length || 0;
+  const totalHubAgents = trioDockAgents.length;
   const totalHubReports = hub.reports?.length || 0;
   const hasHiddenHubData = Boolean(
     wsFilter && (
@@ -631,8 +624,8 @@ export function ProgressBoard({
       className="board-empty"
       icon="radio"
       description={wsFilter && totalHubAgents > 0
-        ? `当前工作区「${selectedWs?.name || wsFilter}」暂无 Agent 打卡记录（全部工作区共有 ${totalHubAgents} 个工位）。`
-        : '尚未收到外部 Agent 的打卡汇报。已配置 TrioDock MCP 的 Claude、Antigravity、Codex、OpenCode 或 CodeBuddy 会话可调用 agent_checkin、claim_task、report_progress 自动出现在这里。'}
+        ? `当前工作区「${selectedWs?.name || wsFilter}」暂无 TrioDock 工位记录（全部工作区共有 ${totalHubAgents} 个工位）。`
+        : '当前暂无活跃的 TrioDock 内置 Agent 工位，在工作台内发起会话或任务后会自动出现在这里。'}
       action={wsFilter && totalHubAgents > 0 && onClearWorkspace
         ? <RuiButton variant="secondary" size="sm" onClick={onClearWorkspace}>查看全部工作区</RuiButton>
         : undefined}

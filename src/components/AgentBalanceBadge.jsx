@@ -8,7 +8,7 @@ const AGENT_LOGIN_URLS = {
   codex: 'https://chatgpt.com/#settings/Subscription',
   antigravity: 'https://antigravity.google/',
   opencode: 'https://opencode.ai/',
-  codebuddy: 'https://www.codebuddy.cn/',
+  codebuddy: 'https://www.codebuddy.cn/profile/plans-usage',
 };
 
 const dotMap = {

@@ -1639,3 +1639,13 @@ body:has(.app-shell[data-theme='dark']) #__agy_ctx_toast_v3__ {
   animation-duration: 0.01ms !important;
   transition-duration: 0.01ms !important;
 }
+
+/* Disable entrance animations during silent live refreshes to prevent flashing */
+.agy-no-anim,
+.agy-no-anim * {
+  animation: none !important;
+}
+.agy-no-anim .agy-stk i,
+.agy-no-anim .agy-rk-b i {
+  transition: none !important;
+}

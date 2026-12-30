@@ -1,3 +1,5 @@
+import { collectBrowserAttachments } from '../state/attachments';
+
 export type TrioDockApi = Record<string, any> & {
   mode: 'desktop' | 'web';
   subscribe: (callback: () => void) => () => void;
@@ -120,42 +122,20 @@ export async function authenticateWeb(token: string) {
   return true;
 }
 
-function browserPickTextFiles(): Promise<Array<Record<string, any>>> {
-  return new Promise((resolve, reject) => {
+function browserPickTextFiles(): Promise<{ items: Array<Record<string, any>>; errors: string[] }> {
+  return new Promise(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
     input.onchange = async () => {
       const files = [...(input.files || [])];
-      if (files.length > 8) {
-        reject(new Error('一次最多选择 8 个附件'));
-        return;
-      }
-      try {
-        const items = await Promise.all(files.map(async file => {
-          if (/^image\/(png|jpeg|jpg|gif|webp|bmp)$/i.test(file.type)) {
-            if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name} 图片超过 10MB 限制`);
-            const dataUrl = await new Promise<string>((res, rej) => {
-              const reader = new FileReader();
-              reader.onload = () => res(String(reader.result || ''));
-              reader.onerror = () => rej(new Error(`读取 ${file.name} 失败`));
-              reader.readAsDataURL(file);
-            });
-            const comma = dataUrl.indexOf(',');
-            const dataBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
-            return invokeWeb('saveImageAttachment', { name: file.name, mimeType: file.type, dataBase64 });
-          }
-          if (file.size > 49152) throw new Error(`${file.name} 超过文本附件大小限制`);
-          const text = await file.text();
-          if (!text.trim() || text.includes('\0')) throw new Error(`${file.name} 不是可用的文本或图片附件`);
-          return { name: file.name, text };
-        }));
-        resolve(items);
-      } catch (error) {
-        reject(error);
-      }
+      const result = await collectBrowserAttachments(
+        files,
+        payload => invokeWeb('saveImageAttachment', payload),
+      );
+      resolve(result);
     };
-    input.oncancel = () => resolve([]);
+    input.oncancel = () => resolve({ items: [], errors: [] });
     input.click();
   });
 }
@@ -182,6 +162,11 @@ function createWebApi(): TrioDockApi {
       const target = explicitPath ?? window.prompt('请输入本地项目目录完整路径（例如 D:\\my-project）：');
       if (!target?.trim()) return null;
       return invokeWeb('pickWorkspace', agent, target.trim());
+    },
+    relocateWorkspace: async (workspaceId: string, explicitPath?: string) => {
+      const target = explicitPath ?? window.prompt('请输入工作区搬家后的新本地目录完整路径：');
+      if (!target?.trim()) return null;
+      return invokeWeb('relocateWorkspace', workspaceId, target.trim());
     },
     pickClaudeExport: async (explicitFolder?: string) => {
       const target = explicitFolder ?? window.prompt('请输入已解压的 Claude 数据导出目录路径：');

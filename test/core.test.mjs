@@ -115,7 +115,10 @@ test('MCP transport enforces project sharing, deduplicates dispatch, and returns
     env: { TRIODOCK_PIPE: pipe, TRIODOCK_MCP_TOKEN: token, TRIODOCK_MCP_AGENT: 'codex' },
   }));
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), [
-    'agent_checkin', 'cancel_task', 'claim_task', 'delegate_task', 'delegate_to_antigravity',
+    'agent_checkin', 'browser_click', 'browser_close_tab', 'browser_detach', 'browser_eval',
+    'browser_get_text', 'browser_list_tabs', 'browser_navigate', 'browser_new_tab', 'browser_press_key',
+    'browser_screenshot', 'browser_scroll', 'browser_snapshot', 'browser_status', 'browser_switch_tab',
+    'browser_type', 'cancel_task', 'claim_task', 'delegate_task', 'delegate_to_antigravity',
     'delegate_to_claude', 'delegate_to_codebuddy', 'delegate_to_deepseek', 'delegate_to_opencode', 'finish_task',
     'get_link_open_mode', 'list_hub_tasks', 'list_workspaces', 'open_browser_url',
     'report_progress', 'sidebar_browser_click', 'sidebar_browser_eval', 'sidebar_browser_hover',

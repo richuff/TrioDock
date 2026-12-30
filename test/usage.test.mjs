@@ -374,3 +374,50 @@ test('createBalanceService caches results per agent and supports force refresh',
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('fetchCodeBuddyBalance falls back to in-memory browserFetch when local auth is missing or returns 401', async () => {
+  const home = makeTempHome();
+  try {
+    const authDir = join(home, 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth');
+    mkdirSync(authDir, { recursive: true });
+    const authFile = join(authDir, 'Tencent-Cloud.coding-copilot.info');
+    writeFileSync(authFile, JSON.stringify({
+      auth: { accessToken: 'expired-token' },
+      account: { uid: '12345' },
+    }), 'utf8');
+
+    const okWeb = await fetchCodeBuddyBalance({
+      home,
+      env: {},
+      fetchImpl: async () => ({ status: 401, text: async () => '<html>401</html>' }),
+      browserFetch: async url => {
+        assert.equal(url, 'https://www.codebuddy.cn/billing/meter/get-user-resource-summary');
+        return {
+          status: 200,
+          text: async () => JSON.stringify({
+            code: 0,
+            data: {
+              IsPaidUser: false,
+              Packages: [{ PackageCode: 'FREE', CycleTotalCapacity: 3239, CycleRemainCapacity: 1011.4 }],
+            },
+          }),
+        };
+      },
+    });
+    assert.equal(okWeb.ok, true);
+    assert.equal(okWeb.badge, '1011.4 积分');
+    assert.equal(okWeb.details[0].value, '侧边栏网页会话');
+
+    const failedWeb = await fetchCodeBuddyBalance({
+      home,
+      env: {},
+      fetchImpl: async () => ({ status: 401, text: async () => '<html>401</html>' }),
+      browserFetch: async () => ({ status: 401, text: async () => '<html>401</html>' }),
+    });
+    assert.equal(failedWeb.ok, false);
+    assert.equal(failedWeb.badge, '登录过期');
+    assert.equal(failedWeb.loginUrl, 'https://www.codebuddy.cn/profile/plans-usage');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

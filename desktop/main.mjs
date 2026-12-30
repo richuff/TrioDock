@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createTrioDockService } from '../server/service.mjs';
@@ -7,6 +7,7 @@ import { normalizeAllowedHosts, probeTailscale, resolveBindHost } from './remote
 import { createPreviewStore } from '../server/preview-builder.mjs';
 import { installPreviews, createPreview, releasePreview } from './preview.mjs';
 import { createSidebarBrowserController } from './sidebar-browser-ctl.mjs';
+import { launchExternalBrowser } from './browser-bridge.mjs';
 
 const packagedRuntime = app.isPackaged || process.env.TRIODOCK_PORTABLE === '1';
 const distDir = join(import.meta.dirname, '../dist');
@@ -53,6 +54,17 @@ const desktopPlatform = {
   sidebarBrowser,
   clipboardRead: () => clipboard.readText(),
   clipboardWrite: text => clipboard.writeText(text),
+  browserFetch: async (url, init = {}) => {
+    const parsed = new URL(String(url));
+    if (parsed.protocol !== 'https:' || (parsed.hostname !== 'www.codebuddy.cn' && !parsed.hostname.endsWith('.codebuddy.cn'))) {
+      throw new Error('Blocked browserFetch origin');
+    }
+    const ses = session.fromPartition('persist:triodock-browser');
+    return ses.fetch(parsed.href, {
+      ...init,
+      credentials: 'include',
+    });
+  },
   chrome: command => {
     if (!win || win.isDestroyed()) return;
     if (command === 'min') win.minimize();
@@ -89,7 +101,48 @@ function registerIpc() {
   });
 }
 
+async function reloadFocusedTarget(ignoreCache = false) {
+  if (!win || win.isDestroyed()) return;
+  const wv = activeSidebarWebContents && !activeSidebarWebContents.isDestroyed() ? activeSidebarWebContents : null;
+  let targetWebview = Boolean(wv && wv.isFocused());
+  if (!targetWebview && wv) {
+    try {
+      targetWebview = Boolean(await win.webContents.executeJavaScript(
+        'Boolean(document.activeElement?.closest?.(".sidebar-browser"))',
+        false,
+      ));
+    } catch {
+      targetWebview = false;
+    }
+  }
+  const target = targetWebview && wv ? wv : win.webContents;
+  if (ignoreCache) target.reloadIgnoringCache();
+  else target.reload();
+}
+
+function installAppMenu() {
+  const template = [
+    { role: 'editMenu' },
+    {
+      label: 'View',
+      submenu: [
+        { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => { void reloadFocusedTarget(false); } },
+        { label: 'Force Reload', accelerator: 'CmdOrCtrl+Shift+R', click: () => { void reloadFocusedTarget(true); } },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 function createWindow() {
+  installAppMenu();
   win = new BrowserWindow({
     title: 'TrioDock', width: 1312, height: 850, minWidth: 900, minHeight: 620,
     frame: false, show: false, backgroundColor: '#fbf8ff',
@@ -116,7 +169,10 @@ function createWindow() {
     if (!event.isMainFrame && !event.url.startsWith('triodock-artifact://')) event.preventDefault();
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    if (/^https?:\/\//i.test(url)) {
+      const preferred = service?.store?.get?.('preferences')?.externalBrowser === 'edge' ? 'edge' : 'chrome';
+      void launchExternalBrowser(url, { preferred, fallbackOpen: shell.openExternal }).catch(() => void shell.openExternal(url));
+    }
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', event => event.preventDefault());
@@ -126,11 +182,22 @@ function createWindow() {
       if (activeSidebarWebContents === contents) activeSidebarWebContents = null;
     });
     contents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+      if (/^https?:\/\//i.test(url)) {
+        // Keep window.open / target="_blank" links inside the sidebar webview so login & WebVPN cookies stay intact.
+        void contents.loadURL(url).catch(() => {});
+      }
       return { action: 'deny' };
     });
     contents.on('will-navigate', (ev, url) => {
       if (!/^https?:\/\//i.test(url)) ev.preventDefault();
+    });
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.alt) return;
+      const isReload = (input.key.toLowerCase() === 'r' && (input.control || input.meta)) || input.key === 'F5';
+      if (!isReload) return;
+      event.preventDefault();
+      if (input.shift) contents.reloadIgnoringCache();
+      else contents.reload();
     });
   });
   win.on('focus', () => {

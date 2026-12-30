@@ -5,6 +5,8 @@ import {
 } from 'lucide-react';
 import { api } from '../client/api';
 import { formatThroughput, formatTtft } from '../state/telemetry';
+import { mergeAttachments, normalizeAttachmentBatch } from '../state/attachments';
+import { toast as ruiToast } from '../vendor/richuff-ui/react/index.js';
 import { isTouchViewport, usePopoverPlacement } from './usePopoverPlacement';
 
 const claudeEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -824,7 +826,13 @@ export function ComposerAttachments({ attachments = [], change, saving = false, 
             className="attachment-chip-remove"
             aria-label={'移除 ' + item.name}
             disabled={saving || disabled}
-            onClick={() => change({ attachments: attachments.filter((_, position) => position !== index) })}
+            onClick={() => {
+              const target = attachments[index];
+              change({ attachments: attachments.filter((_, position) => position !== index) });
+              if (target?.kind === 'image' && target?.path && typeof api.removeAttachment === 'function') {
+                void api.removeAttachment(target.path).catch(() => {});
+              }
+            }}
           >
             <X size={13} aria-hidden="true" />
           </button>
@@ -903,12 +911,27 @@ export function ComposerToolbar({
     setOpen('');
     try {
       await perform(async () => {
-        const picked = await getItems();
-        const combined = [...attachments, ...(Array.isArray(picked) ? picked.filter(Boolean) : [])];
-        if (combined.length > 8) throw new Error('一条消息最多添加 8 个附件');
-        const textLen = combined.reduce((count, item) => count + (item.kind === 'image' ? 0 : String(item.text || '').length), 0);
-        if (textLen > 11000) throw new Error('附件文本过长，请缩短内容或分条发送');
-        change({ attachments: combined });
+        const raw = await getItems();
+        const { items, errors: pickErrors } = normalizeAttachmentBatch(raw);
+        const merged = mergeAttachments(attachments, items);
+        if (merged.dropped.length && typeof api.removeAttachment === 'function') {
+          for (const dropped of merged.dropped) {
+            if (dropped?.kind === 'image' && dropped?.path) {
+              void api.removeAttachment(dropped.path).catch(() => {});
+            }
+          }
+        }
+        if (merged.added.length) {
+          change({ attachments: merged.attachments });
+        }
+        const allErrors = [...pickErrors, ...merged.errors];
+        if (allErrors.length) {
+          const msg = allErrors.length === 1
+            ? allErrors[0]
+            : `部分附件未添加（${allErrors.length} 项）：${allErrors.slice(0, 2).join('；')}${allErrors.length > 2 ? '…' : ''}`;
+          if (merged.added.length) ruiToast.warning(msg, 5500);
+          else throw new Error(msg);
+        }
       });
     } finally { setAttaching(false); }
   }

@@ -3,16 +3,15 @@ import { ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, Star, X } from 'l
 import { api, isDesktop } from '../client/api';
 
 const BOOKMARKS_KEY = 'triodock:browser-bookmarks';
+const SESSION_URLS_KEY = 'triodock:browser-session-urls';
+const MAX_SAVED_SESSION_URLS = 60;
 const QUICK_LINKS = [
   { label: 'localhost:3000', url: 'http://localhost:3000' },
   { label: 'localhost:5173', url: 'http://localhost:5173' },
   { label: 'localhost:8080', url: 'http://localhost:8080' },
   { label: 'GitHub', url: 'https://github.com' },
 ];
-const DEFAULT_BOOKMARKS = [
-  { label: 'DeepSeek', url: 'https://platform.deepseek.com/usage' },
-  { label: 'GitHub', url: 'https://github.com' },
-];
+const DEFAULT_BOOKMARKS = [];
 function loadBrowserBookmarks() {
   try {
     const raw = JSON.parse(localStorage.getItem(BOOKMARKS_KEY) || 'null');
@@ -50,9 +49,49 @@ export function normalizeBrowserUrl(raw) {
   return '';
 }
 
-export function SidebarBrowser({ visible, initialUrl, nonce }) {
-  const [url, setUrl] = useState(() => normalizeBrowserUrl(initialUrl) || '');
-  const [inputVal, setInputVal] = useState(() => normalizeBrowserUrl(initialUrl) || '');
+function loadSessionUrlsMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSION_URLS_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadSessionBrowserUrl(sessionKey) {
+  if (!sessionKey) return '';
+  const entry = loadSessionUrlsMap()[sessionKey];
+  const raw = typeof entry === 'string' ? entry : entry?.url;
+  return normalizeBrowserUrl(raw) || '';
+}
+
+function saveSessionBrowserUrl(sessionKey, rawUrl) {
+  if (!sessionKey) return;
+  const normalized = normalizeBrowserUrl(rawUrl);
+  try {
+    const map = loadSessionUrlsMap();
+    if (!normalized) {
+      delete map[sessionKey];
+    } else {
+      map[sessionKey] = { url: normalized, updatedAt: Date.now() };
+      const entries = Object.entries(map);
+      if (entries.length > MAX_SAVED_SESSION_URLS) {
+        entries.sort((a, b) => (Number(b[1]?.updatedAt) || 0) - (Number(a[1]?.updatedAt) || 0));
+        const trimmed = Object.fromEntries(entries.slice(0, MAX_SAVED_SESSION_URLS));
+        localStorage.setItem(SESSION_URLS_KEY, JSON.stringify(trimmed));
+        return;
+      }
+    }
+    localStorage.setItem(SESSION_URLS_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
+  const initialResolved = normalizeBrowserUrl(initialUrl) || loadSessionBrowserUrl(sessionKey) || '';
+  const [url, setUrl] = useState(initialResolved);
+  const [inputVal, setInputVal] = useState(initialResolved);
+  const sessionKeyRef = useRef(sessionKey);
+  const prevSessionKeyRef = useRef(sessionKey);
   const [loading, setLoading] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [canBack, setCanBack] = useState(false);
@@ -152,6 +191,7 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
     }
     setErrorText('');
     setInputVal(next);
+    saveSessionBrowserUrl(sessionKeyRef.current, next);
     if (next === url) {
       if (isDesktop && webviewRef.current) {
         try { webviewRef.current.reload(); } catch {}
@@ -164,6 +204,18 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
   }, [url]);
 
   useEffect(() => {
+    sessionKeyRef.current = sessionKey;
+    if (prevSessionKeyRef.current === sessionKey) return;
+    prevSessionKeyRef.current = sessionKey;
+    const next = loadSessionBrowserUrl(sessionKey) || normalizeBrowserUrl(initialUrl) || '';
+    setErrorText('');
+    setCanBack(false);
+    setCanForward(false);
+    setInputVal(next);
+    setUrl(next);
+  }, [sessionKey, initialUrl]);
+
+  useEffect(() => {
     if (!initialUrl) return;
     if (nonce !== undefined ? nonce === lastNonceRef.current : initialUrl === lastUrlRef.current) return;
     lastNonceRef.current = nonce;
@@ -173,6 +225,7 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
       setErrorText('');
       setInputVal(next);
       setUrl(next);
+      saveSessionBrowserUrl(sessionKeyRef.current, next);
     }
   }, [initialUrl, nonce]);
 
@@ -191,7 +244,10 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
     const onStop = () => { setLoading(false); syncNav(); };
     const onNav = e => {
       if (e?.isMainFrame === false) return;
-      if (e?.url) setInputVal(e.url);
+      if (e?.url) {
+        setInputVal(e.url);
+        saveSessionBrowserUrl(sessionKeyRef.current, e.url);
+      }
       syncNav();
     };
     const onFail = e => {
@@ -266,11 +322,31 @@ export function SidebarBrowser({ visible, initialUrl, nonce }) {
     }
   };
 
+  const handleKeyDown = event => {
+    const isReload = (event.key?.toLowerCase() === 'r' && (event.ctrlKey || event.metaKey) && !event.altKey) || event.key === 'F5';
+    if (!isReload) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setErrorText('');
+    if (isDesktop && webviewRef.current) {
+      try {
+        if (event.shiftKey && typeof webviewRef.current.reloadIgnoringCache === 'function') {
+          webviewRef.current.reloadIgnoringCache();
+        } else {
+          webviewRef.current.reload();
+        }
+      } catch {}
+    } else {
+      setReloadTick(t => t + 1);
+    }
+  };
+
   return (
     <div
       className="sidebar-browser"
       style={{ display: visible ? 'flex' : 'none' }}
       aria-label="侧边栏网页浏览器"
+      onKeyDown={handleKeyDown}
     >
       <form
         className="sidebar-browser-bar"

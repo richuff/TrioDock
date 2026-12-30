@@ -331,6 +331,7 @@ export function ContextOverview({ snapshot, onOpenConversation, onPreviewFile })
   const settingsRef = useRef(null);
   const gearRef = useRef(null);
   const lastHashRef = useRef('');
+  const hasPaintedRef = useRef(false);
   const uiStateRef = useRef({
     heatMetric: 'tokens',
     skillTab: null,
@@ -446,6 +447,8 @@ export function ContextOverview({ snapshot, onOpenConversation, onPreviewFile })
     const prevScroll = el.scrollTop;
     const f = filterOverviewData(data, range);
     const st = uiStateRef.current;
+    if (hasPaintedRef.current) el.classList.add('agy-no-anim');
+    else el.classList.remove('agy-no-anim');
     el.innerHTML =
       cardKpis(f) +
       cardDaily(f, range) +
@@ -462,6 +465,7 @@ export function ContextOverview({ snapshot, onOpenConversation, onPreviewFile })
       cardSessionsShell(st.sq, st.sscope, st.ssort);
 
     renderSessionsInto(el.querySelector('[data-sesscard]'), f, st);
+    hasPaintedRef.current = true;
     el.scrollTop = prevScroll;
     applyI18nToRoot(el);
   }, [data, range, error, loading]);
@@ -697,6 +701,8 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
   const reqRef = useRef(0);
   const prevBusyRef = useRef(busy);
   const revRef = useRef('');
+  const hasPaintedRef = useRef(false);
+  const lastCtxKeyRef = useRef('');
   const stateRef = useRef({
     heatMetric: 'tokens',
     eventType: 'all',
@@ -715,7 +721,7 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
   const fetchSide = useCallback(async (force = false, silent = false) => {
     if (!visible) return;
     const reqId = ++reqRef.current;
-    if (!silent) {
+    if (!silent && !(sessionId && cacheRef.current.has(sessionId))) {
       setLoading(true);
       setLoadError('');
     }
@@ -763,10 +769,15 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
   }, [visible, engine, sessionId]);
 
   useEffect(() => {
-    revRef.current = '';
-    stateRef.current.eventExpanded = '';
-    void fetchSide(false, false);
-  }, [fetchSide]);
+    const ctxKey = `${engine || ''}|${sessionId || 'new'}`;
+    if (lastCtxKeyRef.current !== ctxKey) {
+      lastCtxKeyRef.current = ctxKey;
+      hasPaintedRef.current = false;
+      revRef.current = '';
+      stateRef.current.eventExpanded = '';
+    }
+    void fetchSide(false, hasPaintedRef.current);
+  }, [fetchSide, engine, sessionId]);
 
   useEffect(() => {
     const wasBusy = prevBusyRef.current;
@@ -813,15 +824,24 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
     if (!forcePaint && hostRef.current?.querySelector('.hot')) return;
 
     const scrollTop = hostRef.current ? hostRef.current.scrollTop : 0;
+    const prevEvScroll = el.querySelector('.agy-ev-list')?.scrollTop || 0;
+    const prevTbScroll = el.querySelector('.agy-tb-wrap')?.scrollTop || 0;
+    if (hasPaintedRef.current) el.classList.add('agy-no-anim');
+    else el.classList.remove('agy-no-anim');
     el.innerHTML = sideBodyHtml(sess, overview, {
       ...stateRef.current,
       winSize: prefs.winSize,
       enablePreview: Boolean(onPreviewFile),
       inConversation: Boolean(sessionId),
     });
+    hasPaintedRef.current = true;
     revRef.current = rev;
     applyI18nToRoot(el);
     if (hostRef.current) hostRef.current.scrollTop = scrollTop;
+    const nextEvList = el.querySelector('.agy-ev-list');
+    if (nextEvList && prevEvScroll) nextEvList.scrollTop = prevEvScroll;
+    const nextTbWrap = el.querySelector('.agy-tb-wrap');
+    if (nextTbWrap && prevTbScroll) nextTbWrap.scrollTop = prevTbScroll;
   }, [loading, loadError, sess, overview, engine, sessionId, prefs.winSize, onPreviewFile]);
 
   useEffect(() => {

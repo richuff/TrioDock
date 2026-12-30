@@ -71,7 +71,7 @@ const CTX_PART_NAMES = {
   toolResult: '工具结果',
 };
 
-const INJECTED_RE = /<(?:CONTEXT_SUMMARY|user_rules|ADDITIONAL_METADATA|environment_context|system-reminder|permissions|skills)\b/i;
+const INJECTED_RE = /<(?:CONTEXT_SUMMARY|cb_summary|user_rules|ADDITIONAL_METADATA|environment_context|system-reminder|permissions|skills)\b/i;
 const SKILL_RE = /[\\/]skills[\\/]([a-zA-Z0-9_-]+)/i;
 
 export function getModelPrice(model, ctxTokens = 0) {
@@ -1209,7 +1209,7 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0, extraCodexDirs = [
     if (targetSessionId && id !== targetSessionId && !id.startsWith(targetSessionId) && !id.endsWith(targetSessionId)) continue;
     if (!targetSessionId && cutoffMs > 0 && f.mtimeMs < cutoffMs) continue;
     const captureDetail = Boolean(targetSessionId);
-    const cacheKey = `codex2:${f.path}:${captureDetail ? 'd' : 's'}`;
+    const cacheKey = `codex3:${f.path}:${captureDetail ? 'd' : 's'}`;
     const hit = sessionCache.get(cacheKey);
     if (hit && hit.meta === meta) { sessions.push(hit.data); continue; }
 
@@ -1261,27 +1261,72 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0, extraCodexDirs = [
         if (p.parent_thread_id) codexParent = String(p.parent_thread_id);
       }
 
+      if (j.type === 'response_item' && p.type === 'additional_tools' && Array.isArray(p.tools)) {
+        const toolsLen = JSON.stringify(p.tools).length;
+        if (toolsLen > 0) {
+          ctxParts.toolDef = (ctxParts.toolDef || 0) + toolsLen;
+          ctxItems.toolDef = (ctxItems.toolDef || 0) + (p.tools.length || 1);
+        }
+      }
+
       if (j.type === 'response_item' && p.type === 'message' && Array.isArray(p.content)) {
         const txt = p.content.map(c => c?.text || '').join(' ').trim();
         if (txt) {
+          let evType = 'PLANNER_RESPONSE';
           if (p.role === 'user') {
             const isInjected = INJECTED_RE.test(txt);
             if (!title && !isInjected) title = txt.replace(/\s+/g, ' ').slice(0, 90);
             const bucket = isInjected ? 'injected' : 'userMsg';
             ctxParts[bucket] = (ctxParts[bucket] || 0) + txt.length;
             ctxItems[bucket] = (ctxItems[bucket] || 0) + 1;
-          } else {
+            evType = 'USER_INPUT';
+          } else if (p.role === 'developer' || p.role === 'system') {
+            let bucket = 'sysPrompt';
+            if (/<skills_instructions\b/i.test(txt)) bucket = 'skillInject';
+            else if (/<(?:multi_agent_[a-z_]*|command_sessions|environment_context|user_rules|permissions)\b/i.test(txt)) bucket = 'injected';
+            ctxParts[bucket] = (ctxParts[bucket] || 0) + txt.length;
+            ctxItems[bucket] = (ctxItems[bucket] || 0) + 1;
+            evType = 'SYSTEM_PROMPT';
+          } else if (p.role === 'assistant') {
             ctxParts.assistantMsg = (ctxParts.assistantMsg || 0) + txt.length;
             ctxItems.assistantMsg = (ctxItems.assistantMsg || 0) + 1;
           }
           if (captureDetail) {
             const safe = redactContextText(txt, homeDir);
             contextEvents.push({
-              step: steps, at, type: p.role === 'user' ? 'USER_INPUT' : 'PLANNER_RESPONSE',
+              step: steps, at, type: evType,
               status: '', text: safe.slice(0, 6000), truncated: safe.length > 6000, fields: [],
             });
             if (contextEvents.length > 150) contextEvents.shift();
           }
+        }
+      }
+
+      if (j.type === 'response_item' && p.type === 'reasoning') {
+        const sumTxt = Array.isArray(p.summary)
+          ? p.summary.map(s => s?.text || '').join('\n').trim()
+          : '';
+        if (sumTxt) {
+          ctxParts.modelThink = (ctxParts.modelThink || 0) + sumTxt.length;
+          ctxItems.modelThink = (ctxItems.modelThink || 0) + 1;
+        }
+      }
+
+      if (j.type === 'response_item' && p.type === 'custom_tool_call' && p.name) {
+        toolCalls[p.name] = (toolCalls[p.name] || 0) + 1;
+        steps += 1;
+        const rawInput = typeof p.input === 'string' ? p.input : JSON.stringify(p.input || '');
+        if (rawInput) {
+          ctxParts.toolDef = (ctxParts.toolDef || 0) + rawInput.length;
+          ctxItems.toolDef = (ctxItems.toolDef || 0) + 1;
+        }
+        if (captureDetail) {
+          const safe = redactContextText(rawInput, homeDir);
+          contextEvents.push({
+            step: steps, at, type: 'TOOL_CALL_INPUT', status: '', tool: p.name,
+            text: safe.slice(0, 6000), truncated: safe.length > 6000, fields: [],
+          });
+          if (contextEvents.length > 150) contextEvents.shift();
         }
       }
 
@@ -1359,8 +1404,12 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0, extraCodexDirs = [
         }
       }
 
-      if (j.type === 'response_item' && p.type === 'function_call_output') {
-        const outStr = typeof p.output === 'string' ? p.output : JSON.stringify(p.output || '');
+      if (j.type === 'response_item' && (p.type === 'function_call_output' || p.type === 'custom_tool_call_output')) {
+        const outStr = typeof p.output === 'string'
+          ? p.output
+          : (Array.isArray(p.output)
+            ? p.output.map(x => (typeof x === 'string' ? x : (x?.text || JSON.stringify(x || '')))).join('\n')
+            : JSON.stringify(p.output || ''));
         ctxParts.toolResult = (ctxParts.toolResult || 0) + outStr.length;
         ctxItems.toolResult = (ctxItems.toolResult || 0) + 1;
         const matched = p.call_id ? pendingCalls.get(p.call_id) : null;
@@ -1661,7 +1710,7 @@ function collectCodeBuddy(homeDir, targetSessionId, cutoffMs = 0) {
     if (targetSessionId && id !== targetSessionId && !id.startsWith(targetSessionId) && !id.endsWith(targetSessionId)) continue;
     if (!targetSessionId && cutoffMs > 0 && f.mtimeMs < cutoffMs) continue;
     const captureDetail = Boolean(targetSessionId);
-    const cacheKey = `cb2:${f.path}:${captureDetail ? 'd' : 's'}`;
+    const cacheKey = `cb3:${f.path}:${captureDetail ? 'd' : 's'}`;
     const hit = sessionCache.get(cacheKey);
     if (hit && hit.meta === meta) { sessions.push(hit.data); continue; }
 
@@ -1755,7 +1804,7 @@ function collectCodeBuddy(homeDir, targetSessionId, cutoffMs = 0) {
         if (lh) days[lh.day] = (days[lh.day] || 0) + billedIn + outT;
       }
 
-      const stepNum = Number(j.providerData?.stepSeq) || requests;
+      const stepNum = requests;
       stepRecords.push({
         step: stepNum,
         type: 'PLANNER_RESPONSE',
@@ -1857,7 +1906,7 @@ function collectCodeBuddy(homeDir, targetSessionId, cutoffMs = 0) {
           ctxItems.skillInject = (ctxItems.skillInject || 0) + 1;
         }
 
-        const stepNum = Number(j.providerData?.stepSeq) || steps;
+        const stepNum = steps;
         if (toolName === 'Read' && fp) {
           recordFileChangeOp(fileOps, {
             op: 'read', rawPath: fp, lineStart: Number(args.offset || args.startLine) || null,

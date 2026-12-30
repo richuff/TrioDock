@@ -18,7 +18,7 @@ const HUB_INSTRUCTIONS = [
   currentAgent
     ? `5. 严禁自我委派：当前会话本身即由 ${currentAgent} 执行。禁止通过 delegate_task、finish_task(handoff) 或在终端启动新的 ${currentAgent} CLI 子会话来“自己指派自己”；若用户误写了“指派给 ${currentAgent}”，请直接在本会话内完成任务，或简要确认用户想改派给哪个其他客户端（${targets.join('/')}）。`
     : '5. 严禁自我委派：禁止在终端另起同类 CLI 子会话或向自身发起 handoff，委派目标必须是其他客户端。',
-  '6. 打开与操作网页规范：当用户要求打开某个网站/网页时，优先调用 open_browser_url({ url })（默认在 TrioDock 右侧边栏内置浏览器打开；不要擅自启动外部 Chrome/Edge）。网页打开后可直接调用 sidebar_browser_snapshot、sidebar_browser_click、sidebar_browser_type、sidebar_browser_scroll、sidebar_browser_hover、sidebar_browser_press_key、sidebar_browser_screenshot 或 sidebar_browser_eval 在侧边栏内实时操作（界面会自动显示 AI 鼠标标记与点击波纹）。',
+  '6. 打开与操作网页规范：当用户要求打开某个网站/网页时，调用 open_browser_url({ url, browser? })（若用户指定 Chrome 或 Edge，传 browser="chrome"|"edge"；未指定且偏好为 external 时默认打开 Chrome；否则在 TrioDock 右侧边栏内置浏览器打开）。侧边栏网页用 sidebar_browser_* 工具操作；若需要直接操控用户日常 Chrome/Edge（复用登录态与标签页），使用 Agy Browser Bridge 提供的 browser_status / browser_list_tabs / browser_new_tab / browser_navigate / browser_snapshot / browser_click / browser_type / browser_screenshot / browser_detach 等工具。',
 ].join('\n');
 
 const mcp = new McpServer({ name: 'triodock', version: '0.1.0' }, { instructions: HUB_INSTRUCTIONS });
@@ -72,9 +72,83 @@ function register(name, description, inputSchema) {
 // 1. 跨 Agent 任务派发工具（兼容原有接口）
 register('list_workspaces', '列出授权给此连接的项目及可派发的 Agent。', {});
 register('get_link_open_mode', '查询用户在 TrioDock 设置的网页打开偏好（sidebar 表示侧边栏内置浏览器，external 表示系统外部浏览器）。', {});
-register('open_browser_url', '遵循用户设置打开 http/https 网页（默认在 TrioDock 右侧边栏「网页」标签中打开，便于用户直接操作；若用户设置为 external 则打开系统浏览器）。用户说“打开某网站”时优先使用此工具。', {
+register('open_browser_url', '遵循用户设置打开 http/https 网页（支持显式指定 browser="chrome" 或 "edge"；未指定时按设置打开侧边栏内置浏览器或外部 Chrome）。', {
   url: z.string().trim().min(1).max(2048).describe('要打开的 http:// 或 https:// 网址'),
+  browser: z.enum(['chrome', 'edge']).optional().describe('可选：显式指定用 chrome 或 edge 打开（未指定且走外部浏览器时默认 chrome）'),
   reason: z.string().trim().max(200).optional().describe('简要说明打开该网页的目的'),
+});
+register('browser_status', '检查 Agy Browser Bridge（Chrome/Edge 扩展）连接状态、控制开关及当前活动标签页。', {});
+register('browser_list_tabs', '列出日常 Chrome/Edge 浏览器已打开的标签页（id、title、url、active、windowId）。', {});
+register('browser_new_tab', '在日常 Chrome/Edge 浏览器打开新标签页（默认后台静默打开并加入 Agy 分组）。', {
+  url: z.string().optional().describe('要打开的网址，默认 about:blank'),
+  active: z.boolean().optional().describe('是否切换到前台，默认 false'),
+  grouped: z.boolean().optional().describe('是否放入 Agy 标签组'),
+  waitForLoad: z.boolean().optional().describe('是否等待页面加载完成'),
+});
+register('browser_navigate', '在日常 Chrome/Edge 浏览器指定或当前标签页导航到 URL。', {
+  url: z.string().describe('目标网址'),
+  tabId: z.number().optional().describe('可选标签页 ID'),
+  waitForLoad: z.boolean().optional().describe('是否等待加载完成，默认 true'),
+});
+register('browser_switch_tab', '在日常 Chrome/Edge 浏览器按 tabId 切换标签页（默认不抢占窗口焦点）。', {
+  tabId: z.number().describe('目标标签页 ID'),
+  focusWindow: z.boolean().optional().describe('是否同时置顶浏览器窗口，默认 false'),
+});
+register('browser_close_tab', '关闭日常 Chrome/Edge 浏览器指定或当前标签页。', {
+  tabId: z.number().optional().describe('可选标签页 ID'),
+});
+register('browser_snapshot', '获取日常 Chrome/Edge 标签页的可交互元素快照（带稳定 ref 如 e1/e2）及正文摘要。', {
+  tabId: z.number().optional(),
+  maxElements: z.number().optional(),
+  maxTextChars: z.number().optional(),
+});
+register('browser_get_text', '提取日常 Chrome/Edge 标签页的正文或指定 CSS 选择器可见文本。', {
+  tabId: z.number().optional(),
+  selector: z.string().optional(),
+  maxChars: z.number().optional(),
+});
+register('browser_click', '在日常 Chrome/Edge 标签页点击元素（默认 mode="dom" 不弹调试条，需要可信事件用 mode="cdp"）。', {
+  tabId: z.number().optional(),
+  ref: z.string().optional(),
+  selector: z.string().optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  mode: z.enum(['dom', 'cdp']).optional(),
+});
+register('browser_type', '在日常 Chrome/Edge 标签页的输入框输入文字。', {
+  tabId: z.number().optional(),
+  ref: z.string().optional(),
+  selector: z.string().optional(),
+  text: z.string().describe('要输入的文字'),
+  clear: z.boolean().optional(),
+  submit: z.boolean().optional(),
+  mode: z.enum(['dom', 'cdp']).optional(),
+});
+register('browser_press_key', '在日常 Chrome/Edge 标签页发送可信按键（通过 chrome.debugger）。', {
+  tabId: z.number().optional(),
+  key: z.string().describe('按键名称，如 Enter、Escape、Tab'),
+});
+register('browser_scroll', '滚动日常 Chrome/Edge 标签页或将指定元素滚入视野。', {
+  tabId: z.number().optional(),
+  direction: z.enum(['down', 'up', 'top', 'bottom']).optional(),
+  amount: z.number().optional(),
+  ref: z.string().optional(),
+  selector: z.string().optional(),
+});
+register('browser_eval', '在日常 Chrome/Edge 标签页上下文执行 JS 表达式并返回 JSON 值（通过 chrome.debugger）。', {
+  tabId: z.number().optional(),
+  expression: z.string().describe('JavaScript 表达式'),
+  awaitPromise: z.boolean().optional(),
+});
+register('browser_screenshot', '截取日常 Chrome/Edge 标签页 PNG 并保存到本地磁盘（默认 mode="tab" 无调试条）。', {
+  tabId: z.number().optional(),
+  outputPath: z.string().optional(),
+  mode: z.enum(['tab', 'cdp']).optional(),
+  fullPage: z.boolean().optional(),
+  activate: z.boolean().optional(),
+});
+register('browser_detach', '断开 chrome.debugger 以隐藏浏览器顶部调试横幅。', {
+  tabId: z.number().optional(),
 });
 register('sidebar_browser_snapshot', '获取 TrioDock 侧边栏当前网页的结构化快照（URL、标题、可交互元素列表及稳定 ref 编号如 e1/e2、页面正文摘要）。点击或输入前先调用此工具。', {
   maxElements: z.number().int().min(10).max(120).optional().describe('返回的可交互元素上限，默认 60'),

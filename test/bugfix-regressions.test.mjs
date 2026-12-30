@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { matchToken } from '../desktop/bridge.mjs';
@@ -725,6 +725,164 @@ test('collectContextStats aggregates multi-engine local logs, redacts paths, and
     assert.equal(nativeDetail.session.execRecords[0].prog, 'git');
     assert.match(nativeDetail.session.execRecords[0].output, /On branch main/);
     assert.equal(nativeDetail.session.stepRecords.length, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('collectContextStats classifies Codex developer prompts, custom tool calls/outputs, and reasoning separately', async () => {
+  const { collectContextStats } = await import('../desktop/context-stats.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'td-codex-ctx-'));
+  try {
+    const sessDir = join(home, '.codex', 'sessions', '2026', '12', '30');
+    mkdirSync(sessDir, { recursive: true });
+    const iso = new Date().toISOString();
+    const id = 'rollout-2026-12-30T15-00-00-11112222-3333-4444-5555-666677778888';
+    const sysText = 'You are Codex, an agent. '.repeat(20).trim();
+    const skillsText = '<skills_instructions>Local skills list</skills_instructions>';
+    const multiText = '<multi_agent_role>Root agent</multi_agent_role>';
+    const toolOut = 'file content '.repeat(80).trim();
+    writeFileSync(join(sessDir, `${id}.jsonl`), [
+      JSON.stringify({ timestamp: iso, type: 'session_meta', payload: { id: '11112222-3333-4444-5555-666677778888', cwd: home, base_instructions: { text: sysText } } }),
+      JSON.stringify({ timestamp: iso, type: 'turn_context', payload: { model: 'gpt-5.4' } }),
+      JSON.stringify({ timestamp: iso, type: 'response_item', payload: { type: 'additional_tools', role: 'developer', tools: [{ type: 'custom', name: 'exec', description: 'Run JS' }] } }),
+      JSON.stringify({ timestamp: iso, type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: sysText }] } }),
+      JSON.stringify({ timestamp: iso, type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: skillsText }] } }),
+      JSON.stringify({ timestamp: iso, type: 'response_item', payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: multiText }] } }),
+      JSON.stringify({ timestamp: iso, type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'check bug' }] } }),
+      JSON.stringify({ timestamp: iso, type: 'response_item', payload: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Inspecting logs' }], encrypted_content: 'X'.repeat(5000) } }),
+      JSON.stringify({ timestamp: iso, type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'c1', input: 'ls -la' } }),
+      JSON.stringify({ timestamp: iso, type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: 'c1', output: [{ type: 'input_text', text: toolOut }] } }),
+      JSON.stringify({ timestamp: iso, type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] } }),
+      JSON.stringify({ timestamp: iso, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 10000, cached_input_tokens: 4000, output_tokens: 200, reasoning_output_tokens: 50 }, total_token_usage: { input_tokens: 10000, cached_input_tokens: 4000, output_tokens: 200, reasoning_output_tokens: 50 } } } }),
+    ].join('\n'));
+
+    const res = collectContextStats({ home, engine: 'codex', sessionId: `native-codex-${id}`, force: true });
+    const parts = res.session?.context?.parts;
+    assert.ok(parts);
+    assert.equal(parts['助手消息'].chars, 5);
+    assert.equal(parts['系统提示词'].chars, sysText.length);
+    assert.equal(parts['技能注入'].chars, skillsText.length);
+    assert.equal(parts['注入内容'].chars, multiText.length);
+    assert.equal(parts['用户消息'].chars, 9);
+    assert.equal(parts['模型思考'].chars, 'Inspecting logs'.length);
+    assert.equal(parts['工具结果'].chars, toolOut.length);
+    assert.ok(parts['工具定义'].chars > 'ls -la'.length);
+    assert.equal(res.session.toolCalls.exec, 1);
+    const devEvent = res.session.contextEvents.find(ev => ev.text.includes('You are Codex'));
+    assert.equal(devEvent?.type, 'SYSTEM_PROMPT');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('relocateWorkspace preserves workspace id, clears missing flag, and blocks duplicates', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'triodock-relocate-ws-'));
+  const dataDir = join(dir, 'data');
+  const oldWsDir = join(dir, 'project-old');
+  const movedWsDir = join(dir, 'project-new');
+  const otherWsDir = join(dir, 'other');
+  mkdirSync(oldWsDir, { recursive: true });
+  mkdirSync(otherWsDir, { recursive: true });
+
+  const service = createTrioDockService({ dataDir, autoDiscover: false, env: { ...process.env, TRIODOCK_NATIVE_HISTORY_HOME: dir } });
+  await service.start();
+  try {
+    const created = await service.invoke('pickWorkspace', undefined, oldWsDir);
+    const other = await service.invoke('pickWorkspace', undefined, otherWsDir);
+    await service.invoke('hubCreateTask', { title: '迁移测试任务', workspace: oldWsDir });
+
+    renameSync(oldWsDir, movedWsDir);
+    const snapMissing = await service.invoke('snapshot');
+    const missingItem = snapMissing.workspaces.find(w => w.id === created.id);
+    assert.equal(missingItem?.missing, true);
+
+    await assert.rejects(
+      () => service.invoke('relocateWorkspace', created.id, other.path),
+      /已绑定/,
+    );
+
+    const relocated = await service.invoke('relocateWorkspace', created.id, movedWsDir);
+    assert.equal(relocated.id, created.id);
+    assert.equal(relocated.missing, false);
+    assert.equal(relocated.name, 'project-new');
+
+    const snapAfter = await service.invoke('snapshot');
+    assert.equal(snapAfter.workspaces.find(w => w.id === created.id)?.missing, false);
+    assert.equal(snapAfter.hub.tasks[0]?.workspace.toLowerCase(), relocated.path.toLowerCase());
+  } finally {
+    await service.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pickAttachments returns partial results per file, removeAttachment guards paths, and mergeAttachments handles images', async () => {
+  const { mergeAttachments, normalizeAttachmentBatch } = await import('../src/state/attachments.js');
+  const dir = mkdtempSync(join(tmpdir(), 'triodock-att-batch-'));
+  const dataDir = join(dir, 'data');
+  const imgFile = join(dir, 'ok.png');
+  const emptyFile = join(dir, 'empty.txt');
+  const outsideFile = join(dir, 'keep.txt');
+  mkdirSync(dir, { recursive: true });
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  writeFileSync(imgFile, pngBytes);
+  writeFileSync(emptyFile, '');
+  writeFileSync(outsideFile, 'do not delete');
+
+  const service = createTrioDockService({
+    dataDir,
+    autoDiscover: false,
+    platform: { pickFiles: async () => [imgFile, emptyFile] },
+    env: { ...process.env, TRIODOCK_NATIVE_HISTORY_HOME: dir },
+  });
+  await service.start();
+  try {
+    const picked = await service.invoke('pickAttachments');
+    const batch = normalizeAttachmentBatch(picked);
+    assert.equal(batch.items.length, 1);
+    assert.equal(batch.items[0].kind, 'image');
+    assert.equal(existsSync(batch.items[0].path), true);
+    assert.equal(batch.errors.length, 1);
+    assert.match(batch.errors[0], /empty\.txt/);
+
+    const merged = mergeAttachments(batch.items, [{ name: 'note.txt', text: 'hello' }]);
+    assert.equal(merged.attachments.length, 2);
+    assert.equal(merged.errors.length, 0);
+
+    const guard = await service.invoke('removeAttachment', outsideFile);
+    assert.equal(guard.removed, false);
+    assert.equal(existsSync(outsideFile), true);
+
+    const removed = await service.invoke('removeAttachment', batch.items[0].path);
+    assert.equal(removed.removed, true);
+    assert.equal(existsSync(batch.items[0].path), false);
+  } finally {
+    await service.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('collectContextStats classifies CodeBuddy cb_summary as injected and uses monotonic step numbers', async () => {
+  const { collectContextStats } = await import('../desktop/context-stats.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'td-cb-summary-'));
+  try {
+    const projDir = join(home, '.codebuddy', 'projects', 'demo');
+    mkdirSync(projDir, { recursive: true });
+    const now = Date.now();
+    const summaryText = `<cb_summary>${'Summary text '.repeat(40)}</cb_summary>`;
+    writeFileSync(join(projDir, 'cb-sum-1.jsonl'), [
+      JSON.stringify({ type: 'message', role: 'user', timestamp: now - 5000, content: [{ type: 'input_text', text: 'fix cuda' }] }),
+      JSON.stringify({ type: 'message', role: 'assistant', timestamp: now - 4000, content: [{ type: 'output_text', text: 'ok' }], providerData: { stepSeq: 1, model: 'hy4.1-flash-free', usage: { input_tokens: 1000, output_tokens: 20, cache_read_input_tokens: 500 } } }),
+      JSON.stringify({ type: 'message', role: 'user', timestamp: now - 3000, content: [{ type: 'input_text', text: summaryText }] }),
+      JSON.stringify({ type: 'message', role: 'assistant', timestamp: now - 2000, content: [{ type: 'output_text', text: 'done' }], providerData: { stepSeq: 1, model: 'hy4.1-flash-free', usage: { input_tokens: 2000, output_tokens: 30, cache_read_input_tokens: 1000 } } }),
+    ].join('\n'));
+
+    const res = collectContextStats({ home, engine: 'codebuddy', sessionId: 'native-codebuddy-cb-sum-1', force: true });
+    const parts = res.session?.context?.parts;
+    assert.ok(parts);
+    assert.equal(parts['用户消息'].chars, 'fix cuda'.length);
+    assert.equal(parts['注入内容'].chars, summaryText.length);
+    assert.deepEqual(res.session.stepRecords.map(r => r.step), [1, 2]);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

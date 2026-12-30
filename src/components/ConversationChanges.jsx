@@ -1,11 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign, BarChart3, ChevronDown, ChevronRight, Code2, Copy, Download, FileDiff, FileText,
   Folder, FolderOpen, GitBranch, Globe, Image as ImageIcon, MessageSquareQuote, RefreshCw, Search, Sparkles, Terminal, X,
 } from 'lucide-react';
 import { createTwoFilesPatch, formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
-import { FilePreview } from './FilePreview';
+const FilePreview = lazy(() => import('./FilePreview').then(m => ({ default: m.FilePreview })));
 import { ContextSidebarPane } from './ContextOverview';
 import { SidebarBrowser } from './SidebarBrowser';
 import { SshSidebarPane } from './SshSidebarPane';
@@ -603,6 +603,7 @@ export function ConversationChanges({
         visible={visible && activeSection === 'browser'}
         initialUrl={browserProps?.url}
         nonce={browserProps?.nonce}
+        sessionKey={browserProps?.sessionKey}
       />
     )}
 
@@ -644,7 +645,9 @@ export function ConversationChanges({
         {selected && (
           <div className="changes-content-pane">
             <div className="changes-preview">
-              <FilePreview file={selected} activeWorkspace={activeWorkspace} />
+              <Suspense fallback={<div className="file-preview-loading muted small-text">正在加载预览组件…</div>}>
+                <FilePreview file={selected} activeWorkspace={activeWorkspace} />
+              </Suspense>
             </div>
           </div>
         )}

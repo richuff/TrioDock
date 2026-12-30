@@ -23,6 +23,7 @@ import { useTimeline } from './components/useTimeline';
 import { PipelineMap } from './components/PipelineMap';
 import { PipelineEditor } from './components/PipelineEditor';
 import { ComposerAttachments, ComposerToolbar } from './components/ComposerToolbar';
+import { collectBrowserAttachments, mergeAttachments } from './state/attachments';
 import { ComposerProjectPicker } from './components/ComposerProjectPicker';
 import { computeSessionTelemetry, estimateTokenCount } from './state/telemetry';
 import { AgentBalanceBadge, AgentBalanceSummary } from './components/AgentBalanceBadge';
@@ -717,8 +718,9 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
     </div>
     <h2 className="settings-title"><Folder size={17} />工作区与共享权限 <Button icon={Plus} onClick={pick}>添加工作区</Button></h2>
     <div className="settings-group">{snapshot.workspaces.length ? snapshot.workspaces.map(item => <div className="settings-row workspace-settings" key={item.id}>
-      <div className="settings-info"><strong>{item.name}</strong><span title={item.path}>{item.path}</span></div>
+      <div className="settings-info"><strong>{item.name}{item.missing && <span className="workspace-missing-badge" style={{ marginLeft: 8, padding: '1px 6px', borderRadius: 6, fontSize: 11, fontWeight: 500, background: 'rgba(239,68,68,0.12)', color: '#dc2626' }}>目录已失效</span>}</strong><span title={item.path}>{item.path}</span></div>
       <div className="sharing" aria-label={`${item.name} MCP 授权`}>{Object.entries(providers).map(([key, name]) => <label key={key}><input type="checkbox" checked={item.shared.includes(key)} onChange={event => perform(() => api.workspaceSharing(item.id, key, event.target.checked))} />{key === 'claude' ? 'Claude' : name}</label>)}</div>
+      {item.missing && <Button onClick={() => perform(() => api.relocateWorkspace(item.id), '工作区目录已重新绑定')}>重新定位</Button>}
       <button aria-label={`移除 ${item.name}`} title="移除工作区" className="icon-button" onClick={() => perform(() => api.removeWorkspace(item.id), '工作区已移除')}><X size={16} /></button>
     </div>) : <div className="settings-row muted">添加工作区后，可按 Agent 授权 MCP 访问。</div>}</div>
     <h2 className="settings-title"><GitBranch size={17}/>对话与 MCP 接力方向</h2>
@@ -784,6 +786,7 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
         </div>
       </div>
       <div className="settings-row"><strong>网页打开方式</strong><select aria-label="网页打开方式" value={preferences.linkOpenMode || 'sidebar'} onChange={event => save({ linkOpenMode: event.target.value })}><option value="sidebar">在侧边栏内置浏览器打开（CLI 默认）</option><option value="external">在系统外部浏览器打开</option></select></div>
+      <div className="settings-row"><strong>外部浏览器（未指定时默认 Chrome）</strong><select aria-label="外部浏览器" value={preferences.externalBrowser === 'edge' ? 'edge' : 'chrome'} onChange={event => save({ externalBrowser: event.target.value })}><option value="chrome">Google Chrome（默认）</option><option value="edge">Microsoft Edge</option></select></div>
       <label className="settings-row"><strong>AI 自动总结对话标题</strong><input type="checkbox" checked={preferences.autoTitle !== false} onChange={event => save({ autoTitle: event.target.checked })} /></label>
       <div className="settings-row"><strong>花卉背景浓度</strong><select aria-label="花卉背景浓度" value={preferences.wallpaperStyle || 'soft'} onChange={event => save({ wallpaperStyle: event.target.value })}><option value="soft">标准（通透画意）</option><option value="subtle">轻柔（淡雅留白）</option><option value="off">关闭背景图</option></select></div>
       <label className="settings-row"><strong>界面动画</strong><input type="checkbox" checked={preferences.motion} onChange={event => save({ motion: event.target.checked })} /></label>
@@ -1707,16 +1710,27 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     const files = [...(event.dataTransfer?.files || [])];
     if (!files.length) return;
     await perform(async () => {
-      const read = [];
-      for (const file of files) {
-        if (file.size > 200_000) throw new Error(`文件过大（超过 200KB）：${file.name}`);
-        const text = await file.text();
-        read.push({ name: file.name, text });
+      const { items, errors: pickErrors } = await collectBrowserAttachments(
+        files,
+        payload => api.saveImageAttachment(payload),
+      );
+      const merged = mergeAttachments(attachments, items);
+      if (merged.dropped.length && typeof api.removeAttachment === 'function') {
+        for (const dropped of merged.dropped) {
+          if (dropped?.kind === 'image' && dropped?.path) {
+            void api.removeAttachment(dropped.path).catch(() => {});
+          }
+        }
       }
-      const combined = [...attachments, ...read];
-      if (combined.length > 8) throw new Error('一条消息最多添加 8 个附件');
-      if (combined.reduce((sum, item) => sum + item.text.length, 0) > 11000) throw new Error('附件文本过长，请缩短内容或分条发送');
-      change({ attachments: combined });
+      if (merged.added.length) change({ attachments: merged.attachments });
+      const allErrors = [...pickErrors, ...merged.errors];
+      if (allErrors.length) {
+        const msg = allErrors.length === 1
+          ? allErrors[0]
+          : `部分附件未添加（${allErrors.length} 项）：${allErrors.slice(0, 2).join('；')}${allErrors.length > 2 ? '…' : ''}`;
+        if (merged.added.length) ruiToast.warning(msg, 5500);
+        else throw new Error(msg);
+      }
     });
   };
   const statusPillLabel = job?.state === 'stopping' ? '正在停止…'
@@ -2380,37 +2394,26 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
               .filter(Boolean);
             if (!imgFiles.length) return;
             event.preventDefault();
-            if (attachments.length + imgFiles.length > 8) {
-              ruiToast.warning('一条消息最多添加 8 个附件');
-              return;
-            }
             void (async () => {
-              const saved = [];
-              for (const file of imgFiles) {
-                if (file.size > 10 * 1024 * 1024) {
-                  ruiToast.warning(`${file.name || '图片'} 超过 10MB 限制`);
-                  continue;
+              const { items: saved, errors: pickErrors } = await collectBrowserAttachments(
+                imgFiles,
+                payload => api.saveImageAttachment(payload),
+              );
+              const merged = mergeAttachments(attachments, saved);
+              if (merged.dropped.length && typeof api.removeAttachment === 'function') {
+                for (const dropped of merged.dropped) {
+                  if (dropped?.kind === 'image' && dropped?.path) {
+                    void api.removeAttachment(dropped.path).catch(() => {});
+                  }
                 }
-                const dataUrl = await new Promise((resolve, reject) => {
-                  const reader = new FileReader();
-                  reader.onload = () => resolve(String(reader.result || ''));
-                  reader.onerror = () => reject(new Error('读取剪贴板图片失败'));
-                  reader.readAsDataURL(file);
-                });
-                const comma = dataUrl.indexOf(',');
-                const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
-                if (!base64) continue;
-                const mimeType = file.type || 'image/png';
-                const ext = mimeType.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
-                const res = await api.saveImageAttachment({
-                  name: file.name && file.name !== 'image.png' ? file.name : `粘贴图片-${Date.now()}.${ext}`,
-                  mimeType,
-                  dataBase64: base64,
-                });
-                if (res) saved.push(res);
               }
-              if (saved.length) {
-                change({ attachments: [...attachments, ...saved] });
+              if (merged.added.length) change({ attachments: merged.attachments });
+              const allErrors = [...pickErrors, ...merged.errors];
+              if (allErrors.length) {
+                const msg = allErrors.length === 1
+                  ? allErrors[0]
+                  : `部分图片未添加（${allErrors.length} 项）：${allErrors.slice(0, 2).join('；')}${allErrors.length > 2 ? '…' : ''}`;
+                ruiToast.warning(msg, 5500);
               }
             })().catch(err => ruiToast.error(err?.message || '粘贴图片失败'));
           }} onKeyDown={event => {
@@ -2839,6 +2842,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           browserProps={{
             url: view.browserUrl || '',
             nonce: view.browserNonce || 0,
+            sessionKey: draftKey,
           }}
           handoffProps={{
             agent,

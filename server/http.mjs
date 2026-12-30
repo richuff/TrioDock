@@ -27,13 +27,13 @@ const MIME_TYPES = {
 const COOKIE_NAME = 'triodock_token';
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const ALLOWED_WEB_ACTIONS = new Set([
-  'readFile', 'listWorkspaceFiles', 'openPath', 'openExternal', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
+  'readFile', 'listWorkspaceFiles', 'openPath', 'openExternal', 'externalBrowserStatus', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
   'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory',
   'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'gitWorkspaceStatus', 'gitWorkspaceDiff',
-  'workspaceSharing', 'removeWorkspace', 'pickExecutable', 'route', 'preferences', 'claudeKey',
+  'workspaceSharing', 'removeWorkspace', 'relocateWorkspace', 'pickExecutable', 'route', 'preferences', 'claudeKey',
   'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin',
   'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported',
-  'cancel', 'retry', 'approve', 'promptQueue', 'searchConversations', 'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels',
+  'cancel', 'retry', 'approve', 'promptQueue', 'searchConversations', 'pickAttachments', 'removeAttachment', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels',
   'codexModels', 'opencodeModels', 'codebuddyModels', 'deepseekModels',
   'claudeProviders', 'claudeSaveProvider', 'claudeDeleteProvider', 'claudeSetActiveProvider', 'claudeTestProvider',
   'codexProviders', 'codexHomeProviders', 'codexSaveProvider', 'codexDeleteProvider', 'codexSetActiveProvider', 'codexTestProvider',

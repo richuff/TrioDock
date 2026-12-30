@@ -24,7 +24,7 @@ export const AGENT_LOGIN_URLS = {
   codex: 'https://chatgpt.com/#settings/Subscription',
   antigravity: 'https://antigravity.google/',
   opencode: 'https://opencode.ai/',
-  codebuddy: 'https://www.codebuddy.cn/',
+  codebuddy: 'https://www.codebuddy.cn/profile/plans-usage',
 };
 
 function round1(value) {
@@ -298,10 +298,71 @@ async function fetchCodeBuddyPost(apiPath, body, headers, fetchImpl) {
   return json || {};
 }
 
+function buildCodeBuddySummaryResult(summary, sourceLabel, fetchedAt) {
+  const payload = summary?.data || summary || {};
+  const rawPackages = Array.isArray(payload.Packages) ? payload.Packages : [];
+  const isPaid = typeof (summary?.IsPaidUser ?? payload.IsPaidUser) === 'string'
+    ? (summary?.IsPaidUser ?? payload.IsPaidUser).toLowerCase() !== 'false'
+    : Boolean(summary?.IsPaidUser ?? payload.IsPaidUser);
+  const plan = isPaid ? '个人付费版' : '个人版';
+  const size = round2(rawPackages.reduce((sum, p) => sum + Number(p?.CycleTotalCapacity || 0), 0));
+  const remain = round2(rawPackages.reduce((sum, p) => sum + Number(p?.CycleRemainCapacity || 0), 0));
+  const used = round2(Math.max(0, size - remain));
+  const details = [];
+  const seen = new Set();
+  for (const p of rawPackages) {
+    const key = `${p?.PackageCode}|${round2(p?.CycleRemainCapacity)}|${round2(p?.CycleTotalCapacity)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (details.length < 5) {
+      details.push({
+        label: String(p?.PackageCode || '资源包'),
+        value: `${formatCompact(round2(p?.CycleRemainCapacity))} / ${formatCompact(round2(p?.CycleTotalCapacity))}`,
+      });
+    }
+  }
+  const remainPct = size > 0 ? clampPct((remain / size) * 100) : 0;
+  const usedPct = size > 0 ? clampPct((used / size) * 100) : 0;
+  return {
+    agent: 'codebuddy', ok: true, kind: 'credits', source: 'codebuddy-billing', isOfficial: true,
+    badge: `${formatCompact(remain)} 积分`,
+    status: size > 0 ? statusFromRemainPct(remainPct) : 'muted',
+    plan,
+    summary: `剩余 ${remain} / ${size} credits`,
+    bars: [{
+      label: '积分余额',
+      remain, total: size, used,
+      usedPct, remainPct,
+      resetsAtMs: null, unit: 'credits',
+    }],
+    details: [
+      { label: '登录来源', value: sourceLabel },
+      ...details,
+    ],
+    note: null, error: null, hint: null, fetchedAt,
+  };
+}
+
+async function tryCodeBuddyBrowserFallback(browserFetch, fetchedAt) {
+  if (typeof browserFetch !== 'function') return null;
+  try {
+    const summary = await fetchCodeBuddyPost('/billing/meter/get-user-resource-summary', {}, {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      Origin: CODEBUDDY_BASE_URL,
+      Referer: AGENT_LOGIN_URLS.codebuddy,
+    }, browserFetch);
+    return buildCodeBuddySummaryResult(summary, '侧边栏网页会话', fetchedAt);
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchCodeBuddyBalance(options = {}) {
   const home = options.home || os.homedir();
   const env = options.env || process.env;
   const fetchImpl = options.fetchImpl || fetch;
+  const browserFetch = options.browserFetch || null;
   const secretKey = options.atRestSecretKey ?? env.WORKBUDDY_AT_REST_SECRET;
   const fetchedAt = new Date().toISOString();
   if (secretKey && (typeof secretKey !== 'string' || !CANONICAL_B64_44.test(secretKey))) {
@@ -329,6 +390,8 @@ export async function fetchCodeBuddyBalance(options = {}) {
     if (res.code === 'MISSING_KEY') missingKey = true;
   }
   if (!matched) {
+    const webResult = await tryCodeBuddyBrowserFallback(browserFetch, fetchedAt);
+    if (webResult) return webResult;
     return {
       agent: 'codebuddy', ok: false, kind: 'credits', source: 'codebuddy-billing', isOfficial: true,
       badge: '未登录', status: 'muted', bars: [], details: [],
@@ -336,6 +399,7 @@ export async function fetchCodeBuddyBalance(options = {}) {
       hint: missingKey
         ? '可设置环境变量 WORKBUDDY_AT_REST_SECRET，或使用 CodeBuddy CLI 登录后刷新。'
         : '请先在 CodeBuddy / WorkBuddy 客户端登录后重试。',
+      loginUrl: AGENT_LOGIN_URLS.codebuddy,
       fetchedAt,
     };
   }
@@ -366,58 +430,43 @@ export async function fetchCodeBuddyBalance(options = {}) {
       size = round2(raw.limitNum);
       used = round2(raw.credit);
       remain = round2(size - used);
-    } else {
-      const summary = await fetchCodeBuddyPost('/billing/meter/get-user-resource-summary', {}, headers, fetchImpl);
-      const payload = summary?.data || summary || {};
-      const rawPackages = Array.isArray(payload.Packages) ? payload.Packages : [];
-      const isPaid = typeof (summary?.IsPaidUser ?? payload.IsPaidUser) === 'string'
-        ? (summary?.IsPaidUser ?? payload.IsPaidUser).toLowerCase() !== 'false'
-        : Boolean(summary?.IsPaidUser ?? payload.IsPaidUser);
-      plan = isPaid ? '个人付费版' : '个人版';
-      size = round2(rawPackages.reduce((sum, p) => sum + Number(p?.CycleTotalCapacity || 0), 0));
-      remain = round2(rawPackages.reduce((sum, p) => sum + Number(p?.CycleRemainCapacity || 0), 0));
-      used = round2(Math.max(0, size - remain));
-      const seen = new Set();
-      for (const p of rawPackages) {
-        const key = `${p?.PackageCode}|${round2(p?.CycleRemainCapacity)}|${round2(p?.CycleTotalCapacity)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        if (details.length < 5) {
-          details.push({
-            label: String(p?.PackageCode || '资源包'),
-            value: `${formatCompact(round2(p?.CycleRemainCapacity))} / ${formatCompact(round2(p?.CycleTotalCapacity))}`,
-          });
-        }
-      }
+      const remainPct = size > 0 ? clampPct((remain / size) * 100) : 0;
+      const usedPct = size > 0 ? clampPct((used / size) * 100) : 0;
+      return {
+        agent: 'codebuddy', ok: true, kind: 'credits', source: 'codebuddy-billing', isOfficial: true,
+        badge: `${formatCompact(remain)} 积分`,
+        status: size > 0 ? statusFromRemainPct(remainPct) : 'muted',
+        plan,
+        summary: `剩余 ${remain} / ${size} credits`,
+        bars: [{
+          label: '积分余额',
+          remain, total: size, used,
+          usedPct, remainPct,
+          resetsAtMs: null, unit: 'credits',
+        }],
+        details: [
+          { label: '登录来源', value: source === 'coding-copilot' ? 'CodeBuddy CLI' : 'WorkBuddy Desktop' },
+          ...details,
+        ],
+        note: null, error: null, hint: null, fetchedAt,
+      };
     }
-    const remainPct = size > 0 ? clampPct((remain / size) * 100) : 0;
-    const usedPct = size > 0 ? clampPct((used / size) * 100) : 0;
-    return {
-      agent: 'codebuddy', ok: true, kind: 'credits', source: 'codebuddy-billing', isOfficial: true,
-      badge: `${formatCompact(remain)} 积分`,
-      status: size > 0 ? statusFromRemainPct(remainPct) : 'muted',
-      plan,
-      summary: `剩余 ${remain} / ${size} credits`,
-      bars: [{
-        label: '积分余额',
-        remain, total: size, used,
-        usedPct, remainPct,
-        resetsAtMs: null, unit: 'credits',
-      }],
-      details: [
-        { label: '登录来源', value: source === 'coding-copilot' ? 'CodeBuddy CLI' : 'WorkBuddy Desktop' },
-        ...details,
-      ],
-      note: null, error: null, hint: null, fetchedAt,
-    };
+    const summary = await fetchCodeBuddyPost('/billing/meter/get-user-resource-summary', {}, headers, fetchImpl);
+    const sourceLabel = source === 'coding-copilot' ? 'CodeBuddy CLI' : 'WorkBuddy Desktop';
+    return buildCodeBuddySummaryResult(summary, sourceLabel, fetchedAt);
   } catch (err) {
     const expired = err?.status === 401 || String(err?.bizCode) === '401';
+    if (expired) {
+      const webResult = await tryCodeBuddyBrowserFallback(browserFetch, fetchedAt);
+      if (webResult) return webResult;
+    }
     return {
       agent: 'codebuddy', ok: false, kind: 'credits', source: 'codebuddy-billing', isOfficial: true,
       badge: expired ? '登录过期' : '查询失败',
       status: 'muted', bars: [], details: [],
       error: scrubText(err?.message || '查询失败', secrets),
       hint: expired ? '登录态已过期，请重新登录 CodeBuddy / WorkBuddy 客户端。' : '请检查网络连接后点击刷新重试。',
+      loginUrl: expired ? AGENT_LOGIN_URLS.codebuddy : undefined,
       fetchedAt,
     };
   }
@@ -1330,7 +1379,7 @@ export function createBalanceService(deps = {}) {
     const home = deps.home || os.homedir();
     const env = deps.env || process.env;
     const fetchImpl = deps.fetchImpl || fetch;
-    if (agent === 'codebuddy') return fetchCodeBuddyBalance({ home, env, fetchImpl });
+    if (agent === 'codebuddy') return fetchCodeBuddyBalance({ home, env, fetchImpl, browserFetch: deps.browserFetch });
     if (agent === 'opencode') return fetchOpenCodeBalance({ home, ...(env.XDG_DATA_HOME ? { dbPath: path.join(env.XDG_DATA_HOME, 'opencode', 'opencode.db') } : {}) });
     if (agent === 'codex') {
       const activeCodex = deps.getCodexProvider?.();

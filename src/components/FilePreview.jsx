@@ -1,8 +1,8 @@
-import React, { useEffect, useState, useMemo, useRef } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useMemo, useRef } from 'react';
 import { Copy, Check, FolderOpen, FileText, Code2, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import { api } from '../client/api';
 import { RenderedMarkdown } from './RenderedMarkdown';
-import { DiffViewer } from './DiffViewer';
+const DiffViewer = lazy(() => import('./DiffViewer').then(m => ({ default: m.DiffViewer })));
 import { highlightCodeLines, languageFor } from '../state/syntax-highlight';
 
 function extractContentFromPatch(patchText) {
@@ -232,7 +232,9 @@ export function FilePreview({ file, activeWorkspace }) {
       <div className="file-preview-body">
         {hasPatch && viewMode === 'diff' && (
           <div className="file-preview-diff-wrap">
-            <DiffViewer block={file} />
+            <Suspense fallback={<div className="file-preview-loading muted small-text">正在加载差异视图…</div>}>
+              <DiffViewer block={file} />
+            </Suspense>
           </div>
         )}
 
