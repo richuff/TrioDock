@@ -548,6 +548,10 @@ export class Scheduler {
       }
       if (!this.closed) {
         try { this.pump(); } catch {}
+        try {
+          const settled = this.store.job(id);
+          if (settled && !settled.sideQuestion) this.onJobSettled?.(settled);
+        } catch {}
       }
     }
   }
@@ -636,6 +640,7 @@ export class Scheduler {
     if (!worker) {
       const next = this.update(id, { state: 'canceled', approval: null }, '任务已取消');
       this.pump();
+      try { if (next && !next.sideQuestion) this.onJobSettled?.(next); } catch {}
       return next;
     }
     if (worker.cancelPromise) return worker.cancelPromise;
@@ -701,7 +706,9 @@ export class Scheduler {
     if (job?.state !== 'manual') throw new Error('此任务无需手动完成');
     this.finish(job, z.string().trim().min(1).max(120000).parse(output), '');
     this.pump();
-    return this.store.job(id);
+    const done = this.store.job(id);
+    try { if (done && !done.sideQuestion) this.onJobSettled?.(done); } catch {}
+    return done;
   }
 
   async dispatch(principal, action, input) {

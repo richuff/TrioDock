@@ -4,7 +4,7 @@ import {
   Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowDownRight, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpRight, Asterisk, BarChart3, Bell, Blocks, Check, CheckCheck, ChevronRight,
   CircleHelp, Clock3, Code2, Command, Copy, Cpu, Download, ExternalLink, FileCode2, Folder, FolderOpen, GitBranch, Inbox, LayoutGrid,
   ChevronUp,
-  Layers3, Link2, ListTree, Minus, PanelRight, Pencil, Plus, Quote, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
+  Layers3, Link2, ListTree, Minus, PanelRight, Paperclip, Pencil, Plus, Quote, Radio, RotateCcw, Settings2, Sparkles, Square, SquarePen,
   Terminal, Workflow, X,
 } from 'lucide-react';
 import { api, authenticateWeb, isDesktop } from './client/api';
@@ -1777,19 +1777,15 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const [slashIndex, setSlashIndex] = useState(0);
   const [mentionState, setMentionState] = useState({ items: [], loading: false, index: 0 });
   const [mentionDismissed, setMentionDismissed] = useState(null);
-  const queuedByThread = useWorkbench(s => s.byContext['prompt-queue']) || {};
-  const setQueueForKey = useCallback((key, updater) => {
-    const prevList = recalled('prompt-queue')[key] || [];
-    const nextList = typeof updater === 'function' ? updater(prevList) : updater;
-    remember('prompt-queue', { [key]: nextList });
-  }, []);
-  const [pendingImmediateQueueKey, setPendingImmediateQueueKey] = useState(null);
-  const queueKey = threadId || native?.id || workspaceId || agent;
-  const queueGuardRef = useRef({ key: queueKey, blocked: sendingBlocked });
-  const immediateSendRef = useRef(null);
+  const queueSessionKey = threadId || native?.id || workspaceId || 'new';
+  const queueKey = `${agent}:${queueSessionKey}`;
+  const queuedPrompts = useMemo(
+    () => (Array.isArray(snapshot.promptQueues) ? snapshot.promptQueues.filter(item => item.queueKey === queueKey) : []),
+    [snapshot.promptQueues, queueKey],
+  );
+  const isPendingImmediate = sendingBlocked && queuedPrompts.some(item => item.urgent && item.status === 'pending');
+  const queueFull = queuedPrompts.length >= 5;
   const prevDraftKeyRef = useRef(null);
-  const queuedPrompts = queuedByThread[queueKey] || [];
-  const isPendingImmediate = pendingImmediateQueueKey === queueKey;
   const MENTION_TRIGGER_RE = /(?:^|[^A-Za-z0-9._+-])(@([^\s@]*))$/;
   const mentionFileMatch = !handoff ? MENTION_TRIGGER_RE.exec(view.prompt || '') : null;
   const mentionFileQuery = mentionFileMatch ? mentionFileMatch[2] : null;
@@ -1847,76 +1843,76 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     setMentionState({ items: [], loading: false, index: 0 });
     requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
   };
-  const cancelPendingImmediate = useCallback(() => {
-    const cur = immediateSendRef.current;
-    if (!cur) return;
-    immediateSendRef.current = null;
-    setPendingImmediateQueueKey(null);
-    setQueueForKey(cur.queueKey, prev => [cur.prompt, ...prev]);
-  }, [setQueueForKey]);
-  const sendQueuedNow = async idx => {
-    const currentList = recalled('prompt-queue')[queueKey] || [];
-    const nextPrompt = currentList[idx];
-    if (!nextPrompt || saving || isPendingImmediate) return;
-    setQueueForKey(queueKey, prev => prev.filter((_, i) => i !== idx));
-    if (!sendingBlocked) {
-      const ok = await submit(null, nextPrompt);
-      if (!ok) setQueueForKey(queueKey, prev => [nextPrompt, ...prev]);
-      return;
-    }
-    const activeTurn = [...turns].reverse().find(item => canCancel.includes(item.state)) || job;
-    if (!activeTurn?.id) {
-      setQueueForKey(queueKey, prev => [nextPrompt, ...prev]);
-      return;
-    }
-    const token = Symbol('immediate-send');
-    immediateSendRef.current = { token, queueKey, prompt: nextPrompt };
-    setPendingImmediateQueueKey(queueKey);
-    try {
-      await api.cancel(activeTurn.id);
-    } catch (err) {
-      const msg = String(err?.message || '');
-      if (immediateSendRef.current?.token !== token) return;
-      if (/已结束/.test(msg)) return;
-      immediateSendRef.current = null;
-      setPendingImmediateQueueKey(null);
-      setQueueForKey(queueKey, prev => [nextPrompt, ...prev]);
-      ruiToast.error(msg || '中断当前执行失败');
-    }
+  const cancelPendingImmediate = useCallback(async () => {
+    const urgent = queuedPrompts.find(item => item.urgent);
+    if (!urgent) return;
+    await perform(() => api.promptQueue({ op: 'retry', id: urgent.id }));
+  }, [queuedPrompts, perform]);
+  const sendQueuedNow = async item => {
+    if (!item?.id || saving) return;
+    await perform(async () => {
+      const res = await api.promptQueue({ op: 'send-now', id: item.id });
+      if (res?.ok === false && res?.error) {
+        ruiToast.error(res.error);
+      }
+    });
+  };
+  const retryQueuedItem = async item => {
+    if (!item?.id || saving) return;
+    await perform(async () => {
+      const res = await api.promptQueue({ op: 'retry', id: item.id });
+      if (res?.ok === false && res?.error) {
+        ruiToast.error(res.error);
+      }
+    });
+  };
+  const editQueuedItem = async item => {
+    if (!item?.id) return;
+    const cur = String(view.prompt || '').trim();
+    const merged = cur ? `${item.prompt}\n\n${cur}` : item.prompt;
+    const nextAttachments = Array.isArray(item.attachments) && item.attachments.length
+      ? [...attachments, ...item.attachments].slice(0, 8)
+      : attachments;
+    const removed = await perform(() => api.promptQueue({ op: 'remove', id: item.id }));
+    if (!removed) return;
+    saveDraft(draftKey, merged);
+    change({ prompt: merged, attachments: nextAttachments });
+    requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
   };
   useEffect(() => {
-    if (immediateSendRef.current && immediateSendRef.current.queueKey !== queueKey) {
-      const stale = immediateSendRef.current;
-      immediateSendRef.current = null;
-      setPendingImmediateQueueKey(null);
-      setQueueForKey(stale.queueKey, prev => [stale.prompt, ...prev]);
-    }
-    if (queueGuardRef.current.key !== queueKey) {
-      queueGuardRef.current = { key: queueKey, blocked: sendingBlocked };
-      return;
-    }
-    if (saving) return;
-    if (immediateSendRef.current && immediateSendRef.current.queueKey === queueKey && !sendingBlocked) {
-      const { prompt: urgentPrompt } = immediateSendRef.current;
-      immediateSendRef.current = null;
-      setPendingImmediateQueueKey(null);
-      queueGuardRef.current.blocked = false;
-      void submit(null, urgentPrompt).then(ok => {
-        if (!ok) setQueueForKey(queueKey, prev => [urgentPrompt, ...prev]);
-      });
-      return;
-    }
-    if (queueGuardRef.current.blocked && !sendingBlocked && job?.state === 'done' && queuedPrompts.length > 0) {
-      queueGuardRef.current.blocked = false;
-      const [nextPrompt, ...rest] = queuedPrompts;
-      setQueueForKey(queueKey, rest);
-      void submit(null, nextPrompt).then(ok => {
-        if (!ok) setQueueForKey(queueKey, prev => [nextPrompt, ...prev]);
-      });
-      return;
-    }
-    queueGuardRef.current.blocked = sendingBlocked;
-  }, [sendingBlocked, job?.state, queuedPrompts, queueKey, saving, setQueueForKey]);
+    const focusTurnId = view.focusTurnId;
+    const focusTurnIndex = view.focusTurnIndex;
+    const focusNonce = view.focusNonce;
+    if (!focusNonce || (!focusTurnId && !Number.isInteger(focusTurnIndex))) return undefined;
+    let alive = true;
+    let attempts = 0;
+    let highlightTimer;
+    let retryTimer;
+    const tryScroll = () => {
+      if (!alive) return;
+      const root = scrollBody.current;
+      let el = null;
+      if (root && focusTurnId) {
+        el = root.querySelector(`[data-turn-id="${String(focusTurnId).replace(/"/g, '\\"')}"]`);
+      } else if (root && Number.isInteger(focusTurnIndex) && focusTurnIndex >= 0) {
+        const list = root.querySelectorAll('.chat-turn');
+        el = list[focusTurnIndex] || null;
+      }
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.add('is-search-hit');
+        highlightTimer = setTimeout(() => { el.classList.remove('is-search-hit'); }, 2200);
+        return;
+      }
+      if (++attempts < 18) retryTimer = setTimeout(tryScroll, 120);
+    };
+    requestAnimationFrame(tryScroll);
+    return () => {
+      alive = false;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (highlightTimer) clearTimeout(highlightTimer);
+    };
+  }, [view.focusNonce, view.focusTurnId, view.focusTurnIndex]);
   const slashMatch = /^\/([^\s]*)$/.exec(view.prompt || '');
   const runningNow = Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping');
   const lastReplyText = useMemo(() => {
@@ -2136,36 +2132,58 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         )}
         {(queuedPrompts.length > 0 || isPendingImmediate) && (
           <div className="prompt-queue" aria-label="待发送队列">
-            <span className="prompt-queue-label">
-              {isPendingImmediate ? '正在中断并立即发送…' : `待发送 (${queuedPrompts.length})`}
+            <span className={`prompt-queue-label${queueFull ? ' is-full' : ''}`}>
+              {isPendingImmediate ? '正在中断并立即发送…' : `待发送 (${queuedPrompts.length}/5)${queueFull ? ' · 已满' : ''}`}
             </span>
             <div className="prompt-queue-items">
-              {queuedPrompts.map((item, idx) => (
-                <span key={`${idx}:${item.slice(0, 12)}`} className="prompt-queue-chip" title={item}>
-                  <span className="prompt-queue-text">{item}</span>
+              {queuedPrompts.map((item, idx) => {
+                const isPaused = item.status === 'paused';
+                const attCount = Array.isArray(item.attachments) ? item.attachments.length : 0;
+                const attNames = attCount ? item.attachments.map(att => att.name).join('、') : '';
+                const chipTitle = [item.prompt, attCount ? `附件：${attNames}` : '', isPaused && item.error ? `已暂停：${item.error}` : ''].filter(Boolean).join('\n');
+                return (
+                <span key={item.id} className={`prompt-queue-chip${isPaused ? ' is-paused' : ''}`} title={chipTitle}>
+                  {isPaused && <AlertTriangle size={11} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--red, #dc2626)' }} />}
+                  <span className="prompt-queue-text">{item.prompt || (attCount ? `[${attCount} 个附件]` : '')}</span>
+                  {attCount > 0 && (
+                    <span className="prompt-queue-meta" title={`保留 ${attCount} 个附件：${attNames}`}>
+                      <Paperclip size={10} aria-hidden="true" style={{ verticalAlign: '-1px', marginRight: 2 }} />{attCount}
+                    </span>
+                  )}
+                  {isPaused && (
+                    <span className="prompt-queue-meta">{item.error ? '失败暂停' : '已暂停'}</span>
+                  )}
                   <span className="prompt-queue-actions">
-                    <button
-                      type="button"
-                      className="prompt-queue-send"
-                      disabled={saving || isPendingImmediate}
-                      aria-label={sendingBlocked ? '中断当前任务并立即发送' : '立即发送'}
-                      title={sendingBlocked ? '中断当前任务并立即发送此消息' : '立即发送此消息'}
-                      onClick={() => void sendQueuedNow(idx)}
-                    >
-                      <ArrowUp size={11} strokeWidth={2.4} aria-hidden="true" />
-                    </button>
+                    {isPaused ? (
+                      <button
+                        type="button"
+                        className="prompt-queue-send"
+                        disabled={saving}
+                        aria-label="重试发送"
+                        title={item.error ? `重试发送（上次原因：${item.error}）` : '重试发送'}
+                        onClick={() => void retryQueuedItem(item)}
+                      >
+                        <RotateCcw size={10} strokeWidth={2.4} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="prompt-queue-send"
+                        disabled={saving || isPendingImmediate}
+                        aria-label={sendingBlocked ? '中断当前任务并立即发送' : '立即发送'}
+                        title={sendingBlocked ? '中断当前任务并立即发送此消息' : '立即发送此消息'}
+                        onClick={() => void sendQueuedNow(item)}
+                      >
+                        <ArrowUp size={11} strokeWidth={2.4} aria-hidden="true" />
+                      </button>
+                    )}
                     {idx > 0 && (
                       <button
                         type="button"
                         className="prompt-queue-icon-btn"
                         aria-label="上移优先级"
                         title="提前一位发送"
-                        onClick={() => setQueueForKey(queueKey, prev => {
-                          if (idx <= 0 || idx >= prev.length) return prev;
-                          const next = [...prev];
-                          [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
-                          return next;
-                        })}
+                        onClick={() => void perform(() => api.promptQueue({ op: 'move', id: item.id, direction: 'up' }))}
                       >
                         <ChevronUp size={12} aria-hidden="true" />
                       </button>
@@ -2174,15 +2192,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
                       type="button"
                       className="prompt-queue-icon-btn"
                       aria-label="编辑并放回输入框"
-                      title="放回输入框编辑"
-                      onClick={() => {
-                        const cur = String(view.prompt || '').trim();
-                        const merged = cur ? `${item}\n\n${cur}` : item;
-                        setQueueForKey(queueKey, prev => prev.filter((_, i) => i !== idx));
-                        saveDraft(draftKey, merged);
-                        change({ prompt: merged });
-                        requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
-                      }}
+                      title="放回输入框编辑（含附件）"
+                      onClick={() => void editQueuedItem(item)}
                     >
                       <Pencil size={11} aria-hidden="true" />
                     </button>
@@ -2191,19 +2202,20 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
                       className="prompt-queue-remove"
                       aria-label="移出队列"
                       title="移出队列"
-                      onClick={() => setQueueForKey(queueKey, prev => prev.filter((_, i) => i !== idx))}
+                      onClick={() => void perform(() => api.promptQueue({ op: 'remove', id: item.id }))}
                     >
                       <X size={11} aria-hidden="true" />
                     </button>
                   </span>
                 </span>
-              ))}
+                );
+              })}
             </div>
             {isPendingImmediate && (
-              <button type="button" className="prompt-queue-clear" onClick={cancelPendingImmediate}>取消等待</button>
+              <button type="button" className="prompt-queue-clear" onClick={() => void cancelPendingImmediate()}>取消等待</button>
             )}
             {queuedPrompts.length > 1 && !isPendingImmediate && (
-              <button type="button" className="prompt-queue-clear" onClick={() => setQueueForKey(queueKey, [])}>清空</button>
+              <button type="button" className="prompt-queue-clear" onClick={() => void perform(() => api.promptQueue({ op: 'clear', queueKey }))}>清空</button>
             )}
           </div>
         )}
@@ -2426,15 +2438,51 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
             }
             if (event.key === 'Enter' && !event.altKey && !event.shiftKey && !event.metaKey && !event.nativeEvent.isComposing && event.keyCode !== 229 && sendingBlocked && !handoff && !desktopTransfer) {
               const queuedText = view.prompt.trim();
-              if (queuedText) {
+              if (queuedText || attachments.length > 0) {
                 event.preventDefault();
                 if (selfDelegationActive) {
                   ruiToast.warning(`当前已在 ${providers[agent]} 会话中，不能指派给自己；请先点击上方「由 ${providers[agent]} 直接执行」或「改派给其他引擎」。`);
                   return;
                 }
-                setQueueForKey(queueKey, prev => [...prev, queuedText].slice(-5));
-                saveDraft(draftKey, '');
-                change({ prompt: '' });
+                if (queuedPrompts.length >= 5) {
+                  ruiToast.warning('待发送队列已满（最多 5 条），已保留当前输入，请先发送、编辑或移出后再添加。');
+                  return;
+                }
+                const savedAttachments = attachments.map(att => ({
+                  name: att.name,
+                  ...(att.kind ? { kind: att.kind } : {}),
+                  ...(att.path ? { path: att.path } : {}),
+                  ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+                  ...(typeof att.text === 'string' ? { text: att.text } : {}),
+                }));
+                const capturedDraftKey = draftKey;
+                void (async () => {
+                  try {
+                    await api.promptQueue({
+                      op: 'enqueue',
+                      agent,
+                      sessionKey: queueSessionKey,
+                      workspaceId: workspaceId || '',
+                      jobId: job?.id || '',
+                      nativeId: native?.id || '',
+                      prompt: queuedText,
+                      attachments: savedAttachments,
+                      settings: {
+                        ...(typeof settings.write === 'boolean' ? { write: settings.write } : {}),
+                        ...(settings.review ? { review: settings.review } : {}),
+                        ...(typeof settings.followUp === 'boolean' ? { followUp: settings.followUp } : {}),
+                        ...(settings.modelId ? { modelId: settings.modelId } : {}),
+                        ...(settings.effort ? { effort: settings.effort } : {}),
+                        ...(settings.serviceTier ? { serviceTier: settings.serviceTier } : {}),
+                      },
+                    });
+                    saveDraft(capturedDraftKey, '');
+                    change({ prompt: '', attachments: [] });
+                  } catch (err) {
+                    const raw = err?.message || String(err || '加入待发送队列失败');
+                    ruiToast.warning(raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, ''));
+                  }
+                })();
               }
               return;
             }
@@ -3258,6 +3306,8 @@ function App() {
     const timeout = setTimeout(() => setNotice(null), notice.error ? 6500 : 3500);
     return () => clearTimeout(timeout);
   }, [notice]);
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
   useEffect(() => {
     if (!api.onOpenBrowser) return undefined;
     return api.onOpenBrowser(payload => {
@@ -3268,6 +3318,26 @@ function App() {
       }
     });
   }, []);
+  useEffect(() => {
+    if (!api.onNavigateJob) return undefined;
+    return api.onNavigateJob(payload => {
+      if (!payload?.jobId || !payload?.agent) return;
+      const snap = snapshotRef.current;
+      const hasProject = snap ? projectsFor(snap, payload.agent).some(project => project.id === payload.workspaceId) : false;
+      changeAgentView(payload.agent, {
+        taskId: payload.jobId,
+        workspaceId: hasProject ? payload.workspaceId : undefined,
+        focusTurnId: payload.jobId,
+        focusTurnIndex: undefined,
+        focusNonce: payload.nonce || Date.now(),
+      });
+      onNav(payload.agent);
+      if (payload.openApproval) {
+        setEvents([]);
+        setSelected(payload.jobId);
+      }
+    });
+  }, [changeAgentView, onNav]);
 
   useEffect(() => {
     const shortcut = event => {
@@ -3458,7 +3528,15 @@ function App() {
   const select = id => { setEvents([]); setSelected(id); };
   const openConversation = thread => {
     const hasProject = projectsFor(snapshot, thread.agent).some(project => project.id === thread.workspaceId);
-    changeAgentView(thread.agent, { taskId: thread.id, workspaceId: hasProject ? thread.workspaceId : undefined });
+    changeAgentView(thread.agent, {
+      taskId: thread.id,
+      workspaceId: hasProject ? thread.workspaceId : undefined,
+      ...(thread.focusTurnId || Number.isInteger(thread.focusTurnIndex) ? {
+        focusTurnId: thread.focusTurnId || '',
+        focusTurnIndex: Number.isInteger(thread.focusTurnIndex) ? thread.focusTurnIndex : undefined,
+        focusNonce: Date.now(),
+      } : {}),
+    });
     onNav(thread.agent);
   };
   const assignTaskToAgent = (targetAgent, task) => {

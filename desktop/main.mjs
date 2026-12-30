@@ -214,6 +214,18 @@ else {
           if (win.isMinimized()) win.restore();
           win.show();
           win.focus();
+          const targetJob = payload?.job;
+          if (targetJob?.id && targetJob?.agent && !win.webContents.isDestroyed()) {
+            win.webContents.send('triodock:navigate-job', {
+              jobId: targetJob.id,
+              conversationId: targetJob.conversationId || targetJob.id,
+              agent: targetJob.agent,
+              workspaceId: targetJob.workspaceId || '',
+              kind: payload?.kind || '',
+              openApproval: payload?.kind === 'approval' || payload?.kind === 'permission',
+              nonce: Date.now(),
+            });
+          }
         });
         note.show();
       } catch {}

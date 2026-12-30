@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 const allowed = [
   'readFile', 'listWorkspaceFiles', 'openPath', 'openExternal', 'serverInfo',
   'preview', 'releasePreview', 'snapshot', 'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory', 'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'gitWorkspaceStatus', 'gitWorkspaceDiff', 'workspaceSharing', 'removeWorkspace', 'pickExecutable',
-  'route', 'preferences', 'claudeKey', 'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin', 'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported', 'cancel', 'retry', 'approve',
+  'route', 'preferences', 'claudeKey', 'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin', 'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported', 'cancel', 'retry', 'approve', 'promptQueue', 'searchConversations',
   'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels', 'codexModels', 'opencodeModels', 'codebuddyModels', 'deepseekModels',
   'claudeProviders', 'claudeSaveProvider', 'claudeDeleteProvider', 'claudeSetActiveProvider', 'claudeTestProvider',
   'codexProviders', 'codexHomeProviders', 'codexSaveProvider', 'codexDeleteProvider', 'codexSetActiveProvider', 'codexTestProvider',
@@ -34,6 +34,11 @@ contextBridge.exposeInMainWorld('triodock', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('triodock:open-browser', listener);
     return () => ipcRenderer.removeListener('triodock:open-browser', listener);
+  },
+  onNavigateJob(callback) {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('triodock:navigate-job', listener);
+    return () => ipcRenderer.removeListener('triodock:navigate-job', listener);
   },
   setTaskbarBadge(count, dataUrl) {
     return ipcRenderer.invoke('triodock:set-taskbar-badge', count, dataUrl);

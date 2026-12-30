@@ -62,6 +62,14 @@ export class Store {
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_hub_reports_task ON hub_reports(task_id, seq DESC);
+      CREATE TABLE IF NOT EXISTS prompt_queue (
+        id TEXT PRIMARY KEY,
+        queue_key TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_prompt_queue_key ON prompt_queue(queue_key, position, created_at);
     `);
   }
 
@@ -197,5 +205,43 @@ export class Store {
   events(id) {
     return this.db.prepare('SELECT seq, time, kind, text FROM events WHERE job = ? ORDER BY seq DESC LIMIT 250')
       .all(id).reverse();
+  }
+
+  listPromptQueue(queueKey) {
+    const rows = queueKey
+      ? this.db.prepare('SELECT position, body FROM prompt_queue WHERE queue_key = ? ORDER BY position ASC, created_at ASC').all(queueKey)
+      : this.db.prepare('SELECT position, body FROM prompt_queue ORDER BY queue_key ASC, position ASC, created_at ASC').all();
+    return rows.map(row => ({ ...JSON.parse(row.body), position: row.position }));
+  }
+
+  getPromptQueueItem(id) {
+    const row = this.db.prepare('SELECT position, body FROM prompt_queue WHERE id = ?').get(id);
+    return row ? { ...JSON.parse(row.body), position: row.position } : null;
+  }
+
+  insertPromptQueueItem(item, position) {
+    this.db.prepare('INSERT INTO prompt_queue(id, queue_key, position, body, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(item.id, item.queueKey, position, JSON.stringify(item), item.createdAt);
+    return item;
+  }
+
+  updatePromptQueueItem(item) {
+    return this.db.prepare('UPDATE prompt_queue SET body = ? WHERE id = ?')
+      .run(JSON.stringify(item), item.id).changes;
+  }
+
+  deletePromptQueueItem(id) {
+    return this.db.prepare('DELETE FROM prompt_queue WHERE id = ?').run(id).changes;
+  }
+
+  clearPromptQueue(queueKey) {
+    return this.db.prepare('DELETE FROM prompt_queue WHERE queue_key = ?').run(queueKey).changes;
+  }
+
+  reorderPromptQueue(queueKey, orderedIds) {
+    this.transaction(() => {
+      const stmt = this.db.prepare('UPDATE prompt_queue SET position = ? WHERE id = ? AND queue_key = ?');
+      orderedIds.forEach((id, idx) => stmt.run(idx + 1, id, queueKey));
+    });
   }
 }

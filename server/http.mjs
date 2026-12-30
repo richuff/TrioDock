@@ -33,7 +33,7 @@ const ALLOWED_WEB_ACTIONS = new Set([
   'workspaceSharing', 'removeWorkspace', 'pickExecutable', 'route', 'preferences', 'claudeKey',
   'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin',
   'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported',
-  'cancel', 'retry', 'approve', 'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels',
+  'cancel', 'retry', 'approve', 'promptQueue', 'searchConversations', 'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels',
   'codexModels', 'opencodeModels', 'codebuddyModels', 'deepseekModels',
   'claudeProviders', 'claudeSaveProvider', 'claudeDeleteProvider', 'claudeSetActiveProvider', 'claudeTestProvider',
   'codexProviders', 'codexHomeProviders', 'codexSaveProvider', 'codexDeleteProvider', 'codexSetActiveProvider', 'codexTestProvider',

@@ -46,6 +46,9 @@ import { reviewPipeline, listDefinitions, saveDefinition } from '../desktop/orch
 import { nativeTranscriptSeed, mergeNativeHistory, readClaudeExport, readNativeCodexChanges, readNativeHistory, scanNativeHistory } from '../desktop/native-history.mjs';
 import { Scheduler, taskReview } from '../desktop/scheduler.mjs';
 import { Store, activeStates, agents } from '../desktop/store.mjs';
+import { PromptQueueManager, buildQueueKey, formatPromptWithAttachments } from '../desktop/prompt-queue.mjs';
+import { searchConversations } from '../desktop/search.mjs';
+import { detectSelfDelegation } from '../desktop/delegation.mjs';
 import { createBalanceService } from '../desktop/usage.mjs';
 import { collectContextStatsAsync } from '../desktop/context-stats-async.mjs';
 import { createSshBridge } from '../desktop/ssh-bridge.mjs';
@@ -125,6 +128,78 @@ export function createTrioDockService({
     skipCli: Boolean(env.TRIODOCK_NATIVE_HISTORY_HOME),
   });
   const workspaceFileCache = new Map();
+  const nativeSearchCache = new Map();
+  const drainingQueues = new Set();
+  let promptQueue;
+  const findActiveConversationJob = (agent, sessionKey) => {
+    const busyStates = new Set([...activeStates, 'approval', 'permission', 'gate', 'manual']);
+    return store.jobs().find(item => (
+      !item.sideQuestion
+      && item.agent === agent
+      && (item.conversationId || item.id) === sessionKey
+      && busyStates.has(item.state)
+    )) || null;
+  };
+  const dispatchQueueItem = async (item, { anchorJobId } = {}) => {
+    if (!item || !promptQueue) return { ok: false, error: '待发送队列不可用' };
+    const fullPrompt = formatPromptWithAttachments(item.prompt, item.attachments);
+    if (!fullPrompt) {
+      promptQueue.pause(item.id, '排队消息为空，已暂停');
+      changed();
+      return { ok: false, error: '排队消息为空，已暂停' };
+    }
+    if (fullPrompt.length > 12000) {
+      const error = '消息和附件合计超过 12,000 字符，请编辑缩短后再重试';
+      promptQueue.pause(item.id, error);
+      changed();
+      return { ok: false, error };
+    }
+    if (detectSelfDelegation(fullPrompt, item.agent)) {
+      const error = '待发送内容包含指派给自身的指令，已暂停，请编辑后再重试';
+      promptQueue.pause(item.id, error);
+      changed();
+      return { ok: false, error };
+    }
+    const conversationJobs = store.jobs()
+      .filter(entry => !entry.sideQuestion && entry.agent === item.agent && (entry.conversationId || entry.id) === item.sessionKey)
+      .sort((a, b) => String(b.updated || b.created || '').localeCompare(String(a.updated || a.created || '')));
+    const busy = conversationJobs.find(entry => [...activeStates, 'blocked', 'permission', 'manual'].includes(entry.state));
+    if (busy) return { ok: false, busy: true };
+    const anchor = conversationJobs[0]
+      || (anchorJobId ? store.job(anchorJobId) : null)
+      || (item.jobId ? store.job(item.jobId) : null);
+    try {
+      let submitted;
+      if (anchor) {
+        submitted = handlers.continueAgent(anchor.id, fullPrompt, item.settings);
+      } else if (item.nativeId) {
+        submitted = await handlers.continueImported(item.nativeId, {
+          workspaceId: item.workspaceId || undefined,
+          prompt: fullPrompt,
+          ...(item.settings || {}),
+        });
+      } else if (item.workspaceId) {
+        const title = (item.prompt.split(/\r?\n/)[0] || item.attachments?.[0]?.name || '新对话').slice(0, 100);
+        submitted = handlers.submit({
+          agent: item.agent,
+          workspaceId: item.workspaceId,
+          title,
+          prompt: fullPrompt,
+          ...(item.settings || {}),
+        });
+      } else {
+        throw new Error('缺少目标会话或工作区信息，请编辑后重新发送');
+      }
+      promptQueue.remove(item.id);
+      changed();
+      return { ok: true, job: submitted };
+    } catch (err) {
+      const message = String(err?.message || '发送失败，请重试或编辑后发送');
+      promptQueue.pause(item.id, message);
+      changed();
+      return { ok: false, error: message };
+    }
+  };
 
   const prefs = () => ({ ...defaults, ...store.get('preferences', {}) });
   const agyCatalogGrouped = () => {
@@ -448,6 +523,7 @@ export function createTrioDockService({
         warning: serverInfo.warning || null,
       },
       preferences: normalizedPrefs,
+      promptQueues: promptQueue ? promptQueue.list() : [],
       mcpRegistration,
       workspaces: workspaces(),
       jobs: store.jobs().map(({ importedSeed: _seed, ...rest }) => rest),
@@ -1394,6 +1470,102 @@ export function createTrioDockService({
     cancel: value => scheduler.cancel(value),
     retry: value => scheduler.retry(value),
     approve: (value, accepted, requestId) => scheduler.approve(value, z.boolean().parse(accepted), z.string().max(250).optional().parse(requestId)),
+    promptQueue: async input => {
+      if (!promptQueue) throw new Error('待发送队列尚未初始化');
+      const action = z.object({
+        op: z.enum(['list', 'enqueue', 'remove', 'clear', 'move', 'retry', 'send-now']),
+        id: z.string().max(120).optional(),
+        queueKey: z.string().max(240).optional(),
+        direction: z.enum(['up', 'down']).optional(),
+        agent: agentId.optional(),
+        sessionKey: z.string().max(200).optional(),
+        workspaceId: z.string().max(120).optional(),
+        jobId: z.string().max(170).optional(),
+        nativeId: z.string().max(170).optional(),
+        prompt: z.string().max(12000).optional(),
+        attachments: z.array(z.any()).max(8).optional(),
+        settings: z.any().optional(),
+      }).parse(input);
+      if (action.op === 'list') return promptQueue.list(action.queueKey);
+      if (action.op === 'enqueue') {
+        const item = promptQueue.enqueue(action);
+        changed();
+        return { item, items: promptQueue.list(item.queueKey) };
+      }
+      if (action.op === 'remove') {
+        promptQueue.remove(action.id);
+        changed();
+        return { ok: true };
+      }
+      if (action.op === 'clear') {
+        promptQueue.clear(action.queueKey);
+        changed();
+        return { ok: true };
+      }
+      if (action.op === 'move') {
+        const items = promptQueue.move(action.id, action.direction || 'up');
+        changed();
+        return { items };
+      }
+      if (action.op === 'retry') {
+        const item = promptQueue.resume(action.id);
+        const result = await dispatchQueueItem(item);
+        changed();
+        return { item, ...result };
+      }
+      if (action.op === 'send-now') {
+        const item = promptQueue.markUrgent(action.id);
+        const active = findActiveConversationJob(item.agent, item.sessionKey);
+        if (active) {
+          try {
+            await scheduler.cancel(active.id, '中断当前执行并立即发送排队消息');
+            changed();
+            return { item, interrupting: true };
+          } catch (err) {
+            const msg = String(err?.message || '');
+            if (!/已结束/.test(msg)) {
+              promptQueue.pause(item.id, msg || '中断当前执行失败');
+              changed();
+              throw err;
+            }
+          }
+        }
+        const result = await dispatchQueueItem(item);
+        changed();
+        return { item, ...result };
+      }
+      throw new Error('未知队列操作');
+    },
+    searchConversations: async input => {
+      const currentPrefs = prefs();
+      const titleMap = currentPrefs.conversationTitles && typeof currentPrefs.conversationTitles === 'object'
+        ? currentPrefs.conversationTitles : {};
+      const readNativeTurns = async chat => {
+        const key = `${chat.id}:${chat.updated || ''}`;
+        const cached = nativeSearchCache.get(key);
+        if (cached && Date.now() - cached.at < 60_000) return cached.turns;
+        const page = await readNativeHistory(chat, null, {
+          agy: env.TRIODOCK_NATIVE_HISTORY_HOME ? null : commands.antigravity,
+          home: nativeHistoryHome,
+        });
+        const turns = Array.isArray(page?.turns) ? page.turns : [];
+        if (nativeSearchCache.size >= 120) {
+          const oldest = nativeSearchCache.keys().next().value;
+          if (oldest) nativeSearchCache.delete(oldest);
+        }
+        nativeSearchCache.set(key, { at: Date.now(), turns });
+        return turns;
+      };
+      return searchConversations({
+        jobs: store.jobs(),
+        nativeChats: imported(),
+        archives: store.get('conversationArchives', {}),
+        titleMap,
+        workspaces: workspaces(),
+        readNativeTurns,
+        nativeTurnScanLimit: 40,
+      }, input);
+    },
     manualComplete: (value, output) => scheduler.finishManual(value, output),
     manualOpen: value => {
       const job = jobById(value);
@@ -1602,6 +1774,7 @@ export function createTrioDockService({
   async function start() {
     await mkdir(dataDir, { recursive: true });
     store = new Store(join(dataDir, 'triodock.sqlite'));
+    promptQueue = new PromptQueueManager(store);
     hub = new ProgressHub(store, {
       changed,
       getConversationTitle: convId => prefs().conversationTitles?.[convId] || '',
@@ -1630,6 +1803,34 @@ export function createTrioDockService({
       hub,
       notify: payload => {
         if (!closed) events.emit('job-attention', payload);
+      },
+      onJobSettled: job => {
+        if (closed || !promptQueue || !job || job.sideQuestion) return;
+        const queueKey = buildQueueKey(job.agent, job.conversationId || job.id);
+        if (drainingQueues.has(queueKey)) return;
+        const urgent = promptQueue.peekDispatchable(queueKey, { onlyUrgent: true });
+        if (urgent) {
+          drainingQueues.add(queueKey);
+          void dispatchQueueItem(urgent, { anchorJobId: job.id })
+            .finally(() => drainingQueues.delete(queueKey));
+          return;
+        }
+        if (job.state === 'done') {
+          const nextItem = promptQueue.peekDispatchable(queueKey);
+          if (nextItem) {
+            drainingQueues.add(queueKey);
+            void dispatchQueueItem(nextItem, { anchorJobId: job.id })
+              .finally(() => drainingQueues.delete(queueKey));
+          }
+          return;
+        }
+        if (job.state === 'failed' || job.state === 'interrupted') {
+          promptQueue.pauseAllPending(queueKey, '上一回合执行失败或中断，待发送队列已暂停，请确认后点击重试');
+          changed();
+        } else if (job.state === 'canceled') {
+          promptQueue.pauseAllPending(queueKey, '上一回合已取消，待发送队列已暂停，请确认后点击重试');
+          changed();
+        }
       },
       claudeProfile,
       nodePath: () => nodePath,
