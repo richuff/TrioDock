@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { api } from '../client/api';
 import { formatThroughput, formatTtft } from '../state/telemetry';
-import { usePopoverPlacement } from './usePopoverPlacement';
+import { isTouchViewport, usePopoverPlacement } from './usePopoverPlacement';
 
 const claudeEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 const claudeFallbackModels = [
@@ -82,17 +82,24 @@ function formatModelDescription(model) {
   return undefined;
 }
 
+const FREE_MODEL_RE = /(?:^|[:\-_/])free(?:$|[:\-_/])/i;
+function isFreeModel(model) {
+  return FREE_MODEL_RE.test(String(model?.id || '')) || FREE_MODEL_RE.test(String(model?.label || ''));
+}
+
 function ModelMenu({
   id, name, agent, models, usingFallback, modelId, loading, error, ready, handoff,
-  retry, choose, onManageProviders,
+  retry, choose, onManageProviders, activeProviderName,
 }) {
   const menu = useRef(null);
   const [filter, setFilter] = useState('');
   const [activeProvider, setActiveProvider] = useState('all');
+  const [onlyFree, setOnlyFree] = useState(false);
   const defaultModel = models?.find(model => model.isDefault);
   const missingModel = Boolean(modelId && !models?.some(model =>
     model.id === modelId || (model.variantIds && Object.values(model.variantIds).includes(modelId))));
   const showSearch = Boolean(models && models.length > 8 && !handoff);
+  const freeCount = useMemo(() => (models || []).filter(isFreeModel).length, [models]);
 
   const providerGroups = useMemo(() => {
     if (!models?.length) return [];
@@ -130,6 +137,7 @@ function ModelMenu({
     if (!models) return null;
     const term = filter.trim().toLowerCase();
     return models.filter(model => {
+      if (onlyFree && !isFreeModel(model)) return false;
       if (useGrouping && activeProvider !== 'all') {
         const meta = resolveModelProviderMeta(model, agent);
         if (meta?.providerId !== activeProvider) return false;
@@ -142,7 +150,7 @@ function ModelMenu({
         || (meta?.providerLabel || '').toLowerCase().includes(term)
         || (meta?.providerId || '').toLowerCase().includes(term);
     });
-  }, [models, filter, useGrouping, activeProvider, agent]);
+  }, [models, filter, useGrouping, activeProvider, onlyFree, agent]);
 
   const groupedSections = useMemo(() => {
     if (!useGrouping || !filteredModels) return null;
@@ -170,7 +178,8 @@ function ModelMenu({
   useEffect(() => {
     const current = menu.current;
     if (!current) return;
-    const target = current.querySelector('input.model-search-input')
+    // Avoid auto-focusing search input on touch/mobile viewports so the soft keyboard doesn't cover the menu.
+    const target = (!isTouchViewport() && current.querySelector('input.model-search-input'))
       || current.querySelector('[aria-checked="true"]')
       || current;
     target.focus({ preventScroll: true });
@@ -248,17 +257,17 @@ function ModelMenu({
       <span>选择模型</span>
       {!handoff && (
         <div className="model-menu-head-actions">
-          {agent === 'deepseek' && onManageProviders && (
+          {(agent === 'deepseek' || agent === 'claude') && onManageProviders && (
             <button
               type="button"
               className="model-menu-providers-btn"
               role="menuitem"
               tabIndex={-1}
-              title="管理 DeepSeek Harness 供应商与自定义模型"
+              title={agent === 'claude' ? (activeProviderName ? `管理 Claude 供应商（当前：${activeProviderName}）` : '管理 Claude Code 供应商与模型') : '管理 DeepSeek Harness 供应商与自定义模型'}
               onClick={onManageProviders}
             >
               <SlidersHorizontal size={12} aria-hidden="true" />
-              <span>供应商</span>
+              <span>{agent === 'claude' && activeProviderName ? `供应商 · ${activeProviderName}` : '供应商'}</span>
             </button>
           )}
           <button
@@ -300,6 +309,27 @@ function ModelMenu({
             }
           }}
         />
+        {filter && (
+          <button
+            type="button"
+            className="model-search-clear"
+            aria-label="清空搜索"
+            onClick={() => setFilter('')}
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        )}
+        {freeCount > 0 && (
+          <button
+            type="button"
+            className={`model-free-pill${onlyFree ? ' is-active' : ''}`}
+            aria-pressed={onlyFree}
+            title={`仅显示免费模型（${freeCount}）`}
+            onClick={() => setOnlyFree(prev => !prev)}
+          >
+            免费 {freeCount}
+          </button>
+        )}
       </label>
     )}
     {useGrouping && (
@@ -336,8 +366,8 @@ function ModelMenu({
       </div>
     )}
     {!handoff && <div className="model-menu-list" role="presentation">
-      {!filter.trim() && activeProvider === 'all' && option('', '默认', defaultDescription, defaultProvMeta ? providerAccentColor(defaultProvMeta.providerId) : null, defaultProvMeta?.providerLabel || null)}
-      {!filter.trim() && missingModel && option(modelId, modelId, '自定义模型')}
+      {!filter.trim() && !onlyFree && activeProvider === 'all' && option('', '默认', defaultDescription, defaultProvMeta ? providerAccentColor(defaultProvMeta.providerId) : null, defaultProvMeta?.providerLabel || null)}
+      {!filter.trim() && !onlyFree && missingModel && option(modelId, modelId, '自定义模型')}
       {groupedSections
         ? groupedSections.map(section => (
           <section
@@ -531,7 +561,7 @@ export function ComposerAttachments({ attachments = [], change, saving = false, 
 export function ComposerToolbar({
   agent, name, view, change, saveModel, savePermission, handoff, handoffWrite = false, workspace,
   antigravityReady, ready, executor, catalog, saving, canSend, perform,
-  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop, telemetry, onOpenContext, draftBudget, onManageProviders,
+  desktopTransfer, desktopAutoSend, running = false, stopping = false, onStop, telemetry, onOpenContext, draftBudget, onManageProviders, activeProviderName,
 }) {
   const [open, setOpen] = useState('');
   const [attaching, setAttaching] = useState(false);
@@ -759,6 +789,7 @@ export function ComposerToolbar({
           error={catalog?.error}
           retry={() => loadModels(true)}
           onManageProviders={onManageProviders ? () => { setOpen(''); onManageProviders(); } : undefined}
+          activeProviderName={activeProviderName}
           choose={modelId => {
             saveModel?.(modelId === currentModelId ? { modelId } : { modelId, effort: '' });
             setOpen('');

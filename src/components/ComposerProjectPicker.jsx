@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, FolderOpen, FolderPlus, Search } from 'lucide-react';
 import { displayProjectName, isUtilityDirectory } from '../state/conversations';
+import { isTouchViewport, measureClipBounds } from './usePopoverPlacement';
 
 const POPOVER_GAP = 6;
 const VIEWPORT_MARGIN = 12;
@@ -8,38 +9,12 @@ const POPOVER_MAX_HEIGHT = 384;
 const MIN_POPOVER_HEIGHT = 140;
 const POPOVER_WIDTH = 380;
 
-// 弹层采用 absolute 定位，必须同时避开视口边界和最近裁剪祖先（滚动容器）的边界。
-function measureClipBounds(trigger, viewportWidth, viewportHeight) {
-  const bounds = { top: 0, left: 0, right: viewportWidth, bottom: viewportHeight };
-  if (!trigger || typeof window.getComputedStyle !== 'function') return bounds;
-  for (let node = trigger.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
-    const style = window.getComputedStyle(node);
-    const clipsX = style.overflowX !== 'visible';
-    const clipsY = style.overflowY !== 'visible';
-    if (!clipsX && !clipsY) continue;
-    const box = node.getBoundingClientRect();
-    if (box.width <= 0 || box.height <= 0) continue;
-    if (clipsX) {
-      bounds.left = Math.max(bounds.left, box.left);
-      bounds.right = Math.min(bounds.right, box.right);
-    }
-    if (clipsY) {
-      bounds.top = Math.max(bounds.top, box.top);
-      bounds.bottom = Math.min(bounds.bottom, box.bottom);
-    }
-  }
-  return bounds;
-}
-
 function measurePopoverLayout(trigger) {
   if (!trigger || typeof window === 'undefined') {
     return { placement: 'bottom', maxHeight: POPOVER_MAX_HEIGHT, offsetX: 0, width: POPOVER_WIDTH };
   }
   const rect = trigger.getBoundingClientRect();
-  const root = document.documentElement;
-  const viewportWidth = root?.clientWidth || window.innerWidth || 0;
-  const viewportHeight = root?.clientHeight || window.innerHeight || 0;
-  const bounds = measureClipBounds(trigger, viewportWidth, viewportHeight);
+  const bounds = measureClipBounds(trigger, { margin: 0, inset: 0 });
   const spaceBelow = bounds.bottom - rect.bottom - POPOVER_GAP - VIEWPORT_MARGIN;
   const spaceAbove = rect.top - bounds.top - POPOVER_GAP - VIEWPORT_MARGIN;
   // 默认向下展开；下方空间不足且上方更宽裕时翻转到触发器上方，避免弹层溢出视口底部。
@@ -159,7 +134,7 @@ export function ComposerProjectPicker({
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown, true);
     requestAnimationFrame(() => {
-      const target = menuRef.current?.querySelector('input.composer-project-search-input')
+      const target = (!isTouchViewport() && menuRef.current?.querySelector('input.composer-project-search-input'))
         || menuRef.current?.querySelector('[aria-checked="true"]')
         || menuRef.current?.querySelector('button:not(:disabled)');
       target?.focus({ preventScroll: true });

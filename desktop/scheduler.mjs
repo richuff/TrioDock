@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { activeStates, agents } from './store.mjs';
 import { run } from './process.mjs';
 import { runAntigravity, runClaude, runCodeBuddy, runCodex, runDeepSeek, runOpenCode } from './adapters.mjs';
+import { disposeDeepSeekWarmPool } from './adapters/deepseek.mjs';
 import { buildSelfDelegationGuardNote, detectSelfDelegation, hasDelegationIntent } from './delegation.mjs';
 
 const taskId = z.string().uuid();
@@ -61,6 +62,7 @@ export class Scheduler {
   }
 
   claudeAutomatic() {
+    if (this.claudeProvider?.()) return true;
     return this.claudeReady ? this.claudeReady() : Boolean(this.claudeKey());
   }
 
@@ -413,6 +415,7 @@ export class Scheduler {
         cost: cost => { if (cost && typeof cost === 'object') this.update(id, { cost }); },
         controls: controls => { worker.controls = controls; },
         log, stream, launch: this.launch, claudeProfile: this.claudeProfile,
+        claudeProvider: this.claudeProvider?.() || null,
         nodePath: typeof this.nodePath === 'function' ? this.nodePath() : this.nodePath,
         systemNodePath: typeof this.systemNodePath === 'function' ? this.systemNodePath() : this.systemNodePath,
         packagedRuntime: Boolean(this.packagedRuntime),
@@ -496,7 +499,7 @@ export class Scheduler {
       // Only advertise MCP delegation when this job actually receives a scoped TrioDock MCP config,
       // and never alongside the self-delegation guard (which tells the agent to work directly).
       const delegateNote = !selfGuardNote && Boolean(mcpNodePath && mcpShared) && hasDelegationIntent(job.prompt)
-        ? '系统偏好：如需与其它 Agent（Claude / Antigravity / Codex / OpenCode / CodeBuddy）协作、复核或委派子任务，必须优先调用 TrioDock MCP 工具 delegate_to_<agent>（或 delegate_task，先用 list_workspaces 获取 workspaceId），并用 task_status / task_result 跟踪结果；严禁通过 shell/PowerShell 直接调用本地 CLI 或自写临时脚本（如 run_codebuddy.py / codebuddy -p），否则 TrioDock 无法展示子任务进度、实时流和工位状态。只有 MCP 调用明确返回错误时才说明具体报错，不要静默绕开。\n\n'
+        ? '系统偏好：如需与其它 Agent（Claude / Antigravity / Codex / OpenCode / CodeBuddy / DeepSeek）协作、复核或委派子任务，必须优先调用 TrioDock MCP 工具 delegate_to_<agent>（或 delegate_task，先用 list_workspaces 获取 workspaceId），并用 task_status / task_result 跟踪结果；严禁通过 shell/PowerShell 直接调用本地 CLI 或自写临时脚本（如 run_codebuddy.py / codebuddy -p），否则 TrioDock 无法展示子任务进度、实时流和工位状态。只有 MCP 调用明确返回错误时才说明具体报错，不要静默绕开。\n\n'
         : '';
       const isSlashCommand = /^\/[a-z][\w-]*(?:\s|$)/i.test(String(job.prompt || '').trim());
       const prefixNote = isSlashCommand ? '' : (upgradeNote + selfGuardNote + browserNote + delegateNote);
@@ -730,16 +733,19 @@ export class Scheduler {
   async stopAll() {
     this.closed = true;
     const workers = [...this.workers.values()];
-    await Promise.allSettled(workers.map(async worker => {
-      worker.endState = 'interrupted';
-      await this.cancel(worker.job.id, '应用退出，执行已中断');
-      if (worker.done) {
-        let timer;
-        await Promise.race([
-          worker.done.catch(() => {}),
-          new Promise(resolve => { timer = setTimeout(resolve, 6000); timer.unref?.(); }),
-        ]).finally(() => { if (timer) clearTimeout(timer); });
-      }
-    }));
+    await Promise.allSettled([
+      ...workers.map(async worker => {
+        worker.endState = 'interrupted';
+        await this.cancel(worker.job.id, '应用退出，执行已中断');
+        if (worker.done) {
+          let timer;
+          await Promise.race([
+            worker.done.catch(() => {}),
+            new Promise(resolve => { timer = setTimeout(resolve, 6000); timer.unref?.(); }),
+          ]).finally(() => { if (timer) clearTimeout(timer); });
+        }
+      }),
+      disposeDeepSeekWarmPool(),
+    ]);
   }
 }

@@ -4,24 +4,37 @@ const MARGIN = 12;
 const GAP = 8;
 const CSS_MIN_WIDTH = 210;
 
-function measureClipBounds(anchor) {
-  const vw = document.documentElement.clientWidth || window.innerWidth;
-  const vh = document.documentElement.clientHeight || window.innerHeight;
-  let bounds = { left: MARGIN, right: vw - MARGIN, top: MARGIN, bottom: vh - MARGIN };
-  let node = anchor?.parentElement;
+export function isTouchViewport() {
+  if (typeof window === 'undefined') return false;
+  if (window.innerWidth <= 768) return true;
+  try {
+    return Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+  } catch {
+    return false;
+  }
+}
+
+export function measureClipBounds(anchor, { margin = MARGIN, inset = 8 } = {}) {
+  const vw = document.documentElement.clientWidth || window.innerWidth || 0;
+  const vh = document.documentElement.clientHeight || window.innerHeight || 0;
+  let bounds = { left: margin, right: vw - margin, top: margin, bottom: vh - margin };
+  if (!anchor || typeof window.getComputedStyle !== 'function') return bounds;
+  let node = anchor.parentElement;
   while (node && node !== document.body && node !== document.documentElement) {
     const s = getComputedStyle(node);
     const clipsX = s.overflowX !== 'visible';
     const clipsY = s.overflowY !== 'visible';
     if (clipsX || clipsY) {
       const r = node.getBoundingClientRect();
-      if (clipsX) {
-        bounds.left = Math.max(bounds.left, r.left + 8);
-        bounds.right = Math.min(bounds.right, r.right - 8);
-      }
-      if (clipsY) {
-        bounds.top = Math.max(bounds.top, r.top + 8);
-        bounds.bottom = Math.min(bounds.bottom, r.bottom - 8);
+      if (r.width > 0 && r.height > 0) {
+        if (clipsX) {
+          bounds.left = Math.max(bounds.left, r.left + inset);
+          bounds.right = Math.min(bounds.right, r.right - inset);
+        }
+        if (clipsY) {
+          bounds.top = Math.max(bounds.top, r.top + inset);
+          bounds.bottom = Math.min(bounds.bottom, r.bottom - inset);
+        }
       }
     }
     node = node.parentElement;

@@ -55,6 +55,7 @@ import { ChangeSummary, ConversationChanges, turnFiles } from './components/Conv
 import { ExecutionTrace, RunBlocks } from './components/RunBlocks';
 import { FileDiff } from 'lucide-react';
 import { Knowledge } from './components/Knowledge';
+import { ClaudeProvidersModal, ClaudeProvidersPanel } from './components/ClaudeProvidersPanel';
 import { DeepSeekProvidersModal, DeepSeekProvidersPanel } from './components/DeepSeekProvidersPanel';
 import { RemoteAccessSection } from './components/RemoteAccessSection';
 import { PromptTemplatesModal, expandPromptTemplate } from './components/PromptTemplatesModal';
@@ -642,11 +643,11 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
     }}>{scanning ? '正在扫描…' : '扫描并配置'}</Button></h2>
     {scanSummary && <p className="settings-scan-result muted" role="status">{scanSummary}</p>}
     <div className="settings-group">{Object.entries(providers).map(([agent, name]) => {
-      const { cli, check, automatic, desktop, source, login } = snapshot.connections[agent];
+      const { cli, check, automatic, desktop, source, login, activeProviderName } = snapshot.connections[agent];
       const pendingLogin = login?.state === 'starting' || login?.state === 'waiting';
       return <div className="settings-row connection" key={agent}><Logo agent={agent} /><div className="settings-info">
         <strong className="settings-conn-name"><i className={`settings-conn-dot${automatic ? ' connected' : ''}`} aria-hidden="true" />{name}</strong>
-        <span>{[cli ? automatic ? '执行器已配置' : '执行器已找到，待登录或填写密钥' : '未发现 CLI', desktop ? `已检测到 ${desktop}` : ''].filter(Boolean).join(' · ')}</span>
+        <span>{[cli ? automatic ? '执行器已配置' : '执行器已找到，待登录或填写密钥' : '未发现 CLI', agent === 'claude' && activeProviderName ? `当前供应商：${activeProviderName}` : '', desktop ? `已检测到 ${desktop}` : ''].filter(Boolean).join(' · ')}</span>
         {cli && <span className="connection-path" title={cli}>{source} · {cli}</span>}
         {testing[agent] ? <span role="status">正在检查执行器…</span> : check && <span className="check-result" role="status" data-ok={check.ok}>{check.text}</span>}
         {login && <span className="check-result" role="status" data-ok={login.state !== 'error'}>{login.text}</span>}
@@ -665,6 +666,7 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
         <Button disabled={testing[agent]} onClick={() => connect(agent)}>{testing[agent] ? '测试中…' : '测试'}</Button>
         <Button onClick={() => perform(() => api.pickExecutable(agent))}>选 CLI</Button>
         {agent === 'deepseek' && <Button onClick={() => document.getElementById('dsh-providers-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>供应商</Button>}
+        {agent === 'claude' && <Button onClick={() => document.getElementById('claude-providers-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>供应商</Button>}
         {agent === 'codex' && cli && !automatic && (pendingLogin
           ? <Button onClick={() => perform(() => api.cancelCodexLogin())}>取消登录</Button>
           : <Button disabled={requestingLogin} onClick={async () => {
@@ -685,6 +687,8 @@ function SettingsPage({ snapshot, perform, pick, connect, testing, openConversat
         </div>
       </form>
     </div>
+    <h2 id="claude-providers-section" className="settings-title"><Cpu size={17} />Claude Code 供应商</h2>
+    <ClaudeProvidersPanel perform={perform} />
     <h2 id="dsh-providers-section" className="settings-title"><Cpu size={17} />DeepSeek Harness 供应商</h2>
     <DeepSeekProvidersPanel perform={perform} />
     <RemoteAccessSection perform={perform} />
@@ -850,6 +854,8 @@ function TurnMetaLine({ turn, agent, running }) {
     } else if (typeof c.costUsd === 'number' && Number.isFinite(c.costUsd)) {
       parts.push(`$${c.costUsd.toFixed(c.costUsd < 0.01 ? 4 : 3)}`);
       tips.push(`费用：$${c.costUsd.toFixed(5)}`);
+    } else if (typeof c.sessionCostUsd === 'number' && Number.isFinite(c.sessionCostUsd)) {
+      tips.push(`会话累计估算：$${c.sessionCostUsd.toFixed(3)}（未计入本轮）`);
     }
     if (Number.isFinite(c.inputTokens) || Number.isFinite(c.outputTokens)) {
       const inT = c.inputTokens ?? 0;
@@ -939,6 +945,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   const [dismissedChoiceKey, setDismissedChoiceKey] = useState('');
   const [dismissedSelfDelegation, setDismissedSelfDelegation] = useState('');
   const [dshProvidersOpen, setDshProvidersOpen] = useState(false);
+  const [claudeProvidersOpen, setClaudeProvidersOpen] = useState(false);
   const [promptTemplatesOpen, setPromptTemplatesOpen] = useState(false);
   const scrollBody = useRef(null);
   const changesToggle = useRef(null);
@@ -1973,6 +1980,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   useEffect(() => {
     const onOpenPrompts = () => setPromptTemplatesOpen(true);
     const onOpenProviders = () => { if (agent === 'deepseek') setDshProvidersOpen(true); };
+    const onOpenClaudeProviders = () => { if (agent === 'claude') setClaudeProvidersOpen(true); };
     const onExportFile = () => downloadMarkdown();
     const onSideAskEvent = e => {
       const text = e?.detail?.text;
@@ -1990,12 +1998,14 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
     };
     window.addEventListener('triodock:open-prompts', onOpenPrompts);
     window.addEventListener('triodock:open-dsh-providers', onOpenProviders);
+    window.addEventListener('triodock:open-claude-providers', onOpenClaudeProviders);
     window.addEventListener('triodock:export-md-file', onExportFile);
     window.addEventListener('triodock:side-question', onSideAskEvent);
     window.addEventListener('keydown', onCopyLatestShortcut);
     return () => {
       window.removeEventListener('triodock:open-prompts', onOpenPrompts);
       window.removeEventListener('triodock:open-dsh-providers', onOpenProviders);
+      window.removeEventListener('triodock:open-claude-providers', onOpenClaudeProviders);
       window.removeEventListener('triodock:export-md-file', onExportFile);
       window.removeEventListener('triodock:side-question', onSideAskEvent);
       window.removeEventListener('keydown', onCopyLatestShortcut);
@@ -2441,7 +2451,8 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
           running={Boolean(job && inProgress.includes(job.state) && job.state !== 'stopping')}
           stopping={job?.state === 'stopping'}
           onStop={() => job && perform(() => api.cancel(job.id))}
-          onManageProviders={agent === 'deepseek' ? () => setDshProvidersOpen(true) : undefined}
+          onManageProviders={agent === 'deepseek' ? () => setDshProvidersOpen(true) : agent === 'claude' ? () => setClaudeProvidersOpen(true) : undefined}
+          activeProviderName={agent === 'claude' ? (snapshot.connections.claude?.activeProviderName || '') : ''}
           {...{ change, saveModel, savePermission, handoff, handoffWrite, saving, canSend, perform, catalog, desktopTransfer, desktopAutoSend }} />
       </form>
       {agent === 'codex' && hasTranscript && <div className="codex-status-strip">
@@ -2587,7 +2598,15 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
                 streaming={inProgress.includes(turn.state)}
               >
                 {turn.permissionNotice && <p className="inline-notice" role="status">{turn.permissionNotice}</p>}
-                {turn.error && <p className="inline-notice">{turn.error}</p>}
+                {turn.error && <div className="inline-notice">
+                  <p style={{ margin: 0 }}>{turn.error}</p>
+                  {isLatestTurn && (agent === 'claude' || agent === 'deepseek') && /not logged in|\/login|401|unauthorized|authentication|api.?key|429|rate[_ -]?limit|has no configured model|model_not_found|internal error|econnrefused|fetch failed|timeout|已从 dsh/i.test(turn.error) && (
+                    <div className="dsh-inline-err-actions">
+                      <Button onClick={() => agent === 'claude' ? setClaudeProvidersOpen(true) : setDshProvidersOpen(true)}>切换供应商</Button>
+                      {canResend && turn.prompt && <Button icon={RotateCcw} onClick={() => handleResendMessage(turn.prompt)}>重试</Button>}
+                    </div>
+                  )}
+                </div>}
                 {!turn.output && !turn.error && waitingStateLabel(turn.state) && <p className="muted">{waitingStateLabel(turn.state)}</p>}
               </ChatMessage>
               <TurnMetaLine turn={turn} agent={agent} running={inProgress.includes(turn.state)} />
@@ -2834,6 +2853,13 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
         onClose={() => setDshProvidersOpen(false)}
         perform={perform}
         onChanged={() => { void api.deepseekModels(true).catch(() => {}); }}
+      />
+    )}
+    {claudeProvidersOpen && agent === 'claude' && (
+      <ClaudeProvidersModal
+        onClose={() => setClaudeProvidersOpen(false)}
+        perform={perform}
+        onChanged={() => { void api.claudeModels(true).catch(() => {}); }}
       />
     )}
     {promptTemplatesOpen && (

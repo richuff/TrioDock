@@ -215,11 +215,50 @@ function pickCanonicalTask(a, b) {
   return String(a.updated_at || '').localeCompare(String(b.updated_at || '')) >= 0 ? a : b;
 }
 
-const TRIVIAL_FOLLOWUP_RE = /^(?:继续|接着|再试试|重试|删了|删吧|好|好的|可以|行|嗯|是|不是|ok|yes|no|确认|继续执行|你看看现在呢|现在呢|开始吧|提交|提交吧|推送|jix|jixu|jx)$/i;
+const TRIVIAL_FOLLOWUP_RE = /^(?:继续|接着|再试试|重试|删了|删吧|好|好的|可以|行|嗯|是|不是|ok|okay|yes|no|done|确认|继续执行|你看看现在呢|现在呢|开始吧|提交|提交吧|推送|jix|jixu|jx|谢谢|thanks|thx|hi|hello|hey|yo|ping|pong|test|testing|helloworld|你好|您好|在吗|在么|哈喽|测试|测一下|试一下|试试|看看|哈哈)$/i;
 const SLASH_COMMAND_RE = /^\/[a-z][\w-]*(?:\s.*)?$/i;
+const SMOKE_TEST_PROMPT_RE = /^(?:(?:reply|respond|say|output|print)\s+(?:with\s+)?(?:only|just|exactly)\b|say\s+ok[.!]?$)/i;
+const TASK_SIGNAL_RE = /[\\/]|https?:\/\/|```|\[(?:图片|附件)\s|\.[a-z]{2,4}\b/i;
 
 function isSlashCommandText(text) {
   return SLASH_COMMAND_RE.test(String(text || '').trim());
+}
+
+export function isMeaninglessTaskText(text) {
+  const raw = String(text || '').trim();
+  if (!raw || isSlashCommandText(raw) || SMOKE_TEST_PROMPT_RE.test(raw)) return true;
+  if (TASK_SIGNAL_RE.test(raw)) return false;
+  const clean = raw.replace(/[\s\p{P}\p{S}]+/gu, '').trim();
+  if (!clean) return true;
+  if (/^\d+$/.test(clean) || /^(.)\1+$/.test(clean)) return true;
+  if (TRIVIAL_FOLLOWUP_RE.test(clean)) return true;
+  const hasCjk = /[\u4e00-\u9fff]/.test(clean);
+  if (hasCjk) return clean.length < 4;
+  return clean.length < 6;
+}
+
+export function extractPromptTaskTitle(prompt) {
+  const cleaned = String(prompt || '')
+    .replace(/\[图片\s[^\]]*\][\s\S]*?\[图片结束\]/g, ' ')
+    .replace(/\[附件\s[^\]]*\][\s\S]*?\[附件结束\]/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' ');
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map(l => l.replace(/^>\s*/, '').trim())
+    .filter(Boolean);
+  const first = lines[0] || '';
+  return first.slice(0, 100);
+}
+
+function isMeaninglessJobForNewTask(job) {
+  const promptText = String(job?.prompt || '').trim();
+  const titleText = String(job?.title || '').trim();
+  if (isSlashCommandText(promptText || titleText)) return true;
+  if (SMOKE_TEST_PROMPT_RE.test(promptText) || SMOKE_TEST_PROMPT_RE.test(titleText)) return true;
+  if (job?.importedFrom) {
+    return isMeaninglessTaskText(promptText);
+  }
+  return isMeaninglessTaskText(promptText) && isMeaninglessTaskText(titleText);
 }
 
 function isGenericFollowUpTitle(title) {
@@ -872,8 +911,11 @@ export class ProgressHub {
 
     try {
       this.store.transaction(() => {
-        const safeTitle = String(job.title || '会话任务').slice(0, 140);
         const safeDesc = String(job.prompt || '').slice(0, 600);
+        const promptFirstLine = extractPromptTaskTitle(safeDesc);
+        const safeTitle = (job.importedFrom && promptFirstLine && !isMeaninglessTaskText(promptFirstLine))
+          ? promptFirstLine.slice(0, 140)
+          : String(job.title || promptFirstLine || '会话任务').slice(0, 140);
         const rootConvId = job.conversationId || job.id;
         const aiTitle = String(this.getConversationTitle?.(rootConvId) || '').trim().slice(0, 140);
         // Delegated child jobs (e.g. OpenCode -> delegate_to_codebuddy) attach to their parent task
@@ -884,9 +926,8 @@ export class ProgressHub {
           || (rootConvId !== job.id
             ? this.store.db.prepare('SELECT id, title, description, status, progress, summary, current_action FROM hub_tasks WHERE id = ?').get(job.id)
             : null);
-        // Never create a brand-new Progress Board task row for a bare slash command (e.g. /compact).
-        if (!existingTask && isSlashCommandText(safeDesc || safeTitle)) return;
-        if (!existingTask && !isGenericFollowUpTitle(safeTitle)) {
+        const skipNewTask = !existingTask && isMeaninglessJobForNewTask(job);
+        if (!existingTask && !skipNewTask && !isGenericFollowUpTitle(safeTitle)) {
           const goalKey = normalizeGoalKey(safeTitle);
           if (goalKey) {
             const candidates = this.store.db.prepare('SELECT id, title, description, status, progress, summary, current_action FROM hub_tasks ORDER BY updated_at DESC LIMIT 120').all();
@@ -901,7 +942,7 @@ export class ProgressHub {
         const siblingActive = (typeof this.store.activeJobs === 'function' ? this.store.activeJobs(job.agent) : this.store.jobs())
           .find(item => item.agent === job.agent && item.id !== job.id && ['running', 'stopping', 'approval', 'permission', 'gate'].includes(item.state));
         let effectiveAgentStatus = meta.agentStatus;
-        let currentTaskId = (meta.agentStatus === 'working' || meta.agentStatus === 'blocked') ? targetTaskId : null;
+        let currentTaskId = (!skipNewTask && (meta.agentStatus === 'working' || meta.agentStatus === 'blocked')) ? targetTaskId : null;
         let effectiveAction = currentAction;
         if (meta.agentStatus === 'idle' && siblingActive) {
           effectiveAgentStatus = ['approval', 'permission', 'gate'].includes(siblingActive.state) ? 'blocked' : 'working';
@@ -920,6 +961,9 @@ export class ProgressHub {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
           `).run(agentId, client, agentName, '工作台内置会话', job.cwd || '', effectiveAgentStatus, currentTaskId, effectiveAction, now);
         }
+
+        // Never create a brand-new Progress Board task row for meaningless pings, test probes, or slash commands.
+        if (skipNewTask) return;
 
         if (isDelegatedChild) {
           const activeStatesSet = new Set(['queued', 'running', 'stopping', 'approval', 'permission', 'gate']);
@@ -961,8 +1005,10 @@ export class ProgressHub {
         }
 
         const nextTitle = existingTask
-          ? (aiTitle || (!isGenericFollowUpTitle(existingTask.title) ? existingTask.title : (!isGenericFollowUpTitle(safeTitle) ? safeTitle : existingTask.title)))
-          : (aiTitle || safeTitle);
+          ? (!isGenericFollowUpTitle(existingTask.title)
+            ? existingTask.title
+            : (aiTitle || (!isGenericFollowUpTitle(safeTitle) ? safeTitle : existingTask.title)))
+          : ((!job.importedFrom && aiTitle) || safeTitle);
         const nextDesc = existingTask
           ? (isGenericFollowUpTitle(existingTask.description) && !isGenericFollowUpTitle(safeDesc) ? safeDesc : existingTask.description)
           : (isSlashCommandText(safeDesc) ? '' : safeDesc);
@@ -970,7 +1016,7 @@ export class ProgressHub {
         const nextStatus = preserveDone ? 'done' : meta.taskStatus;
         const nextProgress = existingTask
           ? (meta.taskStatus === 'failed'
-            ? existingTask.progress
+            ? (!isFollowUpTurn && existingTask.progress <= 35 && !String(job.output || '').trim() ? 0 : existingTask.progress)
             : (preserveDone ? existingTask.progress : (isFollowUpTurn ? meta.progress : Math.max(meta.progress, nextStatus === 'done' ? 100 : meta.progress))))
           : meta.progress;
         const nextSummary = preserveDone ? (existingTask.summary || summaryText) : summaryText;

@@ -5,6 +5,7 @@ const allowed = [
   'preview', 'releasePreview', 'snapshot', 'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory', 'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'gitWorkspaceStatus', 'gitWorkspaceDiff', 'workspaceSharing', 'removeWorkspace', 'pickExecutable',
   'route', 'preferences', 'claudeKey', 'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin', 'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported', 'cancel', 'retry', 'approve',
   'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels', 'codexModels', 'opencodeModels', 'codebuddyModels', 'deepseekModels',
+  'claudeProviders', 'claudeSaveProvider', 'claudeDeleteProvider', 'claudeSetActiveProvider', 'claudeTestProvider',
   'deepseekProviders', 'deepseekSaveProvider', 'deepseekDeleteProvider', 'deepseekSyncProviders', 'deepseekSetDefaultModel', 'deepseekFetchProviderModels',
   'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff', 'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy', 'chrome',
   'balances', 'balance', 'contextStats',

@@ -196,6 +196,74 @@ test('ProgressHub ignores bare slash commands, upgrades trivial descriptions, an
   }
 });
 
+test('ProgressHub skips meaningless pings/smoke tests, derives imported task titles from prompt, and zeroes immediate failures', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'triodock-hubfilter-'));
+  const store = new Store(join(dir, 'triodock.sqlite'));
+  try {
+    const hub = new ProgressHub(store, { changed: () => {} });
+    const junkJobs = [
+      { id: '10000000-0000-4000-8000-000000000001', agent: 'deepseek', title: '1', prompt: '1', state: 'running' },
+      { id: '10000000-0000-4000-8000-000000000002', agent: 'deepseek', title: 'SSH会话连接', prompt: '1', importedFrom: 'deepseek:old-ssh', state: 'failed', error: 'timeout' },
+      { id: '10000000-0000-4000-8000-000000000003', agent: 'deepseek', title: 'Reply with exactly the two', prompt: 'Reply with exactly the two letters OK.', state: 'done' },
+      { id: '10000000-0000-4000-8000-000000000004', agent: 'codebuddy', title: '你好', prompt: '你好', state: 'done' },
+      { id: '10000000-0000-4000-8000-000000000005', agent: 'deepseek', title: 'jix', prompt: 'jix', state: 'failed' },
+    ];
+    for (const j of junkJobs) hub.syncJob(j, '测试');
+    assert.equal(hub.snapshot().tasks.length, 0);
+
+    // Imported session with a real task prompt must use the prompt goal as task title, not the stale session title
+    const realId = '20000000-0000-4000-8000-000000000001';
+    hub.syncJob({
+      id: realId,
+      agent: 'deepseek',
+      title: '排查电脑上 VSCode',
+      prompt: '帮我查一下MyScript的TrioDock的bug和可以优化的项',
+      importedFrom: 'deepseek:old-vscode',
+      state: 'running',
+      created: '2026-12-29T04:00:00.000Z',
+    }, '开始执行');
+    let task = hub.snapshot().tasks.find(t => t.id === realId);
+    assert.ok(task);
+    assert.equal(task.title, '帮我查一下MyScript的TrioDock的bug和可以优化的项');
+    assert.equal(task.progress, 35);
+
+    // Immediate first-turn failure with no output should reset progress to 0 instead of sticking at 35%
+    hub.syncJob({
+      id: realId,
+      agent: 'deepseek',
+      title: '排查电脑上 VSCode',
+      prompt: '帮我查一下MyScript的TrioDock的bug和可以优化的项',
+      importedFrom: 'deepseek:old-vscode',
+      state: 'failed',
+      error: '429 rate limit',
+      output: '',
+      created: '2026-12-29T04:00:00.000Z',
+    }, '执行失败');
+    task = hub.snapshot().tasks.find(t => t.id === realId);
+    assert.equal(task.status, 'failed');
+    assert.equal(task.progress, 0);
+
+    // Manual board task title must NOT be overwritten by sidebar conversation title on later turns
+    const convTitles = { [realId]: '旧会话名字' };
+    const hubWithTitles = new ProgressHub(store, { changed: () => {}, getConversationTitle: id => convTitles[id] || '' });
+    hubWithTitles.updateTask({ taskId: realId, title: '排查 TrioDock Bug 与优化项' });
+    hubWithTitles.syncJob({
+      id: '20000000-0000-4000-8000-000000000002',
+      conversationId: realId,
+      agent: 'deepseek',
+      title: '继续',
+      prompt: '继续',
+      state: 'running',
+      created: '2026-12-29T04:05:00.000Z',
+    }, '继续执行');
+    task = hubWithTitles.snapshot().tasks.find(t => t.id === realId);
+    assert.equal(task.title, '排查 TrioDock Bug 与优化项');
+  } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('fetchClaudeBalance rejects spoofed/HTTP BigModel hosts and aggregates max output_tokens per message id', async () => {
   const home = mkdtempSync(join(tmpdir(), 'triodock-sec-'));
   try {

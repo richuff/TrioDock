@@ -7,7 +7,16 @@ import { z } from 'zod';
 import { createIdentity, matchToken, listenBridge } from '../desktop/bridge.mjs';
 import { codexEnvironment, codexProfileArgs } from '../desktop/codex-profile.mjs';
 import { findExecutors, groupAntigravityModels, normalizeAntigravitySelection, openClaudeDesktop, openClaudeDraft, readClaudeModelInfo, readCodeBuddyModelInfo, readDeepSeekModelInfo, resolveAntigravityModel, windowsCatalog } from '../desktop/discovery.mjs';
-import { resolveSystemNodeExecutable } from '../desktop/adapters/deepseek.mjs';
+import { invalidateDeepSeekWarmPool, resolveSystemNodeExecutable } from '../desktop/adapters/deepseek.mjs';
+import {
+  buildClaudeProviderEnv,
+  deleteClaudeProvider,
+  getClaudeProvidersSnapshot,
+  resolveActiveClaudeProvider,
+  saveClaudeProvider,
+  setActiveClaudeProvider,
+  testClaudeProviderConnection,
+} from '../desktop/claude-providers.mjs';
 import {
   deleteDeepSeekProvider,
   fetchDeepSeekProviderModels,
@@ -34,7 +43,7 @@ import { createExtensionsHub } from '../desktop/extensions-hub.mjs';
 import { readGitWorkspaceDiff, readGitWorkspaceStatus } from '../desktop/git-status.mjs';
 import { generateConversationTitle } from '../desktop/title-generator.mjs';
 import { normalizeAllowedHosts, probeTailscale } from '../desktop/remote-access.mjs';
-import { HUB_ACTIONS, ProgressHub } from './hub.mjs';
+import { HUB_ACTIONS, ProgressHub, extractPromptTaskTitle, isMeaninglessTaskText } from './hub.mjs';
 
 const agentId = z.enum(agents);
 const id = z.string().uuid();
@@ -448,7 +457,15 @@ export function createTrioDockService({
         desktop: discovered[agent]?.desktop || '',
         check: connections[agent] || null,
         login: agent === 'codex' ? loginStatus : null,
-        ...(agent === 'claude' ? { desktopAutomation: Boolean(commands.desktopAutomation), hasClaudeKey: Boolean(claudeKey()) } : {}),
+        ...(agent === 'claude' ? (() => {
+          const activeCp = resolveActiveClaudeProvider(store, platform.secretBox);
+          return {
+            desktopAutomation: Boolean(commands.desktopAutomation),
+            hasClaudeKey: Boolean(claudeKey()),
+            activeProviderId: activeCp?.id || '',
+            activeProviderName: activeCp?.displayName || '',
+          };
+        })() : {}),
         automatic: agent === 'codex' ? codexReady : agent === 'claude' ? Boolean(commands.claude) : Boolean(commands[agent]),
       }])),
     };
@@ -699,7 +716,12 @@ export function createTrioDockService({
           if (agent === 'codex' && !signIn) await verifyCodexLogin(command);
           const version = (stdout || stderr).trim().split(/\r?\n/)[0].slice(0, 140);
           let detail = '已启动 CLI，首次运行时会验证登录。';
-          if (agent === 'claude') detail = claudeKey() ? '已配置 Console API Key。' : '已就绪（使用本机 Claude Code 配置）。';
+          if (agent === 'claude') {
+            const activeCp = resolveActiveClaudeProvider(store, platform.secretBox);
+            detail = activeCp
+              ? `已就绪（当前供应商：${activeCp.displayName}）。`
+              : (claudeKey() ? '已配置 Console API Key。' : '已就绪（使用本机 Claude Code 配置）。');
+          }
           if (agent === 'opencode') detail = '已就绪（使用本机 OpenCode 配置）。';
           if (agent === 'codebuddy') detail = '已就绪（使用本机 CodeBuddy 配置）。';
           if (agent === 'deepseek') {
@@ -889,7 +911,6 @@ export function createTrioDockService({
         if (cleaned) map[conversationTitle.key] = cleaned;
         else delete map[conversationTitle.key];
         next.conversationTitles = Object.fromEntries(Object.entries(map).slice(-300));
-        if (cleaned) hub?.setTaskTitle?.(conversationTitle.key, cleaned);
       }
       store.set('preferences', next);
       changed();
@@ -1020,12 +1041,67 @@ export function createTrioDockService({
     claudeModels: force => {
       const file = commands.claude;
       if (!file) throw new Error('请先配置 Claude Code 执行器');
-      const claudeEnv = env.TRIODOCK_NATIVE_HISTORY_HOME ? { ...env, CLAUDE_CONFIG_DIR: undefined } : env;
+      const activeCp = resolveActiveClaudeProvider(store, platform.secretBox);
+      const baseEnv = env.TRIODOCK_NATIVE_HISTORY_HOME ? { ...env, CLAUDE_CONFIG_DIR: undefined } : { ...env };
+      const mergedEnv = activeCp ? { ...baseEnv, ...buildClaudeProviderEnv(activeCp) } : baseEnv;
       return modelCatalog.refresh('claude', file, async () => {
-        const info = await readClaudeModelInfo({ home: nativeHistoryHome, env: claudeEnv });
-        return info.models;
+        const info = await readClaudeModelInfo({ home: nativeHistoryHome, env: mergedEnv });
+        const list = [...info.models];
+        if (activeCp) {
+          const seen = new Set(list.map(m => m.id));
+          if (activeCp.defaultModel && !seen.has(activeCp.defaultModel)) {
+            seen.add(activeCp.defaultModel);
+            list.unshift({
+              id: activeCp.defaultModel,
+              label: activeCp.defaultModel,
+              description: `${activeCp.displayName} 默认`,
+              efforts: ['low', 'medium', 'high', 'max'],
+              defaultEffort: 'high',
+              isDefault: true,
+            });
+          }
+          for (const cm of activeCp.models || []) {
+            if (!cm?.id || seen.has(cm.id)) continue;
+            seen.add(cm.id);
+            list.push({
+              id: cm.id,
+              label: cm.name || cm.id,
+              description: activeCp.displayName,
+              efforts: ['low', 'medium', 'high', 'max'],
+              defaultEffort: 'high',
+              isDefault: false,
+            });
+          }
+        }
+        return list;
       }, z.boolean().optional().parse(force));
     },
+    claudeProviders: () => getClaudeProvidersSnapshot(store, platform.secretBox),
+    claudeSaveProvider: input => {
+      const snap = saveClaudeProvider(store, platform.secretBox, input);
+      delete connections.claude;
+      modelCatalog.invalidate('claude');
+      if (commands.claude) void handlers.claudeModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    claudeDeleteProvider: providerId => {
+      const snap = deleteClaudeProvider(store, platform.secretBox, z.string().min(1).max(60).parse(providerId));
+      delete connections.claude;
+      modelCatalog.invalidate('claude');
+      if (commands.claude) void handlers.claudeModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    claudeSetActiveProvider: providerId => {
+      const snap = setActiveClaudeProvider(store, platform.secretBox, z.string().max(60).optional().parse(providerId));
+      delete connections.claude;
+      modelCatalog.invalidate('claude');
+      if (commands.claude) void handlers.claudeModels(true).catch(() => {});
+      changed();
+      return snap;
+    },
+    claudeTestProvider: input => testClaudeProviderConnection(input, { store, secretBox: platform.secretBox }),
     antigravityModels: force => {
       const file = commands.antigravity;
       if (!file) throw new Error('请先配置 Antigravity 执行器');
@@ -1075,6 +1151,7 @@ export function createTrioDockService({
     deepseekProviders: () => getDeepSeekProvidersSnapshot({ env, home: nativeHistoryHome }),
     deepseekSaveProvider: async input => {
       const snap = await saveDeepSeekProvider(input, { env, home: nativeHistoryHome });
+      void invalidateDeepSeekWarmPool().catch(() => {});
       modelCatalog.invalidate('deepseek');
       if (commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
       changed();
@@ -1085,6 +1162,7 @@ export function createTrioDockService({
         z.string().min(1).max(60).parse(providerId),
         { removeCredential: Boolean(options?.removeCredential), env, home: nativeHistoryHome },
       );
+      void invalidateDeepSeekWarmPool().catch(() => {});
       modelCatalog.invalidate('deepseek');
       if (commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
       changed();
@@ -1092,6 +1170,7 @@ export function createTrioDockService({
     },
     deepseekSyncProviders: async () => {
       const snap = await syncDeepSeekProvidersToAcp({ env, home: nativeHistoryHome });
+      void invalidateDeepSeekWarmPool().catch(() => {});
       modelCatalog.invalidate('deepseek');
       if (commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
       changed();
@@ -1099,6 +1178,7 @@ export function createTrioDockService({
     },
     deepseekSetDefaultModel: async input => {
       const snap = await setDeepSeekDefaultModel(input, { env, home: nativeHistoryHome });
+      void invalidateDeepSeekWarmPool().catch(() => {});
       modelCatalog.invalidate('deepseek');
       if (commands.deepseek) void handlers.deepseekModels(true).catch(() => {});
       changed();
@@ -1161,6 +1241,10 @@ export function createTrioDockService({
         const cleanResolved = {};
         if (Object.hasOwn(data, 'modelId')) cleanResolved.modelId = resolved.modelId || undefined;
         if (Object.hasOwn(data, 'effort')) cleanResolved.effort = resolved.effort || undefined;
+        const promptTitle = extractPromptTaskTitle(data.prompt);
+        const jobTitle = (!isMeaninglessTaskText(data.prompt) && promptTitle)
+          ? promptTitle.slice(0, 100)
+          : chat.title.slice(0, 100);
         return scheduler.submit({
           ...data,
           modelId: normModelId,
@@ -1168,7 +1252,7 @@ export function createTrioDockService({
           ...cleanResolved,
           workspaceId: chat.workspaceId || data.workspaceId,
           agent: chat.agent,
-          title: chat.title.slice(0, 100),
+          title: jobTitle,
         }, undefined, {
           requireAutomatic: true,
           importedThread: { id: chat.id, seed: canResumeNative ? [] : seed },
@@ -1431,10 +1515,12 @@ export function createTrioDockService({
       worktreeRoot: join(dataDir, 'worktrees'),
       taskMcp,
       claudeReady: () => Boolean(commands.claude),
-      claudeKey: () => commands.claude ? claudeKey() : '',
+      claudeProvider: () => (commands.claude ? resolveActiveClaudeProvider(store, platform.secretBox) : null),
+      claudeKey: () => (commands.claude && !resolveActiveClaudeProvider(store, platform.secretBox) ? claudeKey() : ''),
       releaseMcp: jobId => taskTokens.delete(jobId),
       onNewConversation: job => {
         if (closed || prefs().autoTitle === false) return;
+        if (isMeaninglessTaskText(job.prompt)) return;
         const convKey = job.conversationId || job.id;
         if (prefs().conversationTitles?.[convKey]) return;
         void (async () => {

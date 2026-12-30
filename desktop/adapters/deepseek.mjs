@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import { resolveDshHome } from '../deepseek-providers.mjs';
@@ -44,6 +44,107 @@ const maxResult = 120000;
 const INIT_TIMEOUT_MS = 120000;
 const SESSION_TIMEOUT_MS = 90000;
 const PROMPT_TIMEOUT_MS = 1200000;
+const WARM_IDLE_TTL_MS = 10 * 60 * 1000;
+
+export function computeDshConfigFingerprint(dshHome) {
+  if (!dshHome) return 'none';
+  const parts = [];
+  for (const rel of [['profiles', 'acp', 'cordis.patch.yml'], ['.credentials.yaml']]) {
+    const targetPath = join(dshHome, ...rel);
+    try {
+      const st = statSync(targetPath);
+      parts.push(`${st.mtimeMs}:${st.size}`);
+    } catch {
+      parts.push('missing');
+    }
+  }
+  return parts.join('|');
+}
+
+async function terminateWarmSlot(slot) {
+  if (!slot) return;
+  if (slot.idleTimer) {
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = null;
+  }
+  slot.alive = false;
+  slot.setHandlers(null, null);
+  try { slot.proc.end(); } catch {}
+  let timer;
+  try {
+    await Promise.race([
+      slot.proc.done.catch(() => {}),
+      new Promise(resolve => {
+        timer = setTimeout(resolve, 1200);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    await slot.proc.stop();
+  }
+}
+
+export function createDeepSeekWarmPool({ idleTtlMs = WARM_IDLE_TTL_MS } = {}) {
+  let slot = null;
+  return {
+    hasIdle() {
+      return Boolean(slot && slot.alive);
+    },
+    take(key) {
+      if (slot && slot.alive && slot.key === key) {
+        if (slot.idleTimer) {
+          clearTimeout(slot.idleTimer);
+          slot.idleTimer = null;
+        }
+        const reused = slot;
+        slot = null;
+        return reused;
+      }
+      if (slot) {
+        const stale = slot;
+        slot = null;
+        void terminateWarmSlot(stale).catch(() => {});
+      }
+      return null;
+    },
+    async park(nextSlot) {
+      if (!nextSlot?.alive || slot) {
+        await terminateWarmSlot(nextSlot);
+        return false;
+      }
+      nextSlot.setHandlers(null, null);
+      nextSlot.idleTimer = setTimeout(() => {
+        if (slot === nextSlot) {
+          slot = null;
+          void terminateWarmSlot(nextSlot).catch(() => {});
+        }
+      }, idleTtlMs);
+      nextSlot.idleTimer.unref?.();
+      slot = nextSlot;
+      nextSlot.proc.done.finally(() => {
+        if (slot === nextSlot) {
+          if (nextSlot.idleTimer) {
+            clearTimeout(nextSlot.idleTimer);
+            nextSlot.idleTimer = null;
+          }
+          slot = null;
+        }
+      });
+      return true;
+    },
+    async dispose() {
+      if (!slot) return;
+      const stale = slot;
+      slot = null;
+      await terminateWarmSlot(stale);
+    },
+  };
+}
+
+const defaultWarmPool = createDeepSeekWarmPool();
+export const invalidateDeepSeekWarmPool = () => defaultWarmPool.dispose();
+export const disposeDeepSeekWarmPool = () => defaultWarmPool.dispose();
 
 function flattenConfigOptions(options) {
   if (!Array.isArray(options)) return [];
@@ -181,8 +282,24 @@ function readDeepSeekTurnUsage(dshHome, sessionId, turnStartedAt) {
   }
 }
 
+export function extractDeepSeekRpcErrorMessage(error) {
+  if (!error) return 'ACP 请求失败';
+  const base = String(error.message || '').trim();
+  const details = String(error.data?.details ?? error.data?.message ?? '').trim();
+  if (details && (!base || base === 'Internal error' || base === 'ACP 请求失败')) {
+    return details;
+  }
+  if (details && !base.includes(details)) {
+    return `${base}: ${details}`;
+  }
+  return base || 'ACP 请求失败';
+}
+
 function formatDeepSeekError(message) {
   const raw = String(message || 'DeepSeek Harness 执行失败');
+  if (/has no configured model|provider\s+["']?[^"']+["']?\s+has no/i.test(raw)) {
+    return `${raw}（该历史会话上次使用的模型或供应商已从 DSH 配置中移除；请恢复该模型后重试，或新开会话继续）`;
+  }
   if (/MISSING_CREDENTIAL|INVALID_CREDENTIAL|api.?key|401|unauthorized/i.test(raw)) {
     return `${raw}（请在「设置 → DeepSeek 供应商」检查对应供应商的 API Key 或凭证变量名）`;
   }
@@ -198,6 +315,12 @@ function formatDeepSeekError(message) {
   if (/endpoint\b.*deprecated|is deprecated/i.test(raw)) {
     return `${raw}（该模型端点已被服务端下线，请在「设置 → DeepSeek 供应商」移除或改选其他端点）`;
   }
+  if (/429|rate[_ -]?limit|\b(tpm|rpm)\b.*exceeded/i.test(raw)) {
+    return `${raw}（触发供应商速率限制 TPM/RPM，请稍后重试或切换其他模型/供应商）`;
+  }
+  if (/econnrefused|enotfound|etimedout|fetch failed/i.test(raw)) {
+    return `${raw}（网络或代理连接失败，请检查供应商 Base URL 与代理设置）`;
+  }
   return raw;
 }
 
@@ -209,12 +332,11 @@ export async function runDeepSeek(file, job, context, mcp) {
   const waiting = new Map();
   const tools = new Map();
   let sessionId;
-  let nextId = 0;
   let output = '';
   let needsBreak = false;
   let userRejected = false;
   let closing = false;
-  let closeSupported = false;
+  let canReuse = false;
   let lastUsage = null;
 
   const effectiveReview = job.review ?? job.policy?.review;
@@ -238,104 +360,134 @@ export async function runDeepSeek(file, job, context, mcp) {
     : file;
   const launchArgs = useNode ? [file, ...args] : args;
 
-  const proc = (context.launch || worker)(command, launchArgs, {
-    cwd: job.cwd,
-    env,
-    onDiagnostic: line => context.log?.('diagnostic', line),
-    onMessage({ id, method, params, result, error }) {
-      if (!method) {
-        const pending = waiting.get(id);
-        if (pending) {
-          waiting.delete(id);
-          error ? pending.reject(new Error(formatDeepSeekError(error.message || 'ACP 请求失败'))) : pending.resolve(result);
+  const warmPool = context.warmPool ?? (!context.launch ? defaultWarmPool : null);
+  const configFingerprint = warmPool ? computeDshConfigFingerprint(dshHome) : '';
+  const poolKey = warmPool ? `${command}\0${file}\0${dshHome || ''}\0${configFingerprint}` : '';
+
+  let slot = warmPool ? warmPool.take(poolKey) : null;
+  const reused = Boolean(slot);
+  if (!slot) {
+    const handlers = { onMessage: null, onDiagnostic: null };
+    const spawnCwd = warmPool && dshHome && existsSync(dshHome) ? dshHome : job.cwd;
+    const spawned = (context.launch || worker)(command, launchArgs, {
+      cwd: spawnCwd,
+      env,
+      onDiagnostic: line => handlers.onDiagnostic?.(line),
+      onMessage: msg => handlers.onMessage?.(msg),
+    });
+    slot = {
+      key: poolKey,
+      proc: spawned,
+      nextId: 0,
+      resumeSupported: false,
+      closeSupported: false,
+      alive: true,
+      idleTimer: null,
+      setHandlers(onMsg, onDiag) {
+        handlers.onMessage = onMsg;
+        handlers.onDiagnostic = onDiag;
+      },
+    };
+    spawned.done.then(
+      () => { slot.alive = false; },
+      () => { slot.alive = false; },
+    );
+  }
+  const proc = slot.proc;
+
+  slot.setHandlers(({ id, method, params, result, error }) => {
+    if (!method) {
+      const pending = waiting.get(id);
+      if (pending) {
+        waiting.delete(id);
+        error ? pending.reject(new Error(formatDeepSeekError(extractDeepSeekRpcErrorMessage(error)))) : pending.resolve(result);
+      }
+      return;
+    }
+    const reply = payload => { try { proc.send({ jsonrpc: '2.0', id, result: payload }); } catch {} };
+    if (method === 'session/request_permission' && id !== undefined && params?.sessionId === sessionId) {
+      const call = params.toolCall || {};
+      const allow = params.options?.find(option => option.kind === 'allow_once')
+        || params.options?.find(option => option.kind === 'allow_always');
+      const reject = params.options?.find(option => option.kind === 'reject_once')
+        || params.options?.find(option => option.kind === 'reject_always');
+      const respond = (accepted, fromUser = false) => {
+        if (!accepted && fromUser) userRejected = true;
+        const choice = accepted ? allow : reject;
+        reply({ outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
+      };
+      const kind = String(call.kind || '').toLowerCase();
+      const prohibited = (!job.write && ['edit', 'delete', 'move', 'execute'].includes(kind))
+        || (job.policy?.commands === 'deny' && kind === 'execute')
+        || kind === 'switch_mode'
+        || (kind === 'fetch' && (!job.write || job.policy?.network === 'deny'));
+      if (closing || !allow || prohibited) return respond(false, false);
+      if (fullAccess || (autoApprove && kind !== 'delete')) return respond(true, false);
+      context.approval(
+        {
+          requestId: String(id),
+          method,
+          command: call.title || call.name,
+          reason: JSON.stringify(call.rawInput ?? call.locations ?? {}),
+          cwd: job.cwd,
+        },
+        decision => respond(decision, true),
+      );
+      return;
+    }
+    if (id !== undefined) {
+      try { proc.send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unsupported client method' } }); } catch {}
+      return;
+    }
+    if (method !== 'session/update' || params?.sessionId !== sessionId) return;
+    const update = params?.update;
+    if (!update) return;
+    if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
+      context.stream?.text?.('response', update.content.text);
+      output = appendStreamSegment(output, update.content.text, needsBreak, maxResult);
+      if (update.content.text) needsBreak = false;
+      context.output?.(output);
+    } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text') {
+      context.stream?.text?.('thinking', update.content.text);
+    } else if (update.sessionUpdate === 'usage_update') {
+      lastUsage = update;
+    } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+      if (update.sessionUpdate === 'tool_call' && output) needsBreak = true;
+      const key = update.toolCallId;
+      const call = { ...tools.get(key), ...update };
+      tools.set(key, call);
+      const detail = JSON.stringify(call.rawOutput ?? call.content ?? '');
+      context.stream?.put?.('tool:' + key, {
+        kind: 'tool',
+        callId: key,
+        name: call.title || call.name || 'tool',
+        input: call.rawInput ?? null,
+        output: { text: detail },
+        failed: call.status === 'failed',
+      });
+      context.log?.('step', call.title || call.name || 'tool');
+      for (const part of (Array.isArray(update.content) ? update.content : [])) {
+        if (part.type === 'diff') {
+          context.stream?.put?.(key + ':' + part.path, {
+            kind: 'diff',
+            path: part.path,
+            binary: false,
+            change: part.oldText == null ? 'created' : 'edited',
+            before: part.oldText ?? '',
+            after: part.newText ?? '',
+          });
         }
-        return;
       }
-      const reply = payload => { try { proc.send({ jsonrpc: '2.0', id, result: payload }); } catch {} };
-      if (method === 'session/request_permission' && id !== undefined && params?.sessionId === sessionId) {
-        const call = params.toolCall || {};
-        const allow = params.options?.find(option => option.kind === 'allow_once')
-          || params.options?.find(option => option.kind === 'allow_always');
-        const reject = params.options?.find(option => option.kind === 'reject_once')
-          || params.options?.find(option => option.kind === 'reject_always');
-        const respond = (accepted, fromUser = false) => {
-          if (!accepted && fromUser) userRejected = true;
-          const choice = accepted ? allow : reject;
-          reply({ outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
-        };
-        const kind = String(call.kind || '').toLowerCase();
-        const prohibited = (!job.write && ['edit', 'delete', 'move', 'execute'].includes(kind))
-          || (job.policy?.commands === 'deny' && kind === 'execute')
-          || kind === 'switch_mode'
-          || (kind === 'fetch' && (!job.write || job.policy?.network === 'deny'));
-        if (closing || !allow || prohibited) return respond(false, false);
-        if (fullAccess || (autoApprove && kind !== 'delete')) return respond(true, false);
-        context.approval(
-          {
-            requestId: String(id),
-            method,
-            command: call.title || call.name,
-            reason: JSON.stringify(call.rawInput ?? call.locations ?? {}),
-            cwd: job.cwd,
-          },
-          decision => respond(decision, true),
-        );
-        return;
-      }
-      if (id !== undefined) {
-        try { proc.send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Unsupported client method' } }); } catch {}
-        return;
-      }
-      if (method !== 'session/update' || params?.sessionId !== sessionId) return;
-      const update = params?.update;
-      if (!update) return;
-      if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
-        context.stream?.text?.('response', update.content.text);
-        output = appendStreamSegment(output, update.content.text, needsBreak, maxResult);
-        if (update.content.text) needsBreak = false;
-        context.output?.(output);
-      } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text') {
-        context.stream?.text?.('thinking', update.content.text);
-      } else if (update.sessionUpdate === 'usage_update') {
-        lastUsage = update;
-      } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
-        if (update.sessionUpdate === 'tool_call' && output) needsBreak = true;
-        const key = update.toolCallId;
-        const call = { ...tools.get(key), ...update };
-        tools.set(key, call);
-        const detail = JSON.stringify(call.rawOutput ?? call.content ?? '');
-        context.stream?.put?.('tool:' + key, {
-          kind: 'tool',
-          callId: key,
-          name: call.title || call.name || 'tool',
-          input: call.rawInput ?? null,
-          output: { text: detail },
-          failed: call.status === 'failed',
-        });
-        context.log?.('step', call.title || call.name || 'tool');
-        for (const part of (Array.isArray(update.content) ? update.content : [])) {
-          if (part.type === 'diff') {
-            context.stream?.put?.(key + ':' + part.path, {
-              kind: 'diff',
-              path: part.path,
-              binary: false,
-              change: part.oldText == null ? 'created' : 'edited',
-              before: part.oldText ?? '',
-              after: part.newText ?? '',
-            });
-          }
-        }
-      }
-    },
-  });
+    }
+  }, line => context.log?.('diagnostic', line));
 
   const exited = proc.done.then(info => {
-    throw new Error(formatDeepSeekError(info.diagnostic || 'DeepSeek Harness ACP 已退出'));
+    throw new Error(formatDeepSeekError(info?.diagnostic || 'DeepSeek Harness ACP 已退出'));
   });
   exited.catch(() => {});
 
   function request(method, params, timeout = 30000) {
-    const id = ++nextId;
+    const id = ++slot.nextId;
     let timer;
     const response = new Promise((resolve, reject) => {
       waiting.set(id, { resolve, reject });
@@ -354,23 +506,29 @@ export async function runDeepSeek(file, job, context, mcp) {
 
   context.cancel?.(async () => {
     closing = true;
+    canReuse = false;
     if (sessionId) try { proc.send({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }); } catch {}
-    await proc.stop();
+    await terminateWarmSlot(slot);
   });
 
   try {
-    const init = await request(
-      'initialize',
-      {
-        protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
-        clientInfo: { name: 'TrioDock', version: '0.1.0' },
-      },
-      INIT_TIMEOUT_MS,
-    );
-    if (init.protocolVersion !== 1) throw new Error('不支持的 DeepSeek ACP 版本');
-    const resumeSupported = Boolean(init.agentCapabilities?.sessionCapabilities?.resume);
-    closeSupported = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
+    if (!reused) {
+      const init = await request(
+        'initialize',
+        {
+          protocolVersion: 1,
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+          clientInfo: { name: 'TrioDock', version: '0.1.0' },
+        },
+        INIT_TIMEOUT_MS,
+      );
+      if (init.protocolVersion !== 1) throw new Error('不支持的 DeepSeek ACP 版本');
+      slot.resumeSupported = Boolean(init.agentCapabilities?.sessionCapabilities?.resume);
+      slot.closeSupported = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
+    } else {
+      context.log?.('diagnostic', '[dsh-warm] 复用已初始化的 DeepSeek ACP 常驻进程');
+    }
+    const resumeSupported = slot.resumeSupported;
     const mcpServers = mcp ? [{
       name: 'triodock',
       command: mcp.command,
@@ -431,6 +589,7 @@ export async function runDeepSeek(file, job, context, mcp) {
     if (done.stopReason !== 'end_turn' || userRejected) {
       throw new Error(userRejected ? '工具请求被拒绝' : 'DeepSeek Harness：' + done.stopReason);
     }
+    if (!closing) canReuse = true;
     if (context.cost) {
       const logUsage = !context.launch ? readDeepSeekTurnUsage(dshHome, sessionId, turnStartedAt) : null;
       const inputTokens = logUsage
@@ -455,24 +614,26 @@ export async function runDeepSeek(file, job, context, mcp) {
     return output;
   } finally {
     closing = true;
-    if (sessionId && closeSupported) {
+    let sessionClosedOk = false;
+    if (sessionId && slot.closeSupported && slot.alive) {
       let closeTimer;
       try {
-        await Promise.race([
-          request('session/close', { sessionId }, 2000).catch(() => {}),
-          new Promise(resolve => { closeTimer = setTimeout(resolve, 2000); closeTimer.unref?.(); }),
+        sessionClosedOk = await Promise.race([
+          request('session/close', { sessionId }, 2500).then(() => true, () => false),
+          new Promise(resolve => { closeTimer = setTimeout(() => resolve(false), 2500); closeTimer.unref?.(); }),
         ]);
-      } catch {} finally {
+      } catch {
+        sessionClosedOk = false;
+      } finally {
         clearTimeout(closeTimer);
       }
     }
-    try { proc.end(); } catch {}
-    let timer;
-    try {
-      await Promise.race([proc.done, new Promise(resolve => { timer = setTimeout(resolve, 1200); })]);
-    } finally {
-      clearTimeout(timer);
-      await proc.stop();
+    waiting.clear();
+    const fingerprintStillValid = warmPool && computeDshConfigFingerprint(dshHome) === configFingerprint;
+    if (warmPool && canReuse && sessionClosedOk && slot.alive && fingerprintStillValid) {
+      await warmPool.park(slot);
+    } else {
+      await terminateWarmSlot(slot);
     }
   }
 }

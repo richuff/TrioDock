@@ -52,6 +52,9 @@ export function QuickSwitcher({ open, onClose, snapshot, agent, onOpenConversati
       ...(agent === 'deepseek' ? [
         { id: 'act:dsh-providers', kind: 'action', icon: SlidersHorizontal, title: '管理 DeepSeek 供应商与模型', meta: '/providers', run: () => window.dispatchEvent(new CustomEvent('triodock:open-dsh-providers')) },
       ] : []),
+      ...(agent === 'claude' ? [
+        { id: 'act:claude-providers', kind: 'action', icon: SlidersHorizontal, title: '管理 Claude Code 供应商', meta: '/providers', run: () => window.dispatchEvent(new CustomEvent('triodock:open-claude-providers')) },
+      ] : []),
       { id: 'act:balances', kind: 'action', icon: RotateCcw, title: '刷新全部余额与额度', meta: '6 引擎', run: () => onRefreshBalances() },
       { id: 'act:theme', kind: 'action', icon: SunMoon, title: '切换深色 / 浅色主题', meta: '外观', run: () => onToggleTheme?.() },
       { id: 'floral:auto', kind: 'action', icon: Flower2, title: '主题：随引擎切换六色花语', meta: '花卉背景', run: () => onSelectFloralTheme?.('auto') },

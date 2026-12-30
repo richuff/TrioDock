@@ -13,6 +13,7 @@ import {
   setDeepSeekDefaultModel,
   syncDeepSeekProvidersToAcp,
 } from '../desktop/deepseek-providers.mjs';
+import { createDeepSeekWarmPool, extractDeepSeekRpcErrorMessage, runDeepSeek } from '../desktop/adapters/deepseek.mjs';
 import { readDeepSeekModelInfo } from '../desktop/discovery.mjs';
 import { mergeNativeHistory, readNativeHistory, scanNativeHistory } from '../desktop/native-history.mjs';
 import { collectContextStats } from '../desktop/context-stats.mjs';
@@ -266,7 +267,156 @@ test('Databricks provider auto-normalizes URL, injects compat/defaults, and fetc
     assert.deepEqual(fetched.models.map(m => m.id), ['databricks-gpt-oss-120b', 'databricks-qwen35-122b-a10b']);
     assert.equal(fetched.models[0].contextWindow, 128000);
     assert.equal(fetched.models[0].maxTokens, 8192);
+
+    // Explicit compat toggles work for arbitrary OpenAI-compatible gateways
+    const snapCompat = await saveDeepSeekProvider({
+      id: 'my-relay',
+      displayName: 'My Relay',
+      api: 'openai-completions',
+      baseURL: 'https://relay.example.com/v1',
+      compat: { supportsStore: false, supportsDeveloperRole: false },
+      models: [{ id: 'relay-model', name: 'relay-model' }],
+    }, { env: { DSH_HOME: dshHome } });
+    const relay1 = snapCompat.providers.find(p => p.id === 'my-relay');
+    assert.equal(relay1?.compat?.supportsStore, false);
+    assert.equal(relay1?.compat?.supportsDeveloperRole, false);
+
+    // Turning flags back on clears them cleanly from compat
+    const snapCompatCleared = await saveDeepSeekProvider({
+      id: 'my-relay',
+      displayName: 'My Relay',
+      api: 'openai-completions',
+      baseURL: 'https://relay.example.com/v1',
+      compat: { supportsStore: true, supportsDeveloperRole: true },
+      models: [{ id: 'relay-model', name: 'relay-model' }],
+    }, { env: { DSH_HOME: dshHome } });
+    const relay2 = snapCompatCleared.providers.find(p => p.id === 'my-relay');
+    assert.deepEqual(relay2?.compat, {});
   } finally {
+    rmSync(dshHome, { recursive: true, force: true });
+  }
+});
+
+test('DeepSeek ACP warm pool reuses initialized worker, invalidates on config change, and disposes on error', async () => {
+  const dshHome = makeTempDshHome();
+  const patchPath = join(dshHome, 'profiles', 'acp', 'cordis.patch.yml');
+  writeFileSync(patchPath, '[]\n', 'utf8');
+  const prevDshHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = dshHome;
+
+  const pool = createDeepSeekWarmPool({ idleTtlMs: 60000 });
+  let spawnCount = 0;
+  let initializeCount = 0;
+  let stopCount = 0;
+  let nextTurnError = false;
+  const seenMethods = [];
+  const seenIds = [];
+
+  function mockLaunch(_cmd, _args, { onMessage }) {
+    spawnCount += 1;
+    let resolveDone;
+    const done = new Promise(r => { resolveDone = r; });
+    let closed = false;
+    return {
+      done,
+      send(frame) {
+        if (!frame?.method) return;
+        seenMethods.push(frame.method);
+        if (frame.id != null) seenIds.push(frame.id);
+        queueMicrotask(() => {
+          if (closed) return;
+          if (frame.method === 'initialize') {
+            initializeCount += 1;
+            onMessage({
+              id: frame.id,
+              result: {
+                protocolVersion: 1,
+                agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } },
+              },
+            });
+          } else if (frame.method === 'session/new') {
+            onMessage({ id: frame.id, result: { sessionId: `sess-${spawnCount}`, configOptions: [] } });
+          } else if (frame.method === 'session/resume') {
+            onMessage({ id: frame.id, result: { configOptions: [] } });
+          } else if (frame.method === 'session/prompt') {
+            if (nextTurnError) {
+              onMessage({ id: frame.id, error: { code: -32000, message: 'boom' } });
+            } else {
+              onMessage({
+                method: 'session/update',
+                params: {
+                  sessionId: frame.params.sessionId,
+                  update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `reply-${frame.params.prompt[0].text}` } },
+                },
+              });
+              onMessage({ id: frame.id, result: { stopReason: 'end_turn' } });
+            }
+          } else if (frame.method === 'session/close') {
+            onMessage({ id: frame.id, result: {} });
+          }
+        });
+      },
+      end() {},
+      async stop() {
+        if (!closed) {
+          closed = true;
+          stopCount += 1;
+          resolveDone({ code: 0, signal: null, diagnostic: '' });
+        }
+      },
+    };
+  }
+
+  try {
+    // Turn 1: cold spawn + initialize -> parked in warm pool
+    const out1 = await runDeepSeek('dsh-mock', { cwd: dshHome, prompt: 't1', write: false }, {
+      launch: mockLaunch,
+      warmPool: pool,
+    });
+    assert.equal(out1, 'reply-t1');
+    assert.equal(spawnCount, 1);
+    assert.equal(initializeCount, 1);
+    assert.equal(pool.hasIdle(), true);
+
+    // Turn 2: reuses warm worker with 0 extra initialize calls & monotonic JSON-RPC IDs
+    const diag2 = [];
+    const out2 = await runDeepSeek('dsh-mock', { cwd: dshHome, prompt: 't2', resumeSessionId: 'sess-1', write: false }, {
+      launch: mockLaunch,
+      warmPool: pool,
+      log: (kind, line) => { if (kind === 'diagnostic') diag2.push(line); },
+    });
+    assert.equal(out2, 'reply-t2');
+    assert.equal(spawnCount, 1);
+    assert.equal(initializeCount, 1);
+    assert.equal(pool.hasIdle(), true);
+    assert.ok(diag2.some(l => l.includes('dsh-warm')));
+    assert.equal(seenMethods.filter(m => m === 'session/resume').length, 1);
+    // IDs on same worker strictly increased (no collision with turn 1 IDs)
+    assert.ok(seenIds.every((val, i) => i === 0 || val > seenIds[i - 1]));
+
+    // Modify config file -> fingerprint changes -> Turn 3 discards stale worker and spawns fresh one
+    writeFileSync(patchPath, '# updated\n[]\n', 'utf8');
+    const out3 = await runDeepSeek('dsh-mock', { cwd: dshHome, prompt: 't3', write: false }, {
+      launch: mockLaunch,
+      warmPool: pool,
+    });
+    assert.equal(out3, 'reply-t3');
+    assert.equal(spawnCount, 2);
+    assert.equal(initializeCount, 2);
+    assert.equal(pool.hasIdle(), true);
+
+    // Turn 4 fails -> worker must be disposed, NOT returned to pool
+    nextTurnError = true;
+    await assert.rejects(
+      () => runDeepSeek('dsh-mock', { cwd: dshHome, prompt: 't4', write: false }, { launch: mockLaunch, warmPool: pool }),
+      /boom/,
+    );
+    assert.equal(pool.hasIdle(), false);
+    assert.ok(stopCount >= 2);
+  } finally {
+    await pool.dispose();
+    if (prevDshHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevDshHome;
     rmSync(dshHome, { recursive: true, force: true });
   }
 });
@@ -337,5 +487,59 @@ test('DeepSeek zstd session logs import into native history and context stats', 
   } finally {
     rmSync(dshHome, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test('DeepSeek ACP preserves JSON-RPC error.data.details instead of bare Internal error', async () => {
+  assert.equal(
+    extractDeepSeekRpcErrorMessage({ code: -32603, message: 'Internal error', data: { details: 'pi-ai provider "qnaigc" has no configured model "deepseek/deepseek-v4.1-flash-1017"' } }),
+    'pi-ai provider "qnaigc" has no configured model "deepseek/deepseek-v4.1-flash-1017"',
+  );
+  assert.equal(
+    extractDeepSeekRpcErrorMessage({ code: -32603, message: 'Request failed', data: { details: 'rate limit' } }),
+    'Request failed: rate limit',
+  );
+  assert.equal(extractDeepSeekRpcErrorMessage({ code: -32603, message: 'Only message' }), 'Only message');
+
+  const dshHome = makeTempDshHome();
+  try {
+    const mockLaunch = (_cmd, _args, { onMessage }) => {
+      let resolveDone;
+      const done = new Promise(resolve => { resolveDone = resolve; });
+      return {
+        done,
+        send(msg) {
+          if (msg.method === 'initialize') {
+            queueMicrotask(() => onMessage({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: {
+                protocolVersion: 1,
+                agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } },
+              },
+            }));
+          } else if (msg.method === 'session/resume') {
+            queueMicrotask(() => onMessage({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: {
+                code: -32603,
+                message: 'Internal error',
+                data: { details: 'pi-ai provider "qnaigc" has no configured model "deepseek/deepseek-v4.1-flash-1017"' },
+              },
+            }));
+          }
+        },
+        end() { resolveDone({ code: 0 }); },
+        async stop() { resolveDone({ code: 0 }); },
+      };
+    };
+
+    await assert.rejects(
+      () => runDeepSeek('dsh-mock', { cwd: dshHome, prompt: '继续', resumeSessionId: 'sess-old', write: false }, { launch: mockLaunch }),
+      err => err.message.includes('has no configured model') && err.message.includes('deepseek/deepseek-v4.1-flash-1017') && err.message.includes('已从 DSH 配置中移除'),
+    );
+  } finally {
+    rmSync(dshHome, { recursive: true, force: true });
   }
 });

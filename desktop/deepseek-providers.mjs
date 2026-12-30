@@ -360,6 +360,7 @@ function sanitizeProviderView(id, raw, { creds, env, inAcp, inWeb, acpRaw, webRa
     defaultMaxTokens: Number.isFinite(Number(raw?.defaultMaxTokens)) ? Number(raw.defaultMaxTokens) : null,
     defaultInput: Array.isArray(raw?.defaultInput) ? raw.defaultInput.filter(m => m === 'text' || m === 'image') : [],
     headers: raw?.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers) ? { ...raw.headers } : {},
+    compat: raw?.compat && typeof raw.compat === 'object' && !Array.isArray(raw.compat) ? { ...raw.compat } : {},
     models,
     inAcp,
     inWeb,
@@ -537,15 +538,33 @@ export async function saveDeepSeekProvider(input, { env = process.env, home = ho
     if (defaultInput && defaultInput.length) nextProvider.defaultInput = defaultInput;
     else delete nextProvider.defaultInput;
 
-    if (isDatabricks && api === 'openai-completions') {
-      const prevCompat = nextProvider.compat && typeof nextProvider.compat === 'object' && !Array.isArray(nextProvider.compat)
-        ? nextProvider.compat
+    if (api === 'openai-completions') {
+      const nextCompat = nextProvider.compat && typeof nextProvider.compat === 'object' && !Array.isArray(nextProvider.compat)
+        ? { ...nextProvider.compat }
         : {};
-      nextProvider.compat = {
-        supportsStore: false,
-        supportsDeveloperRole: false,
-        ...prevCompat,
-      };
+      const explicitCompat = input?.compat && typeof input.compat === 'object' && !Array.isArray(input.compat)
+        ? input.compat
+        : null;
+      if (isDatabricks) {
+        if (explicitCompat?.supportsStore === undefined && nextCompat.supportsStore === undefined) {
+          nextCompat.supportsStore = false;
+        }
+        if (explicitCompat?.supportsDeveloperRole === undefined && nextCompat.supportsDeveloperRole === undefined) {
+          nextCompat.supportsDeveloperRole = false;
+        }
+      }
+      if (explicitCompat) {
+        if (typeof explicitCompat.supportsStore === 'boolean') {
+          if (explicitCompat.supportsStore === false) nextCompat.supportsStore = false;
+          else delete nextCompat.supportsStore;
+        }
+        if (typeof explicitCompat.supportsDeveloperRole === 'boolean') {
+          if (explicitCompat.supportsDeveloperRole === false) nextCompat.supportsDeveloperRole = false;
+          else delete nextCompat.supportsDeveloperRole;
+        }
+      }
+      if (Object.keys(nextCompat).length) nextProvider.compat = nextCompat;
+      else delete nextProvider.compat;
     }
 
     providers[id] = nextProvider;

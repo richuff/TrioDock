@@ -35,6 +35,7 @@ const ALLOWED_WEB_ACTIONS = new Set([
   'mcpConfig', 'configureNativeMcp', 'submit', 'continueCodex', 'continueAgent', 'continueImported',
   'cancel', 'retry', 'approve', 'pickAttachments', 'pasteAttachment', 'saveImageAttachment', 'claudeModels', 'antigravityModels',
   'codexModels', 'opencodeModels', 'codebuddyModels', 'deepseekModels',
+  'claudeProviders', 'claudeSaveProvider', 'claudeDeleteProvider', 'claudeSetActiveProvider', 'claudeTestProvider',
   'deepseekProviders', 'deepseekSaveProvider', 'deepseekDeleteProvider', 'deepseekSyncProviders', 'deepseekSetDefaultModel', 'deepseekFetchProviderModels',
   'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff',
   'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy',

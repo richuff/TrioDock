@@ -53,8 +53,20 @@ function portalTarget() {
   return (typeof document !== 'undefined' && document.querySelector('.app-shell')) || document.body;
 }
 
+const NON_CHAT_MODEL_RE = /(?:^|[-_/:])(embedding|embed|rerank|reranker|whisper|kokoro|tts|asr|speech|transcribe|moderation|dall-e|imagen|flux|stable-diffusion|midjourney|sora|veo|video|audio)(?:$|[-_/:.])/i;
+const FREE_REMOTE_MODEL_RE = /(?:^|[:\-_/])free(?:$|[:\-_/])/i;
+
+function isNonChatModelId(id) {
+  return NON_CHAT_MODEL_RE.test(String(id || ''));
+}
+
+function isFreeRemoteModelId(id) {
+  return FREE_REMOTE_MODEL_RE.test(String(id || ''));
+}
+
 function createEmptyEditor(preset = null) {
   const id = preset?.id || '';
+  const isDatabricksPreset = preset?.key === 'databricks';
   return {
     isNew: true,
     id,
@@ -68,8 +80,10 @@ function createEmptyEditor(preset = null) {
     showKey: false,
     hasExistingKey: false,
     existingKeyPreview: '',
-    defaultContextWindow: '',
-    defaultMaxTokens: '',
+    defaultContextWindow: preset?.defaultContextWindow ? String(preset.defaultContextWindow) : '',
+    defaultMaxTokens: preset?.defaultMaxTokens ? String(preset.defaultMaxTokens) : '',
+    disableStore: isDatabricksPreset,
+    disableDeveloperRole: isDatabricksPreset,
     headersText: '',
     models: Array.isArray(preset?.models) ? preset.models.map(m => ({ ...m })) : [],
     setAsDefault: false,
@@ -86,6 +100,8 @@ function createEmptyEditor(preset = null) {
     fetching: false,
     fetchResult: null,
     remoteSearch: '',
+    remoteHideNonChat: true,
+    remoteOnlyFree: false,
     selectedRemote: {},
     saving: false,
     formError: '',
@@ -109,6 +125,8 @@ function createEditEditor(provider, defaultModel) {
     existingKeyPreview: provider.apiKeyPreview || '',
     defaultContextWindow: provider.defaultContextWindow ? String(provider.defaultContextWindow) : '',
     defaultMaxTokens: provider.defaultMaxTokens ? String(provider.defaultMaxTokens) : '',
+    disableStore: provider.compat?.supportsStore === false,
+    disableDeveloperRole: provider.compat?.supportsDeveloperRole === false,
     headersText: formatHeadersText(provider.headers),
     models: Array.isArray(provider.models) ? provider.models.map(m => ({ ...m })) : [],
     setAsDefault: isDefault,
@@ -125,6 +143,8 @@ function createEditEditor(provider, defaultModel) {
     fetching: false,
     fetchResult: null,
     remoteSearch: '',
+    remoteHideNonChat: true,
+    remoteOnlyFree: false,
     selectedRemote: {},
     saving: false,
     formError: '',
@@ -143,16 +163,30 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
 
   const visibleModels = editor.showAllModels ? filteredModels : filteredModels.slice(0, 24);
 
+  const remoteAll = editor.fetchResult?.models || [];
+  const remoteNonChatCount = useMemo(
+    () => remoteAll.filter(m => isNonChatModelId(m.id)).length,
+    [remoteAll],
+  );
+  const remoteFreeCount = useMemo(
+    () => remoteAll.filter(m => isFreeRemoteModelId(m.id) && (!editor.remoteHideNonChat || !isNonChatModelId(m.id))).length,
+    [remoteAll, editor.remoteHideNonChat],
+  );
+
   const filteredRemote = useMemo(() => {
-    const list = editor.fetchResult?.models || [];
     const q = editor.remoteSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(m => m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q));
-  }, [editor.fetchResult, editor.remoteSearch]);
+    return remoteAll.filter(m => {
+      if (editor.remoteHideNonChat && isNonChatModelId(m.id)) return false;
+      if (editor.remoteOnlyFree && !isFreeRemoteModelId(m.id)) return false;
+      if (!q) return true;
+      return m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q);
+    });
+  }, [remoteAll, editor.remoteSearch, editor.remoteHideNonChat, editor.remoteOnlyFree]);
 
   const selectedRemoteCount = Object.values(editor.selectedRemote || {}).filter(Boolean).length;
 
   function applyPreset(preset) {
+    const isDatabricksPreset = preset.key === 'databricks';
     update({
       id: preset.id,
       displayName: preset.displayName,
@@ -162,6 +196,8 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
       autoEnv: false,
       defaultContextWindow: preset.defaultContextWindow ? String(preset.defaultContextWindow) : '',
       defaultMaxTokens: preset.defaultMaxTokens ? String(preset.defaultMaxTokens) : '',
+      disableStore: isDatabricksPreset,
+      disableDeveloperRole: isDatabricksPreset,
       models: Array.isArray(preset.models) ? preset.models.map(m => ({ ...m })) : [],
       defaultModelId: preset.models?.[0]?.id || '',
       fetchResult: null,
@@ -289,6 +325,12 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
         ...(editor.clearApiKey ? { clearApiKey: true } : {}),
         ...(editor.defaultContextWindow.trim() ? { defaultContextWindow: Number(editor.defaultContextWindow) } : {}),
         ...(editor.defaultMaxTokens.trim() ? { defaultMaxTokens: Number(editor.defaultMaxTokens) } : {}),
+        ...(editor.api === 'openai-completions' ? {
+          compat: {
+            supportsStore: !editor.disableStore,
+            supportsDeveloperRole: !editor.disableDeveloperRole,
+          },
+        } : {}),
         headers: parseHeadersText(editor.headersText),
         models: editor.models,
         setAsDefault: Boolean(editor.setAsDefault),
@@ -444,6 +486,27 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
                       onChange={e => update({ remoteSearch: e.target.value })}
                     />
                   </label>
+                  {remoteNonChatCount > 0 && (
+                    <button
+                      type="button"
+                      className={`dsh-filter-pill${editor.remoteHideNonChat ? ' is-active' : ''}`}
+                      aria-pressed={editor.remoteHideNonChat}
+                      title="隐藏 embedding / rerank / whisper / tts / 生图等非对话模型"
+                      onClick={() => update({ remoteHideNonChat: !editor.remoteHideNonChat })}
+                    >
+                      {editor.remoteHideNonChat ? `已过滤非对话 (${remoteNonChatCount})` : `过滤非对话 (${remoteNonChatCount})`}
+                    </button>
+                  )}
+                  {remoteFreeCount > 0 && (
+                    <button
+                      type="button"
+                      className={`dsh-filter-pill${editor.remoteOnlyFree ? ' is-active' : ''}`}
+                      aria-pressed={editor.remoteOnlyFree}
+                      onClick={() => update({ remoteOnlyFree: !editor.remoteOnlyFree })}
+                    >
+                      仅免费 ({remoteFreeCount})
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="dsh-btn-ghost"
@@ -506,6 +569,11 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
                 </button>
               </div>
             </div>
+            {editor.models.length > 60 && (
+              <div className="dsh-warn-tip">
+                当前保留了 {editor.models.length} 个模型，列表过长会拖慢 DSH 配置加载和模型选择速度，建议仅保留常用模型。
+              </div>
+            )}
 
             {editor.bulkOpen ? (
               <div className="dsh-bulk-box">
@@ -602,7 +670,7 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
           </div>
 
           <details className="dsh-advanced">
-            <summary>高级选项（默认上下文窗口 / 自定义请求头）</summary>
+            <summary>高级选项（默认上下文 / 请求头 / 协议兼容）</summary>
             <div className="dsh-form-grid dsh-advanced-grid">
               <label className="dsh-field">
                 <span>默认上下文窗口（tokens）</span>
@@ -624,6 +692,29 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
                   onChange={e => update({ defaultMaxTokens: e.target.value })}
                 />
               </label>
+              {editor.api === 'openai-completions' && (
+                <div className="dsh-field is-full">
+                  <span>OpenAI 兼容层参数</span>
+                  <div className="dsh-compat-checks">
+                    <label className="dsh-check-inline">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editor.disableStore)}
+                        onChange={e => update({ disableStore: e.target.checked })}
+                      />
+                      禁用 store 字段（兼容拒绝 unknown field &quot;store&quot; 的网关）
+                    </label>
+                    <label className="dsh-check-inline">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editor.disableDeveloperRole)}
+                        onChange={e => update({ disableDeveloperRole: e.target.checked })}
+                      />
+                      禁用 developer 角色（改用标准 system 角色）
+                    </label>
+                  </div>
+                </div>
+              )}
               <label className="dsh-field is-full">
                 <span>自定义 HTTP Headers（每行一项：Header-Name: value）</span>
                 <textarea

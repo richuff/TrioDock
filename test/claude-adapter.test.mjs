@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractClaudeTurnCost, runClaude } from '../desktop/adapters/claude.mjs';
+import { extractClaudeTurnCost, formatClaudeError, runClaude } from '../desktop/adapters/claude.mjs';
+import {
+  buildClaudeProviderEnv,
+  deleteClaudeProvider,
+  getClaudeProvidersSnapshot,
+  normalizeClaudeBaseUrl,
+  resolveActiveClaudeProvider,
+  saveClaudeProvider,
+  setActiveClaudeProvider,
+  testClaudeProviderConnection,
+} from '../desktop/claude-providers.mjs';
 
 test('runClaude supports local config without key and routes stdio tool approvals', async () => {
   let capturedArgs;
@@ -155,4 +165,167 @@ test('extractClaudeTurnCost extracts USD cost and tokens, and unhandled control_
     /已达到单轮最大工具步数上限（Max turns \(200\) exceeded）/,
   );
   assert.deepEqual(resumeCalled, { ok: true, transport: 'stream-json' });
+});
+
+test('extractClaudeTurnCost drops bogus cumulative total_cost_usd on zero-token and resumed turns', () => {
+  // Zero-token failed /compact turn must never record historical session total_cost_usd
+  assert.deepEqual(
+    extractClaudeTurnCost({
+      total_cost_usd: 3014.98893,
+      duration_ms: 334,
+      duration_api_ms: 0,
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      modelUsage: { 'claude-sonnet-4-5': {} },
+    }, { resumed: true }),
+    {
+      credits: null,
+      costUsd: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      durationApiMs: 0,
+      inputIncludesCache: false,
+      durationMs: 334,
+      model: 'claude-sonnet-4-5',
+    },
+  );
+
+  // Resumed turn with real tokens moves cumulative total_cost_usd to sessionCostUsd
+  assert.deepEqual(
+    extractClaudeTurnCost({
+      total_cost_usd: 12.34567,
+      duration_ms: 2100,
+      duration_api_ms: 1900,
+      usage: { input_tokens: 500, output_tokens: 120 },
+      modelUsage: { 'claude-sonnet-4-5': {} },
+    }, { resumed: true }),
+    {
+      credits: null,
+      costUsd: null,
+      sessionCostUsd: 12.34567,
+      inputTokens: 500,
+      outputTokens: 120,
+      cacheReadTokens: null,
+      durationApiMs: 1900,
+      inputIncludesCache: false,
+      durationMs: 2100,
+      model: 'claude-sonnet-4-5',
+    },
+  );
+});
+
+test('claude-providers CRUD, encryption masking, env injection, redaction, and connection probe', async () => {
+  const map = new Map();
+  const store = {
+    get: (k, d) => (map.has(k) ? map.get(k) : d),
+    set: (k, v) => map.set(k, v),
+  };
+  const secretBox = {
+    isAvailable: () => true,
+    encrypt: plain => `enc:${Buffer.from(plain, 'utf8').toString('base64')}`,
+    decrypt: cipher => Buffer.from(cipher.replace(/^enc:/, ''), 'base64').toString('utf8'),
+  };
+
+  assert.equal(normalizeClaudeBaseUrl('https://open.bigmodel.cn/api/anthropic///'), 'https://open.bigmodel.cn/api/anthropic');
+  assert.throws(() => normalizeClaudeBaseUrl('ftp://invalid.example'), /仅支持 http/);
+
+  const snap1 = saveClaudeProvider(store, secretBox, {
+    id: 'bigmodel',
+    displayName: '智谱 BigModel',
+    baseURL: 'https://open.bigmodel.cn/api/anthropic/',
+    authMode: 'auth_token',
+    apiKey: 'sk-zhipu-supersecret-99',
+    defaultModel: 'glm-5.1',
+    sonnetModel: 'glm-5.1',
+    haikuModel: 'glm-4.5-air',
+    models: [{ id: 'glm-5.1', name: 'GLM-5.1' }],
+    setActive: true,
+  });
+  assert.equal(snap1.activeId, 'bigmodel');
+  assert.equal(snap1.providers[0].apiKeyPreview, 'sk-***99');
+  assert.equal(JSON.stringify(snap1).includes('sk-zhipu-supersecret-99'), false);
+
+  // Edit without re-entering apiKey preserves existing encrypted token
+  const snap2 = saveClaudeProvider(store, secretBox, {
+    id: 'bigmodel',
+    displayName: '智谱 BigModel Pro',
+    baseURL: 'https://open.bigmodel.cn/api/anthropic',
+    authMode: 'auth_token',
+    defaultModel: 'glm-5.1',
+  });
+  assert.equal(snap2.providers[0].hasApiKey, true);
+  assert.equal(snap2.providers[0].apiKeyPreview, 'sk-***99');
+
+  const active = resolveActiveClaudeProvider(store, secretBox);
+  assert.equal(active.token, 'sk-zhipu-supersecret-99');
+  const injectedEnv = buildClaudeProviderEnv(active);
+  assert.equal(injectedEnv.ANTHROPIC_BASE_URL, 'https://open.bigmodel.cn/api/anthropic');
+  assert.equal(injectedEnv.ANTHROPIC_AUTH_TOKEN, 'sk-zhipu-supersecret-99');
+  assert.equal(injectedEnv.ANTHROPIC_MODEL, 'glm-5.1');
+  assert.equal(injectedEnv.ANTHROPIC_DEFAULT_SONNET_MODEL, 'glm-5.1');
+  assert.equal(injectedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL, 'glm-4.5-air');
+
+  // Verify runClaude injects provider env and redacts provider token on error
+  let capturedEnv = null;
+  await assert.rejects(
+    runClaude('claude.exe', { cwd: process.cwd(), prompt: 'hi', write: false }, {
+      claudeProvider: active,
+      launch: (_file, _args, opts) => {
+        capturedEnv = opts.env;
+        queueMicrotask(() => opts.onMessage({
+          type: 'result',
+          subtype: 'error_during_execution',
+          is_error: true,
+          errors: ['auth failed for sk-zhipu-supersecret-99'],
+        }));
+        return { done: Promise.resolve({ code: 1, signal: null, diagnostic: '' }), send() {}, end() {}, stop() {} };
+      },
+      stream: { claude() {} },
+      session() {},
+      output() {},
+      log() {},
+      cancel() {},
+    }, 'legacy-key-should-be-cleared'),
+    err => err.message.includes('[REDACTED]') && !err.message.includes('sk-zhipu-supersecret-99'),
+  );
+  assert.equal(capturedEnv.ANTHROPIC_BASE_URL, 'https://open.bigmodel.cn/api/anthropic');
+  assert.equal(capturedEnv.ANTHROPIC_AUTH_TOKEN, 'sk-zhipu-supersecret-99');
+  assert.equal(capturedEnv.ANTHROPIC_API_KEY, undefined);
+
+  // Connection test falls back from /v1/models (404) -> /models (200)
+  const seenUrls = [];
+  const probe = await testClaudeProviderConnection({
+    id: 'bigmodel',
+    baseURL: 'https://open.bigmodel.cn/api/anthropic',
+    authMode: 'auth_token',
+  }, {
+    store,
+    secretBox,
+    fetchImpl: async (url, init) => {
+      seenUrls.push({ url, auth: init.headers.Authorization });
+      if (url.endsWith('/v1/models')) return new Response('not found', { status: 404 });
+      return new Response(JSON.stringify({ data: [{ id: 'glm-5.1', display_name: 'GLM 5.1' }] }), { status: 200 });
+    },
+  });
+  assert.equal(probe.ok, true);
+  assert.equal(seenUrls.length, 2);
+  assert.equal(seenUrls[0].auth, 'Bearer sk-zhipu-supersecret-99');
+  assert.equal(probe.models[0].id, 'glm-5.1');
+
+  // Switching to default clears activeId; deleting active clears activeId
+  const snapDefault = setActiveClaudeProvider(store, secretBox, '');
+  assert.equal(snapDefault.activeId, '');
+  assert.equal(getClaudeProvidersSnapshot(store, secretBox).providers[0].isActive, false);
+  setActiveClaudeProvider(store, secretBox, 'bigmodel');
+  const snapDeleted = deleteClaudeProvider(store, secretBox, 'bigmodel');
+  assert.equal(snapDeleted.activeId, '');
+  assert.equal(snapDeleted.providers.length, 0);
+
+  // Friendly Chinese actionable error hints
+  assert.match(formatClaudeError('Error during compaction: Not logged in · Please run /login'), /供应商/);
+  assert.match(formatClaudeError('401 authentication_error'), /Bearer \/ x-api-key/);
+  assert.match(formatClaudeError('429 rate_limit_exceeded'), /速率限制/);
+  assert.match(formatClaudeError('model_not_found: foo'), /映射/);
+  assert.match(formatClaudeError('fetch failed', { hasActiveProvider: true }), /Base URL/);
 });
