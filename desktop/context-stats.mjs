@@ -1185,10 +1185,23 @@ function collectClaude(homeDir, targetSessionId, cutoffMs = 0) {
 }
 
 /* ── 3. Codex JSONL parser ── */
-function collectCodex(homeDir, targetSessionId, cutoffMs = 0) {
-  const root = path.join(homeDir, '.codex', 'sessions');
-  if (!existsSync(root)) return [];
-  const files = collectJsonlPaths(root, 5, 120);
+function collectCodex(homeDir, targetSessionId, cutoffMs = 0, extraCodexDirs = []) {
+  const roots = [...new Set([
+    path.join(homeDir, '.codex', 'sessions'),
+    ...(Array.isArray(extraCodexDirs) ? extraCodexDirs : []),
+  ].filter(Boolean))];
+  const files = [];
+  const seenPaths = new Set();
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    for (const f of collectJsonlPaths(root, 5, 120)) {
+      const key = path.resolve(f.path).toLowerCase();
+      if (seenPaths.has(key)) continue;
+      seenPaths.add(key);
+      files.push(f);
+    }
+  }
+  if (!files.length) return [];
   const sessions = [];
   for (const f of files) {
     const meta = fileMeta(f.path);
@@ -1252,8 +1265,9 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0) {
         const txt = p.content.map(c => c?.text || '').join(' ').trim();
         if (txt) {
           if (p.role === 'user') {
-            if (!title) title = txt.replace(/\s+/g, ' ').slice(0, 90);
-            const bucket = INJECTED_RE.test(txt) ? 'injected' : 'userMsg';
+            const isInjected = INJECTED_RE.test(txt);
+            if (!title && !isInjected) title = txt.replace(/\s+/g, ' ').slice(0, 90);
+            const bucket = isInjected ? 'injected' : 'userMsg';
             ctxParts[bucket] = (ctxParts[bucket] || 0) + txt.length;
             ctxItems[bucket] = (ctxItems[bucket] || 0) + 1;
           } else {
@@ -1420,8 +1434,9 @@ function collectCodex(homeDir, targetSessionId, cutoffMs = 0) {
     const billedIn = Math.max(0, totalIn - totalCached);
     const estCost = calcTokenCost(billedIn, totalCached, totalOut, model, lastCtxT || billedIn);
     const timing = computeActiveTimeFromSeq(timeSeq);
-    const shortId = id.slice(0, 8);
-    const displayTitle = title || id.slice(0, 12);
+    const uuidMatch = id.match(/([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    const shortId = uuidMatch ? uuidMatch[1] : id.slice(0, 8);
+    const displayTitle = title || shortId;
     const toolTotal = Object.values(toolCalls).reduce((a, b) => a + b, 0);
 
     const s = {
@@ -2384,7 +2399,10 @@ export function collectContextStats(options = {}) {
   const force = Boolean(options.force);
   const compact = Boolean(options.compact);
 
-  const cacheKey = `${homeDir}:${days}:${engineFilter}:${sessionId}`;
+  const extraCodexDirs = Array.isArray(options.codexSessionsDirs)
+    ? options.codexSessionsDirs
+    : (options.codexProfile ? [path.join(options.codexProfile, 'sessions')] : []);
+  const cacheKey = `${homeDir}:${days}:${engineFilter}:${sessionId}:${extraCodexDirs.join('|')}`;
   const cached = aggregateCache.get(cacheKey);
   // Single-session detail reads 1 file (already guarded by mtimeMs:size sessionCache),
   // so keep TTL short (2s) for live active sessions while keeping full overview at 60s.
@@ -2400,7 +2418,7 @@ export function collectContextStats(options = {}) {
   let allSessions = [];
   if (engineFilter === 'all' || engineFilter === 'antigravity') allSessions.push(...collectAntigravity(homeDir, sessionId, cutoffMs));
   if (engineFilter === 'all' || engineFilter === 'claude') allSessions.push(...collectClaude(homeDir, sessionId, cutoffMs));
-  if (engineFilter === 'all' || engineFilter === 'codex') allSessions.push(...collectCodex(homeDir, sessionId, cutoffMs));
+  if (engineFilter === 'all' || engineFilter === 'codex') allSessions.push(...collectCodex(homeDir, sessionId, cutoffMs, extraCodexDirs));
   if (engineFilter === 'all' || engineFilter === 'opencode') allSessions.push(...collectOpenCode(homeDir, sessionId, cutoffMs));
   if (engineFilter === 'all' || engineFilter === 'codebuddy') allSessions.push(...collectCodeBuddy(homeDir, sessionId, cutoffMs));
   if (engineFilter === 'all' || engineFilter === 'deepseek') allSessions.push(...collectDeepSeek(homeDir, sessionId, cutoffMs, options.env || null));

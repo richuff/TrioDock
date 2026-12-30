@@ -2070,14 +2070,76 @@ body.resizing iframe, body.resizing webview { pointer-events: none !important; }
   border: 1px solid var(--line);
   background: var(--canvas);
 }
+.directory-card.directory-card-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  min-width: 0;
+}
 .directory-card-head {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13px;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  font-size: 12.5px;
   color: var(--ink);
 }
+.directory-card-head strong {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .directory-card-head svg { color: var(--accent); flex-shrink: 0; }
+.directory-path-inline {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  user-select: text;
+}
+.directory-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.directory-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.directory-icon-btn:hover {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+.directory-icon-btn.is-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+.directory-icon-btn.is-primary:hover {
+  filter: brightness(1.06);
+  color: #fff;
+  background: var(--accent);
+}
 .directory-path-box {
   padding: 6px 8px;
   border-radius: 7px;
@@ -2134,11 +2196,46 @@ body.resizing iframe, body.resizing webview { pointer-events: none !important; }
 .directory-file-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
+}
+.directory-tree-group,
+.directory-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.directory-tree-dir {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 5px 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.directory-tree-dir:hover {
+  background: var(--hover);
+}
+.directory-tree-dir .tree-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.directory-tree-dir .tree-folder-icon {
+  flex-shrink: 0;
+  color: color-mix(in srgb, #eab308 82%, var(--ink));
+}
+.directory-tree-file {
+  gap: 6px;
 }
 .directory-file-row {
   display: flex;

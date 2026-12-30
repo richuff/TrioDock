@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign, BarChart3, ChevronDown, ChevronRight, Code2, Copy, Download, FileDiff, FileText,
-  FolderOpen, GitBranch, Globe, Image as ImageIcon, MessageSquareQuote, RefreshCw, Search, Sparkles, Terminal, X,
+  Folder, FolderOpen, GitBranch, Globe, Image as ImageIcon, MessageSquareQuote, RefreshCw, Search, Sparkles, Terminal, X,
 } from 'lucide-react';
 import { createTwoFilesPatch, formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
@@ -163,14 +163,57 @@ export function ChangeSummary({ files, showChanges, onPreviewFile }) {
   </section>;
 }
 
+const explorerCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+
+function buildFileTree(files) {
+  const root = { type: 'dir', name: '', path: '', dirs: new Map(), files: [] };
+  for (const item of files) {
+    const raw = String(item?.path || '').replaceAll('\\', '/').replace(/^\/+/, '');
+    if (!raw) continue;
+    const parts = raw.split('/').filter(Boolean);
+    let node = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      if (!node.dirs.has(seg)) {
+        const dirPath = parts.slice(0, i + 1).join('/');
+        node.dirs.set(seg, { type: 'dir', name: seg, path: dirPath, dirs: new Map(), files: [] });
+      }
+      node = node.dirs.get(seg);
+    }
+    node.files.push({ type: 'file', name: parts[parts.length - 1], path: raw });
+  }
+  const finalize = node => {
+    const dirs = [...node.dirs.values()]
+      .sort((a, b) => explorerCollator.compare(a.name, b.name))
+      .map(d => ({ type: 'dir', name: d.name, path: d.path, children: finalize(d) }));
+    const fileNodes = node.files
+      .sort((a, b) => explorerCollator.compare(a.name, b.name));
+    return [...dirs, ...fileNodes];
+  };
+  return finalize(root);
+}
+
 function WorkspaceDirectoryPane({ visible, directoryProps }) {
   const workspace = directoryProps?.workspace;
   const [query, setQuery] = useState('');
   const [files, setFiles] = useState([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
+  const [expandedDirs, setExpandedDirs] = useState(() => new Set());
   const [gitStatus, setGitStatus] = useState(null);
   const [loadingGit, setLoadingGit] = useState(false);
   const [gitOpen, setGitOpen] = useState(true);
+
+  const fileTree = useMemo(() => buildFileTree(files), [files]);
+  const isSearching = Boolean(query.trim());
+
+  const toggleDir = dirPath => {
+    setExpandedDirs(prev => {
+      const next = new Set(prev);
+      if (next.has(dirPath)) next.delete(dirPath);
+      else next.add(dirPath);
+      return next;
+    });
+  };
 
   const refreshGit = () => {
     if (!workspace?.id || !api.gitWorkspaceStatus) return;
@@ -184,6 +227,7 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
   useEffect(() => {
     setQuery('');
     setFiles([]);
+    setExpandedDirs(new Set());
     setLoadingFiles(false);
     setGitStatus(null);
     setLoadingGit(false);
@@ -249,25 +293,22 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
     <div className="sidebar-pane-body directory-sidebar-pane" role="region" aria-label="项目目录与文件">
       {workspace?.path ? (
         <>
-          <div className="directory-card">
-            <div className="directory-card-head">
-              <FolderOpen size={15} aria-hidden="true" />
+          <div className="directory-card directory-card-inline">
+            <div className="directory-card-head" title={workspace.path}>
+              <FolderOpen size={14} aria-hidden="true" />
               <strong>{workspace.name || '当前项目'}</strong>
+              <span className="directory-path-inline">{workspace.path}</span>
             </div>
-            <div className="directory-path-box" title={workspace.path}>{workspace.path}</div>
-            <div className="directory-quick-actions">
-              <button type="button" className="button primary" onClick={() => directoryProps.onOpenFolder?.()}>
-                <FolderOpen size={14} aria-hidden="true" />
-                <span>打开本地目录</span>
+            <div className="directory-inline-actions">
+              <button type="button" className="directory-icon-btn is-primary" title="打开本地目录" aria-label="打开本地目录" onClick={() => directoryProps.onOpenFolder?.()}>
+                <FolderOpen size={13} aria-hidden="true" />
               </button>
-              <button type="button" className="button" onClick={() => directoryProps.onCopyPath?.()}>
+              <button type="button" className="directory-icon-btn" title={`复制路径：${workspace.path}`} aria-label="复制路径" onClick={() => directoryProps.onCopyPath?.()}>
                 <Copy size={13} aria-hidden="true" />
-                <span>复制路径</span>
               </button>
               {directoryProps.canExport && (
-                <button type="button" className="button" onClick={() => directoryProps.onExportMarkdown?.()}>
+                <button type="button" className="directory-icon-btn" title="导出对话 Markdown" aria-label="导出对话 Markdown" onClick={() => directoryProps.onExportMarkdown?.()}>
                   <Download size={13} aria-hidden="true" />
-                  <span>导出对话</span>
                 </button>
               )}
             </div>
@@ -341,27 +382,56 @@ function WorkspaceDirectoryPane({ visible, directoryProps }) {
                 aria-label="筛选项目文件"
               />
             </div>
-            <div className="directory-file-list">
+            <div className="directory-file-list directory-tree-list" role="tree" aria-label="项目文件树">
               {loadingFiles && <p className="muted small-text directory-empty">正在读取项目文件…</p>}
               {!loadingFiles && files.length === 0 && (
                 <p className="muted small-text directory-empty">{query ? '未找到匹配的文件。' : '当前目录暂无可预览文件。'}</p>
               )}
-              {!loadingFiles && files.map(item => (
-                <div key={item.path} className="directory-file-wrap">
-                  <button
-                    type="button"
-                    className="directory-file-row"
-                    title={`预览 ${item.path}`}
-                    onClick={() => directoryProps.onOpenFile?.(item.path)}
-                  >
-                    {getFileIcon(item.path, 13)}
-                    <span className="directory-file-path">{item.path}</span>
-                  </button>
-                  <button type="button" className="directory-at-btn" title={`引用 @${item.path} 到输入框`} onClick={() => mentionFile(item.path)}>
-                    <AtSign size={11} />
-                  </button>
-                </div>
-              ))}
+              {!loadingFiles && (() => {
+                const renderNodes = (nodes, depth = 0) => nodes.map(node => {
+                  if (node.type === 'dir') {
+                    const expanded = isSearching || expandedDirs.has(node.path);
+                    return (
+                      <div key={`dir:${node.path}`} className="directory-tree-group" role="treeitem" aria-expanded={expanded}>
+                        <button
+                          type="button"
+                          className="directory-file-row directory-tree-dir"
+                          style={{ paddingLeft: `${6 + depth * 14}px` }}
+                          title={node.path}
+                          onClick={() => toggleDir(node.path)}
+                        >
+                          {expanded ? <ChevronDown size={12} className="tree-chevron" /> : <ChevronRight size={12} className="tree-chevron" />}
+                          {expanded ? <FolderOpen size={13} className="tree-folder-icon" /> : <Folder size={13} className="tree-folder-icon" />}
+                          <span className="directory-file-path">{node.name}</span>
+                        </button>
+                        {expanded && node.children.length > 0 && (
+                          <div className="directory-tree-children" role="group">
+                            {renderNodes(node.children, depth + 1)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={node.path} className="directory-file-wrap" role="treeitem">
+                      <button
+                        type="button"
+                        className="directory-file-row directory-tree-file"
+                        style={{ paddingLeft: `${22 + depth * 14}px` }}
+                        title={`预览 ${node.path}`}
+                        onClick={() => directoryProps.onOpenFile?.(node.path)}
+                      >
+                        {getFileIcon(node.path, 13)}
+                        <span className="directory-file-path">{node.name}</span>
+                      </button>
+                      <button type="button" className="directory-at-btn" title={`引用 @${node.path} 到输入框`} onClick={() => mentionFile(node.path)}>
+                        <AtSign size={11} />
+                      </button>
+                    </div>
+                  );
+                });
+                return renderNodes(fileTree, 0);
+              })()}
             </div>
           </div>
         </>
@@ -573,10 +643,6 @@ export function ConversationChanges({
         {!loading && !selected && (
           <div className="sidebar-empty-hint">
             <p>当前暂无可显示的文件变更或预览。</p>
-            <button type="button" className="button" style={{ marginTop: 10 }} onClick={() => onSectionChange?.('directory')}>
-              <FolderOpen size={13} aria-hidden="true" />
-              <span>前往目录浏览文件</span>
-            </button>
           </div>
         )}
 

@@ -689,6 +689,7 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
   const [sess, setSess] = useState(null);
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   const hostRef = useRef(null);
   const contentRef = useRef(null);
@@ -714,12 +715,28 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
   const fetchSide = useCallback(async (force = false, silent = false) => {
     if (!visible) return;
     const reqId = ++reqRef.current;
-    if (!silent) setLoading(true);
+    if (!silent) {
+      setLoading(true);
+      setLoadError('');
+    }
+    const withTimeout = promise => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('读取会话统计超时')), 15_000);
+      promise.then(
+        val => { clearTimeout(timer); resolve(val); },
+        err => { clearTimeout(timer); reject(err); },
+      );
+    });
     try {
+      let detailErr = null;
       const detailRes = sessionId
-        ? await api.contextStats({ engine: engine || 'all', sessionId, force }).catch(() => null)
+        ? await withTimeout(api.contextStats({ engine: engine || 'all', sessionId, force })).catch(err => {
+          detailErr = err;
+          return null;
+        })
         : null;
       if (reqId !== reqRef.current) return;
+      if (detailErr && !silent) setLoadError(detailErr?.message || '读取会话统计失败');
+      else if (sessionId && !detailErr) setLoadError('');
       const nextSess = detailRes?.session || null;
       if (nextSess && sessionId) {
         cacheRef.current.set(sessionId, nextSess);
@@ -730,12 +747,18 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
         else setSess(prev => (prev && prev.engine === engine && (prev.id === sessionId || prev.shortId === String(sessionId).slice(0, 8)) ? prev : null));
       } else {
         setSess(null);
-        const ovRes = await api.contextStats({ days: 0, engine: engine || 'all', compact: true, force }).catch(() => null);
+        const ovRes = await withTimeout(api.contextStats({ days: 0, engine: engine || 'all', compact: true, force })).catch(err => {
+          if (!silent) setLoadError(err?.message || '读取上下文总览失败');
+          return null;
+        });
         if (reqId !== reqRef.current) return;
-        if (ovRes) setOverview(ovRes);
+        if (ovRes) {
+          setLoadError('');
+          setOverview(ovRes);
+        }
       }
     } finally {
-      if (reqId === reqRef.current && !silent) setLoading(false);
+      if (reqId === reqRef.current) setLoading(false);
     }
   }, [visible, engine, sessionId]);
 
@@ -775,6 +798,10 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
       el.innerHTML = '<div class="agy-empty">加载中…</div>';
       return;
     }
+    if (loadError && !sess && !overview) {
+      el.innerHTML = `<div class="agy-empty">${esc(loadError)}<div style="margin-top:10px"><button type="button" class="agy-sd-btn" data-sd-refresh>重新加载</button></div></div>`;
+      return;
+    }
     const rev = `${VER}|${engine}|${sessionId || 'new'}|${prefs.winSize}|${stateRef.current.heatMetric}|${
       sess
         ? [sess.tokens?.total || 0, sess.tokens?.requests || 0, sess.steps || 0, sess.toolTotal || 0,
@@ -795,7 +822,7 @@ export function ContextSidebarPane({ visible, engine, sessionId, busy = false, o
     revRef.current = rev;
     applyI18nToRoot(el);
     if (hostRef.current) hostRef.current.scrollTop = scrollTop;
-  }, [loading, sess, overview, engine, sessionId, prefs.winSize, onPreviewFile]);
+  }, [loading, loadError, sess, overview, engine, sessionId, prefs.winSize, onPreviewFile]);
 
   useEffect(() => {
     paintSideContent(false);

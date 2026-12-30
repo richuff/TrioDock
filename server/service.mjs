@@ -1540,7 +1540,10 @@ export function createTrioDockService({
     // Multi-agent balance & quota RPCs
     balances: options => balanceService.getAll({ force: Boolean(options?.force) }),
     balance: (agent, force) => balanceService.getOne(agentId.parse(agent), { force: Boolean(force) }),
-    contextStats: options => collectContextStatsAsync(options && typeof options === 'object' ? options : {}),
+    contextStats: options => collectContextStatsAsync({
+      ...(options && typeof options === 'object' ? options : {}),
+      ...(codexProfile ? { codexProfile } : {}),
+    }),
     // Multi-agent Progress Hub RPCs
     hubSnapshot: workspaceFilter => hub.snapshot(workspaceFilter),
     hubCheckin: input => hub.checkin({ agent: 'user' }, input),

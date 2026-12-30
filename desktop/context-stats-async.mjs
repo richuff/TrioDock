@@ -51,6 +51,7 @@ export function collectContextStatsAsync(options = {}) {
     s: String(safeOpts.sessionId || '').trim(),
     c: Boolean(safeOpts.compact),
     f: Boolean(safeOpts.force),
+    cp: String(safeOpts.codexProfile || ''),
   });
   if (!safeOpts.force && inFlight.has(dedupKey)) return inFlight.get(dedupKey);
 

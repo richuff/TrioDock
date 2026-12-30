@@ -999,7 +999,7 @@ function AgentWorkspace({ agent, snapshot, view, change, perform, openSettings, 
   }, [turns]);
   const importedId = turns[0]?.importedFrom || (!job && view.taskId);
   const native = snapshot.nativeChats.find(item => item.id === importedId && item.agent === agent);
-  const activeContextSessionId = native?.sessionId || native?.id || latestTurnSessionId || job?.id || '';
+  const activeContextSessionId = latestTurnSessionId || native?.sessionId || native?.id || job?.id || '';
   const { blocks, error: timelineError } = useTimeline(threadId);
   const blocksByTurn = useMemo(() => Map.groupBy(blocks, block => block.turnId), [blocks]);
   const localChanges = useMemo(
