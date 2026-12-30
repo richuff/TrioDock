@@ -1580,7 +1580,7 @@ export function createTrioDockService({
     extensionReadSkill: skillPath => extensionsHub.readSkill(z.string().min(1).max(1024).parse(skillPath)),
     extensionSyncMcp: input => extensionsHub.syncMcp(z.object({
       name: z.string().min(1).max(120),
-      clients: z.array(z.enum(['claude', 'codex', 'opencode', 'codebuddy'])).min(1),
+      clients: z.array(z.enum(['antigravity', 'claude', 'codex', 'opencode', 'codebuddy'])).min(1),
     }).parse(input)),
     obsidianList: (relPath = '') => extensionsHub.obsidianList(String(relPath || '').slice(0, 512)),
     obsidianSearch: query => extensionsHub.obsidianSearch(z.string().max(200).parse(query ?? '')),

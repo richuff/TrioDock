@@ -33,6 +33,11 @@ const CLI_CLIENTS = [
   ['codebuddy', 'CodeBuddy'],
 ];
 
+const ALL_MCP_CLIENTS = [
+  ['antigravity', 'Antigravity'],
+  ...CLI_CLIENTS,
+];
+
 const SOURCE_LABELS = {
   all: '全部',
   triodock: 'TrioDock',
@@ -360,7 +365,7 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
               </thead>
               <tbody>
                 {mcpList.map(item => {
-                  const missing = CLI_CLIENTS.filter(([k]) => !item.clients?.[k]).map(([k]) => k);
+                  const missing = ALL_MCP_CLIENTS.filter(([k]) => !item.clients?.[k]).map(([k]) => k);
                   return (
                     <tr key={item.name}>
                       <td>
@@ -387,7 +392,7 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
                           <button
                             type="button"
                             className="ext-sync-btn"
-                            title="同步到缺失的 CLI 客户端（Claude / Codex / OpenCode / CodeBuddy）"
+                            title="同步到缺失的客户端（Antigravity / Claude / Codex / OpenCode / CodeBuddy）"
                             disabled={syncing === item.name}
                             onClick={() => handleSyncMcp(item.name, missing)}
                           >

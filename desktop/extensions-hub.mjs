@@ -684,7 +684,7 @@ export function createExtensionsHub({ homeDir = homedir(), dataDir = '', vaultPa
     const serverName = String(name || '').trim();
     if (!serverName) throw new Error('缺少 MCP 服务名称');
     const targetClients = Array.isArray(clients)
-      ? clients.filter(c => ['claude', 'codex', 'opencode', 'codebuddy'].includes(c))
+      ? clients.filter(c => ['antigravity', 'claude', 'codex', 'opencode', 'codebuddy'].includes(c))
       : [];
     if (targetClients.length === 0) throw new Error('请选择要同步的目标客户端');
 
@@ -696,7 +696,15 @@ export function createExtensionsHub({ homeDir = homedir(), dataDir = '', vaultPa
 
     const updated = [];
     for (const client of targetClients) {
-      if (client === 'claude') {
+      if (client === 'antigravity') {
+        const doc = readJsonSafe(paths.antigravityMcp, {}) || {};
+        doc.mcpServers = doc.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : {};
+        doc.mcpServers[serverName] = def.url
+          ? { serverUrl: def.url, ...(Object.keys(def.env || {}).length ? { env: def.env } : {}) }
+          : { command: def.command, args: def.args || [], ...(Object.keys(def.env || {}).length ? { env: def.env } : {}) };
+        writeJsonAtomic(paths.antigravityMcp, doc);
+        updated.push('antigravity');
+      } else if (client === 'claude') {
         const doc = readJsonSafe(paths.claude, {}) || {};
         doc.mcpServers = doc.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : {};
         doc.mcpServers[serverName] = def.url

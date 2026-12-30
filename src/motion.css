@@ -154,27 +154,24 @@ body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agen
 }
 
 .chat-conversation-row .chat-row-actions {
-  transform: translate(5px, -50%);
-  transition:
-    opacity 150ms var(--ease-out-expo),
-    transform 170ms var(--ease-out-expo);
+  transform: translateY(-50%);
+  transition: opacity 140ms var(--ease-out-expo);
 }
 .chat-conversation-row:hover .chat-row-actions,
 .chat-conversation-row:focus-within .chat-row-actions {
-  transform: translate(0, -50%);
+  transform: translateY(-50%);
 }
 
 .chat-project-heading > .chat-row-action {
-  transform: translate(4px, -50%);
+  transform: translateY(-50%);
   transition:
-    opacity 150ms var(--ease-out-expo),
-    transform 170ms var(--ease-out-expo),
+    opacity 140ms var(--ease-out-expo),
     background-color 130ms ease,
     color 130ms ease;
 }
 .chat-project-heading:hover > .chat-row-action,
 .chat-project-heading:focus-within > .chat-row-action {
-  transform: translate(0, -50%);
+  transform: translateY(-50%);
 }
 
 .chat-conversation-row .chat-row-actions .chat-row-action,
@@ -184,6 +181,9 @@ body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agen
 .chat-conversation-row .chat-row-actions .chat-row-action:active,
 .icon-button:active:not(:disabled) {
   transform: scale(0.91);
+}
+.chat-project-heading > .chat-row-action:active:not(:disabled) {
+  transform: translateY(-50%) scale(0.91);
 }
 
 .sidebar-search-always {

@@ -195,7 +195,7 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
   }
 
   function newChat(workspaceId) {
-    choose({ workspaceId, taskId: null });
+    choose({ workspaceId, taskId: null, changePreview: null });
     requestAnimationFrame(() => document.querySelector('.agent-composer textarea')?.focus());
   }
 
@@ -315,7 +315,8 @@ export function ConversationSidebar({ agent, snapshot, projectId, selectedId, qu
           {items.length > 0 && <small className="chat-project-count">{items.length}</small>}
         </button>
         <button type="button" className="icon-button tiny chat-row-action" title="在此项目新建对话" aria-label={'在 ' + item.name + ' 新建对话'}
-          onClick={() => {
+          onClick={event => {
+            event.stopPropagation();
             setFolds(previous => {
               const next = { ...previous, [item.id]: true };
               try { localStorage.setItem('triodock:sidebar-folds', JSON.stringify(next)); } catch {}

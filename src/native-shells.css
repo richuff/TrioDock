@@ -910,6 +910,8 @@ main,
   right: 4px;
   top: 50%;
   transform: translateY(-50%);
+  z-index: 2;
+  pointer-events: auto;
   background: transparent;
   border: 0;
   box-shadow: none;
@@ -919,8 +921,8 @@ main,
   transition: opacity 120ms ease;
 }
 .chat-project-heading > .chat-row-action {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   color: var(--muted);
 }
 .chat-project-heading > .chat-row-action:hover,
