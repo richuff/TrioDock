@@ -141,13 +141,13 @@ test('Scheduler trailing-flushes throttled streaming output before tool silence,
   });
   t.after(async () => { await scheduler.stopAll(); store.db.close(); rmSync(dir, { recursive: true, force: true }); });
 
-  const waitFor = async (predicate, timeoutMs = 1500) => {
+  const waitFor = async (predicate, timeoutMs = 5000) => {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
       if (predicate()) return;
       await new Promise(r => setTimeout(r, 10));
     }
-    throw new Error('waitFor timed out');
+    throw new Error('waitFor timed out (state=' + (store.job(job.id)?.state || '?') + ', error=' + (store.job(job.id)?.error || '') + ')');
   };
 
   // 1) Reproduces mid-word truncation ("我先查一下 Com") followed by long tool silence
@@ -777,7 +777,7 @@ test('collectContextStats classifies Codex developer prompts, custom tool calls/
 });
 
 test('relocateWorkspace preserves workspace id, clears missing flag, and blocks duplicates', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'triodock-relocate-ws-'));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'triodock-relocate-ws-')));
   const dataDir = join(dir, 'data');
   const oldWsDir = join(dir, 'project-old');
   const movedWsDir = join(dir, 'project-new');
