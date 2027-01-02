@@ -164,13 +164,17 @@ test('HTTP server decouples web API, preview sandbox, auth, origin protection, a
   }).then(r => r.json());
   assert.equal(hubRes.value.tasks.length, 1);
 
-  // Direct Hub REST check-in
+  // Direct Hub REST check-in ignores spoofed client identity and forces principal = 'user'
   const checkinRes = await fetch(`${server.url}/api/hub/agent_checkin`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-triodock-token': token },
     body: JSON.stringify({ client: 'claude', name: 'Claude Desktop', currentAction: 'Reviewing PR' }),
   }).then(r => r.json());
-  assert.equal(checkinRes.value.client, 'claude');
+  assert.equal(checkinRes.value.client, 'user');
+
+  // Query-string token is rejected on /api/events
+  const badEvents = await fetch(`${server.url}/api/events?token=${token}`);
+  assert.equal(badEvents.status, 401);
 
   // Preview endpoint renders sandboxed HTML with CSP
   const previewRes = await fetch(`${server.url}/api/invoke`, {

@@ -1058,19 +1058,6 @@ export class ProgressHub {
             SET handoff_to = ?, current_action = ?, updated_at = ?
             WHERE id = ?
           `).run(nextHandoff, nextCurrentAction, now, targetTaskId);
-          const lastChildReport = this.store.db.prepare('SELECT message FROM hub_reports WHERE task_id = ? ORDER BY seq DESC LIMIT 1').get(targetTaskId);
-          const isNoisyStreamTick = eventLabel === '流式输出更新';
-          if (!isNoisyStreamTick && (!lastChildReport || lastChildReport.message !== childAction)) {
-            this.addReport({
-              taskId: targetTaskId,
-              agentId,
-              client,
-              agentName,
-              kind: meta.kind === 'done' ? 'progress' : meta.kind,
-              message: childAction,
-              progress: parentHubTask.progress,
-            });
-          }
           return;
         }
 
@@ -1122,29 +1109,9 @@ export class ProgressHub {
           );
         }
 
-        // Always record a progress report when the task is new, status/progress changed, or a fresh action/summary arrived.
-        const msg = summaryText && (meta.taskStatus === 'failed' || meta.taskStatus === 'blocked')
-          ? `${meta.text} — ${summaryText.slice(0, 160)}`
-          : (eventLabel && existingTask && existingTask.status === meta.taskStatus ? `${eventLabel}`.slice(0, 300) : meta.text);
-        const lastReport = existingTask
-          ? this.store.db.prepare('SELECT kind, message, progress FROM hub_reports WHERE task_id = ? ORDER BY seq DESC LIMIT 1').get(targetTaskId)
-          : null;
-        const isNoisyStreamTick = eventLabel === '流式输出更新';
-        const shouldRecord = !existingTask
-          || existingTask.status !== nextStatus
-          || existingTask.progress !== nextProgress
-          || (!isNoisyStreamTick && msg && (!lastReport || lastReport.message !== msg.slice(0, 400)));
-        if (shouldRecord) {
-          this.addReport({
-            taskId: targetTaskId,
-            agentId,
-            client,
-            agentName,
-            kind: meta.kind,
-            message: msg.slice(0, 400),
-            progress: nextProgress,
-          });
-        }
+        // Do NOT auto-inject synthetic lifecycle reports into hub_reports.
+        // ProgressBoard reports should only come from explicit AI calls (report_progress / finish_task / claim_task / checkin)
+        // or user actions on the board; syncJob only updates hub_tasks and hub_agents status.
       });
     } catch {
       // Never let Hub sync interrupt scheduler execution

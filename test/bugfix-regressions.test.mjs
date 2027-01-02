@@ -887,3 +887,91 @@ test('collectContextStats classifies CodeBuddy cb_summary as injected and uses m
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('resolveAcpApprovalDetails merges cached session/update toolCall instead of showing empty {}', async () => {
+  const { resolveAcpApprovalDetails } = await import('../desktop/adapters/acp-approval.mjs');
+  const tools = new Map([
+    ['call-1', {
+      toolCallId: 'call-1',
+      kind: 'execute',
+      title: 'pwsh',
+      rawInput: {
+        command: 'powershell -File ocr.ps1',
+        justification: '用系统 OCR 读取截图',
+      },
+    }],
+  ]);
+  const res = resolveAcpApprovalDetails({ toolCallId: 'call-1' }, tools);
+  assert.equal(res.kind, 'execute');
+  assert.equal(res.itemId, 'call-1');
+  assert.equal(res.command, 'powershell -File ocr.ps1');
+  assert.equal(res.reason, '用系统 OCR 读取截图');
+});
+
+test('mergeToolCallUpdate preserves prior metadata and formatToolOutputText caps oversized output', async () => {
+  const { mergeToolCallUpdate, formatToolOutputText } = await import('../desktop/adapters/acp-approval.mjs');
+  const merged = mergeToolCallUpdate(
+    { toolCallId: 'c1', title: 'bash', kind: 'execute', rawInput: { cmd: 'ls' }, locations: [{ path: 'a.txt' }] },
+    { toolCallId: 'c1', title: '', rawInput: {}, locations: [], status: 'completed', rawOutput: 'ok' },
+  );
+  assert.equal(merged.title, 'bash');
+  assert.deepEqual(merged.rawInput, { cmd: 'ls' });
+  assert.deepEqual(merged.locations, [{ path: 'a.txt' }]);
+  assert.equal(merged.status, 'completed');
+  assert.equal(merged.rawOutput, 'ok');
+
+  const big = 'x'.repeat(20000);
+  const capped = formatToolOutputText({ rawOutput: big }, 1000);
+  assert.ok(capped.length < 1100);
+  assert.match(capped, /truncated 19000 chars/);
+});
+
+test('PromptQueueManager.pauseAllPending pauses every pending item in the queue', async () => {
+  const { PromptQueueManager } = await import('../desktop/prompt-queue.mjs');
+  const store = new Store(':memory:');
+  try {
+    const pq = new PromptQueueManager(store);
+    const a = pq.enqueue({ agent: 'codex', sessionKey: 's1', prompt: 'first' });
+    const b = pq.enqueue({ agent: 'codex', sessionKey: 's1', prompt: 'second' });
+    pq.pauseAllPending(a.queueKey, 'failed');
+    const items = pq.list(a.queueKey);
+    assert.equal(items.length, 2);
+    assert.equal(items[0].id, a.id);
+    assert.equal(items[0].status, 'paused');
+    assert.equal(items[1].id, b.id);
+    assert.equal(items[1].status, 'paused');
+  } finally {
+    store.db.close();
+  }
+});
+
+test('service.openPath blocks UNC paths and paths outside authorized workspaces', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'td-openpath-'));
+  const ws = join(root, 'ws');
+  const inside = join(ws, 'ok.txt');
+  const outside = join(root, 'secret.txt');
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(inside, 'ok', 'utf8');
+  writeFileSync(outside, 'secret', 'utf8');
+  const opened = [];
+  const svc = createTrioDockService({
+    dataDir: join(root, 'data'),
+    autoDiscover: false,
+    env: { ...process.env, TRIODOCK_NATIVE_HISTORY_HOME: root },
+    platform: {
+      openPath: async p => { opened.push(p); return ''; },
+      showItemInFolder: p => { opened.push(p); },
+    },
+  });
+  await svc.start();
+  try {
+    await svc.invoke('pickWorkspace', undefined, ws);
+    assert.equal(await svc.invoke('openPath', '\\\\evil-server\\share\\file.txt'), false);
+    assert.equal(await svc.invoke('openPath', outside), false);
+    assert.equal(await svc.invoke('openPath', inside), true);
+    assert.equal(opened.length, 1);
+  } finally {
+    await svc.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -316,12 +316,14 @@ function SessionDetailModal({ engine, sessionId, summary, winSize, snapshot, onO
 /* ==========================================================================
    1. Full Context Overview Page (上下文总览)
    ========================================================================== */
+const overviewMemoryCache = new Map();
+
 export function ContextOverview({ snapshot, onOpenConversation, onPreviewFile }) {
   const prefs = useAgyPrefs();
   const [engine, setEngine] = useState('all');
   const [range, setRange] = useState('all');
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState(() => overviewMemoryCache.get('all') || null);
+  const [loading, setLoading] = useState(() => !overviewMemoryCache.has('all'));
   const [error, setError] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedSession, setSelectedSession] = useState(null);
@@ -351,14 +353,35 @@ export function ContextOverview({ snapshot, onOpenConversation, onPreviewFile })
   }, []);
 
   const fetchOverview = useCallback(async (force = false, silent = false) => {
+    const cached = overviewMemoryCache.get(engine);
+    if (cached && !silent) {
+      setData(cached);
+      setLoading(false);
+      silent = true;
+    }
     if (!silent) setLoading(true);
     setError('');
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 768;
     try {
-      const res = await api.contextStats({ days: 0, engine, force });
+      // Load compact payload first (skips heavy execRecords and caps session list to 120)
+      // so mobile & tunnel renders feel instant.
+      const res = await api.contextStats({ days: 0, engine, compact: true, force });
+      overviewMemoryCache.set(engine, res);
       setData(prev => {
         if (prev && res?.dataHash && prev.dataHash === res.dataHash && !force) return prev;
         return res;
       });
+      // On desktop, silently hydrate full execution records right after initial paint.
+      if (!isNarrow && (res?.execSummary?.total || 0) > 0) {
+        api.contextStats({ days: 0, engine, compact: false, force: false })
+          .then(full => {
+            if (full && Array.isArray(full.execRecords) && full.execRecords.length > 0) {
+              overviewMemoryCache.set(engine, full);
+              setData(curr => (curr?.engine === full.engine ? full : curr));
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       if (!silent) setError(err?.message || '读取本地会话统计失败');
     } finally {
@@ -1112,20 +1135,21 @@ function modelFamily(raw) {
   return String(raw || '')
     .trim()
     .replace(/\s*\((?:extra\s+high|xhigh|extra|low|medium|high|max|minimal|fast|thinking)\)\s*$/i, '')
-    .replace(/\s+(?:extra\s+high|xhigh|extra|low|medium|high|max|minimal)\s*$/i, '')
-    .replace(/-(?:xhigh|high|medium|low|thinking)$/i, '')
+    .replace(/\s+(?:extra\s+high|xhigh|extra|low|medium|high|max|minimal|fast|thinking)\s*$/i, '')
+    .replace(/-(?:xhigh|high|medium|low|max|minimal|fast|thinking)$/i, '')
     .trim()
     .toLowerCase();
 }
 
 const COMPACT_COMMAND_AGENTS = new Set(['claude', 'codebuddy']);
 
-export function AutoCompactToast({ agent, sessionId, modelLabel, busy, hasDraft, compactSupported, onRunCompact }) {
+export function AutoCompactToast({ agent, sessionId, modelKey, modelLabel, busy, hasDraft, compactSupported, onRunCompact }) {
   const canAutoCompact = typeof compactSupported === 'boolean' ? compactSupported : COMPACT_COMMAND_AGENTS.has(agent);
   const prefs = useAgyPrefs();
   const stateRef = useRef({
     convKey: '',
     lastModel: '',
+    lastModelKey: '',
     settleUntil: 0,
     lastCompactAt: 0,
     pendingTimer: null,
@@ -1179,16 +1203,20 @@ export function AutoCompactToast({ agent, sessionId, modelLabel, busy, hasDraft,
   useEffect(() => {
     const st = stateRef.current;
     const convKey = sessionId ? `${agent}:${sessionId}` : '';
+    const canonicalKey = String(modelKey || '').trim();
+    const displayLabel = String(modelLabel || canonicalKey || '').trim();
 
     if (!convKey) {
       st.convKey = '';
       st.lastModel = '';
+      st.lastModelKey = '';
       cancelPending();
       return;
     }
     if (convKey !== st.convKey) {
       st.convKey = convKey;
-      st.lastModel = modelLabel || '';
+      st.lastModel = displayLabel;
+      st.lastModelKey = canonicalKey;
       st.settleUntil = Date.now() + 1000;
       cancelPending();
       return;
@@ -1197,17 +1225,32 @@ export function AutoCompactToast({ agent, sessionId, modelLabel, busy, hasDraft,
       cancelPending(t('检测到输入或生成，已取消自动 /compact'));
       return;
     }
-    if (!modelLabel) return;
-    if (Date.now() < st.settleUntil || !st.lastModel) {
-      st.lastModel = modelLabel;
+    if (!displayLabel) return;
+    if (Date.now() < st.settleUntil || (!st.lastModel && !st.lastModelKey)) {
+      st.lastModel = displayLabel;
+      st.lastModelKey = canonicalKey;
       return;
     }
-    if (modelLabel === st.lastModel) return;
+    // Never trigger /compact when switching within the same model (same id, effort/tier change, or catalog label resolve).
+    const sameModelKey = Boolean(
+      canonicalKey && st.lastModelKey &&
+      (canonicalKey === st.lastModelKey || modelFamily(canonicalKey) === modelFamily(st.lastModelKey)),
+    );
+    const sameModelLabel = displayLabel === st.lastModel || modelFamily(displayLabel) === modelFamily(st.lastModel);
+    if (sameModelKey || sameModelLabel) {
+      st.lastModel = displayLabel;
+      st.lastModelKey = canonicalKey;
+      if (st.pending && (modelFamily(displayLabel) === modelFamily(st.pending.from))) {
+        cancelPending(t('已切回原模型，取消自动 /compact'));
+      }
+      return;
+    }
 
     const prev = st.lastModel;
-    st.lastModel = modelLabel;
+    st.lastModel = displayLabel;
+    st.lastModelKey = canonicalKey;
 
-    if (st.pending && modelLabel === st.pending.from) {
+    if (st.pending && modelFamily(displayLabel) === modelFamily(st.pending.from)) {
       cancelPending(t('已切回原模型，取消自动 /compact'));
       return;
     }
@@ -1216,7 +1259,6 @@ export function AutoCompactToast({ agent, sessionId, modelLabel, busy, hasDraft,
       showNotice(t('当前执行器接口不支持 /compact 命令，已跳过自动压缩'), 2800);
       return;
     }
-    if (prefs.acScope === 'family' && modelFamily(prev) === modelFamily(modelLabel)) return;
     if (Date.now() - st.lastCompactAt < 15_000) return;
 
     let cancelled = false;
@@ -1276,7 +1318,7 @@ export function AutoCompactToast({ agent, sessionId, modelLabel, busy, hasDraft,
     })();
 
     return () => { cancelled = true; };
-  }, [agent, sessionId, modelLabel, busy, hasDraft, canAutoCompact, prefs.acEnabled, prefs.acScope, prefs.acMinTokens, onRunCompact, cancelPending, hideToast, showNotice]);
+  }, [agent, sessionId, modelKey, modelLabel, busy, hasDraft, canAutoCompact, prefs.acEnabled, prefs.acScope, prefs.acMinTokens, onRunCompact, cancelPending, hideToast, showNotice]);
 
   useEffect(() => () => { cancelPending(); hideToast(); }, [cancelPending, hideToast]);
   return null;

@@ -1,5 +1,6 @@
 import { worker } from '../process.mjs';
 import { appendStreamSegment } from './stream-text.mjs';
+import { formatToolOutputText, mergeToolCallUpdate, resolveAcpApprovalDetails } from './acp-approval.mjs';
 
 const maxResult = 120000;
 
@@ -42,7 +43,7 @@ export async function runOpenCode(file, job, context, mcp) {
       }
       const reply = res => safeSend({ jsonrpc: '2.0', id, result: res });
       if (method === 'session/request_permission' && id !== undefined && params?.sessionId === sessionId) {
-        const call = params.toolCall || {};
+        const resolved = resolveAcpApprovalDetails(params.toolCall, tools);
         const allow = params.options?.find(option => option.kind === 'allow_once')
           || params.options?.find(option => option.kind === 'allow_always');
         const reject = params.options?.find(option => option.kind === 'reject_once')
@@ -52,18 +53,19 @@ export async function runOpenCode(file, job, context, mcp) {
           const choice = accepted ? allow : reject;
           reply({ outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
         };
-        const kind = String(call.kind || '');
+        const kind = resolved.kind;
         const prohibited = kind === 'switch_mode'
           || (!job.write && ['edit', 'delete', 'move', 'execute', 'fetch'].includes(kind))
           || (kind === 'execute' && job.policy?.commands === 'deny')
           || (kind === 'fetch' && (!job.write || job.policy?.network === 'deny'));
         if (closing || !allow || prohibited) return respond(false, false);
-        if (autoApprove) return respond(true, false);
+        if (autoApprove && kind !== 'delete') return respond(true, false);
         context.approval({
           requestId: String(id),
-          method: 'opencode/' + (call.kind || 'tool'),
-          command: call.title || call.name || 'tool',
-          reason: JSON.stringify(call.rawInput ?? call.locations ?? {}),
+          method: 'opencode/' + (kind || 'tool'),
+          itemId: resolved.itemId,
+          command: resolved.command || 'tool',
+          reason: resolved.reason,
           cwd: job.cwd,
         }, decision => respond(decision, true));
         return;
@@ -85,9 +87,9 @@ export async function runOpenCode(file, job, context, mcp) {
       } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
         if (update.sessionUpdate === 'tool_call' && output) needsBreak = true;
         const key = update.toolCallId || 'tool';
-        const call = { ...tools.get(key), ...update };
+        const call = mergeToolCallUpdate(tools.get(key), update);
         tools.set(key, call);
-        const detail = typeof call.rawOutput === 'string' ? call.rawOutput : JSON.stringify(call.rawOutput ?? call.content ?? '');
+        const detail = formatToolOutputText(call);
         context.stream?.put?.('tool:' + key, {
           kind: 'tool',
           callId: key,
@@ -172,6 +174,9 @@ export async function runOpenCode(file, job, context, mcp) {
     const configOptions = Array.isArray(session?.configOptions) ? session.configOptions : [];
     const modeOpt = configOptions.find(opt => opt.id === 'mode' || opt.category === 'mode');
     const wantedMode = job.write ? 'build' : 'plan';
+    if (!job.write && !modeOpt) {
+      throw new Error('当前 OpenCode ACP 未提供模式切换选项，已拒绝在无法确认只读模式时继续执行。');
+    }
     if (modeOpt && modeOpt.currentValue !== wantedMode) {
       await request('session/set_config_option', { sessionId, configId: modeOpt.id, value: wantedMode });
     }

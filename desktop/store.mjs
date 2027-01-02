@@ -196,6 +196,29 @@ export class Store {
     return { items, next: more ? String(items.at(-1).seq) : null };
   }
 
+  turnBlocks(turnId, limit = 400) {
+    const rows = this.db.prepare(`SELECT payload FROM timeline_events
+      WHERE turn=? ORDER BY seq DESC LIMIT ?`).all(turnId, limit).reverse();
+    const byId = new Map();
+    for (const row of rows) {
+      let op;
+      try { op = JSON.parse(row.payload); } catch { continue; }
+      if (!op?.blockId) continue;
+      if (op.op === 'put' && op.block) {
+        byId.set(op.blockId, { ...op.block, id: op.blockId });
+      } else if (op.op === 'append') {
+        const prev = byId.get(op.blockId);
+        if (prev) {
+          byId.set(op.blockId, {
+            ...prev,
+            content: { text: ((prev.content?.text || '') + (op.text || '')).slice(-6000) },
+          });
+        }
+      }
+    }
+    return [...byId.values()];
+  }
+
   event(id, kind, message) {
     if (!message) return;
     this.db.prepare('INSERT INTO events(job, time, kind, text) VALUES (?, ?, ?, ?)')

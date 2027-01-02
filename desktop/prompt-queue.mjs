@@ -196,9 +196,13 @@ export class PromptQueueManager {
 
   pauseAllPending(queueKey, errorMessage) {
     const list = this.store.listPromptQueue(queueKey);
-    const first = list[0];
-    if (!first || first.status === 'paused') return null;
-    return this.pause(first.id, errorMessage);
+    let firstPaused = null;
+    for (const item of list) {
+      if (item.status !== 'pending') continue;
+      const paused = this.pause(item.id, errorMessage);
+      if (!firstPaused) firstPaused = paused;
+    }
+    return firstPaused;
   }
 
   clearUrgent(id) {

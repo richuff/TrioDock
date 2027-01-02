@@ -97,6 +97,8 @@ function ModelMenu({
   efforts = [], activeEffort = '', defaultEffort = '', effortLabel = '', onChooseEffort,
 }) {
   const menu = useRef(null);
+  const effortEntryRef = useRef(null);
+  const effortStepChangedRef = useRef(false);
   const [filter, setFilter] = useState('');
   const [activeProvider, setActiveProvider] = useState('all');
   const [onlyFree, setOnlyFree] = useState(false);
@@ -191,6 +193,29 @@ function ModelMenu({
     target.focus({ preventScroll: true });
   }, []);
 
+  useEffect(() => {
+    if (showEffortStep && efforts.length === 0) setShowEffortStep(false);
+  }, [showEffortStep, efforts.length]);
+
+  useEffect(() => {
+    setShowEffortStep(false);
+  }, [modelId]);
+
+  useEffect(() => {
+    if (!effortStepChangedRef.current) return;
+    effortStepChangedRef.current = false;
+    const current = menu.current;
+    if (!current) return;
+    if (showEffortStep) {
+      const target = current.querySelector('.model-menu-effort-list [aria-checked="true"]')
+        || current.querySelector('.model-menu-effort-list .model-option')
+        || current;
+      target.focus?.({ preventScroll: true });
+    } else {
+      effortEntryRef.current?.focus?.({ preventScroll: true });
+    }
+  }, [showEffortStep]);
+
   const { style: popStyle, placement } = usePopoverPlacement(null, menu, {
     align: 'right',
     maxHeightCap: 430,
@@ -264,6 +289,7 @@ function ModelMenu({
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
+          effortStepChangedRef.current = true;
           setShowEffortStep(false);
           return;
         }
@@ -273,7 +299,7 @@ function ModelMenu({
         <button
           type="button"
           className="model-menu-effort-back"
-          onClick={() => setShowEffortStep(false)}
+          onClick={() => { effortStepChangedRef.current = true; setShowEffortStep(false); }}
           aria-label="返回模型列表"
         >
           <ChevronLeft size={15} aria-hidden="true" />
@@ -446,9 +472,12 @@ function ModelMenu({
     </div>}
     {!handoff && efforts.length > 0 && onChooseEffort && (
       <button
+        ref={effortEntryRef}
         type="button"
+        role="menuitem"
+        tabIndex={-1}
         className="model-menu-effort-entry"
-        onClick={() => setShowEffortStep(true)}
+        onClick={() => { effortStepChangedRef.current = true; setShowEffortStep(true); }}
       >
         <span className="model-menu-effort-entry-label">
           <SlidersHorizontal size={13} aria-hidden="true" />
@@ -504,58 +533,81 @@ function CodexModelEffortPopover({
   loading, error, ready, retry, onManageProviders, activeProviderName, chooseModel, chooseEffort,
 }) {
   const [subView, setSubView] = useState('slider');
+  const [dragIdx, setDragIdx] = useState(null);
   const popRef = useRef(null);
   const trackRef = useRef(null);
   const draggingRef = useRef(false);
+  const dragIdxRef = useRef(null);
   const { style: popStyle, placement } = usePopoverPlacement(null, popRef, {
     align: 'right',
     maxHeightCap: subView === 'models' ? 380 : 220,
     maxWidthCap: subView === 'models' ? 290 : 300,
   });
 
+  useEffect(() => {
+    if (subView !== 'models') return;
+    const current = popRef.current;
+    if (!current) return;
+    const target = current.querySelector('.codex-ml-item[aria-checked="true"]')
+      || current.querySelector('.codex-ml-item')
+      || current;
+    target.focus?.({ preventScroll: true });
+  }, [subView]);
+
   const hasPersistent = efforts.includes('persistent');
   const sliderLevels = useMemo(
     () => efforts.filter(level => level !== 'persistent'),
     [efforts],
   );
-  const isPersistent = activeEffort === 'persistent';
+  const isPersistent = activeEffort === 'persistent' && dragIdx === null;
   const activeIdx = useMemo(() => {
     if (!sliderLevels.length) return -1;
-    if (isPersistent) return sliderLevels.length - 1;
+    if (dragIdx !== null) return Math.max(0, Math.min(sliderLevels.length - 1, dragIdx));
+    if (activeEffort === 'persistent') return sliderLevels.length - 1;
     const found = sliderLevels.indexOf(activeEffort);
     if (found >= 0) return found;
     const defIdx = sliderLevels.indexOf(defaultEffort);
     return defIdx >= 0 ? defIdx : 0;
-  }, [sliderLevels, isPersistent, activeEffort, defaultEffort]);
+  }, [sliderLevels, dragIdx, activeEffort, defaultEffort]);
 
-  const pct = sliderLevels.length <= 1
-    ? 100
-    : Math.max(0, Math.min(100, (Math.max(0, activeIdx) / (sliderLevels.length - 1)) * 100));
-
-  const pickByClientX = useCallback(clientX => {
+  const idxByClientX = useCallback(clientX => {
     const el = trackRef.current;
-    if (!el || !sliderLevels.length) return;
+    if (!el || !sliderLevels.length) return null;
     const rect = el.getBoundingClientRect();
     const usable = Math.max(1, rect.width - 34);
     const rel = Math.max(0, Math.min(1, (clientX - rect.left - 17) / usable));
-    const idx = sliderLevels.length === 1 ? 0 : Math.round(rel * (sliderLevels.length - 1));
-    const next = sliderLevels[idx];
-    if (next && next !== activeEffort) chooseEffort(next);
-  }, [sliderLevels, activeEffort, chooseEffort]);
+    return sliderLevels.length === 1 ? 0 : Math.round(rel * (sliderLevels.length - 1));
+  }, [sliderLevels]);
 
   const handleTrackPointerDown = e => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     draggingRef.current = true;
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    pickByClientX(e.clientX);
+    const idx = idxByClientX(e.clientX);
+    if (idx !== null) {
+      dragIdxRef.current = idx;
+      setDragIdx(idx);
+    }
   };
   const handleTrackPointerMove = e => {
     if (!draggingRef.current) return;
-    pickByClientX(e.clientX);
+    const idx = idxByClientX(e.clientX);
+    if (idx !== null && idx !== dragIdxRef.current) {
+      dragIdxRef.current = idx;
+      setDragIdx(idx);
+    }
   };
   const handleTrackPointerUp = e => {
+    if (!draggingRef.current) return;
     draggingRef.current = false;
     e.currentTarget.releasePointerCapture?.(e.pointerId);
+    const committedIdx = dragIdxRef.current;
+    dragIdxRef.current = null;
+    setDragIdx(null);
+    if (committedIdx !== null) {
+      const next = sliderLevels[committedIdx];
+      if (next && next !== activeEffort) chooseEffort(next);
+    }
   };
 
   const handleSliderKeyDown = e => {
@@ -578,9 +630,26 @@ function CodexModelEffortPopover({
   };
 
   if (subView === 'models') {
+    const handleModelsKeyDown = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setSubView('slider');
+        return;
+      }
+      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      const items = [...(popRef.current?.querySelectorAll('.codex-ml-item:not(:disabled)') || [])];
+      if (!items.length) return;
+      event.preventDefault();
+      const index = items.indexOf(document.activeElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+        : index === -1 ? (event.key === 'ArrowDown' ? 0 : items.length - 1)
+        : (index + items.length + (event.key === 'ArrowDown' ? 1 : -1)) % items.length;
+      items[next].focus();
+    };
     return (
       <div id={id} ref={popRef} className="composer-popover codex-model-list-pop engine-codex" role="menu" aria-label={name + ' 模型'}
-        data-placement={placement} style={popStyle || undefined} tabIndex={-1}>
+        data-placement={placement} style={popStyle || undefined} tabIndex={-1} onKeyDown={handleModelsKeyDown}>
         <div className="codex-ml-head">
           <button type="button" className="codex-ml-back" onClick={() => setSubView('slider')}>
             <span>选择模型</span>
@@ -605,7 +674,7 @@ function CodexModelEffortPopover({
               disabled={loading || !ready}
               onClick={() => retry?.()}
             >
-              <RotateCcw size={13} className={loading ? 'is-spinning' : ''} aria-hidden="true" />
+              <RotateCcw size={13} className={loading ? 'spinning' : undefined} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -946,6 +1015,7 @@ export function ComposerToolbar({
     };
   }, [open]);
 
+  const [refreshingModels, setRefreshingModels] = useState(false);
   const loadModels = useCallback((force = false) => {
     if (!ready || !executor) return;
     const fetchModels = {
@@ -957,7 +1027,10 @@ export function ComposerToolbar({
       deepseek: api.deepseekModels,
     }[agent];
     if (typeof fetchModels !== 'function') return;
-    void fetchModels(force).catch(() => {}); // The shared catalog publishes the error and last good list.
+    if (force) setRefreshingModels(true);
+    void fetchModels(force)
+      .catch(() => {}) // The shared catalog publishes the error and last good list.
+      .finally(() => { if (force) setRefreshingModels(false); });
   }, [agent, executor, ready]);
 
   const hasCachedModels = Boolean(rawCatalogModels?.length);
@@ -1160,10 +1233,9 @@ export function ComposerToolbar({
                 fastMode={view.serviceTier === 'fast'}
                 toggleFast={() => {
                   const next = view.serviceTier === 'fast' ? 'default' : 'fast';
-                  change({ serviceTier: next });
                   saveModel?.({ serviceTier: next });
                 }}
-                loading={Boolean(catalog?.loading)}
+                loading={Boolean(catalog?.loading || refreshingModels)}
                 error={catalog?.error}
                 ready={ready}
                 retry={() => loadModels(true)}
@@ -1206,7 +1278,7 @@ export function ComposerToolbar({
               ready={ready}
               handoff={handoff}
               modelId={currentModelId}
-              loading={Boolean(catalog?.loading)}
+              loading={Boolean(catalog?.loading || refreshingModels)}
               error={catalog?.error}
               retry={() => loadModels(true)}
               onManageProviders={onManageProviders ? () => { setOpen(''); onManageProviders(); } : undefined}

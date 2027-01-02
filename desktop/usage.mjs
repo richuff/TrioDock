@@ -1454,8 +1454,13 @@ export function createBalanceService(deps = {}) {
     getOne,
     getAll,
     invalidate(agent) {
-      if (agent) cache.delete(agent);
-      else cache.clear();
+      if (agent) {
+        seqMap.set(agent, (seqMap.get(agent) || 0) + 1);
+        cache.delete(agent);
+      } else {
+        for (const a of AGENTS) seqMap.set(a, (seqMap.get(a) || 0) + 1);
+        cache.clear();
+      }
     },
   };
 }

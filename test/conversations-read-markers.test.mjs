@@ -16,6 +16,7 @@ test('isThreadUnread marks done/failed/interrupted managed threads unread until 
     assert.equal(isThreadUnread(thread, null, { j1: '2026-12-27T00:59:00Z' }), true, `${state} with older marker stays unread`);
     assert.equal(isThreadUnread(thread, { j1: '2026-12-27T01:00:00Z' }, {}), false, `${state} clears when readIds matches`);
     assert.equal(isThreadUnread(thread, null, { j1: '2026-12-27T01:00:00Z' }), false, `${state} clears when savedMarkers matches`);
+    assert.equal(isThreadUnread(thread, null, { j1: '2026-12-27T01:05:00Z' }), false, `${state} stays read when savedMarkers is newer`);
   }
   assert.equal(isThreadUnread({ id: 'j2', managed: true, archived: true, state: 'done', updated: '2026-12-27T01:00:00Z' }, null, {}), false);
   assert.equal(isThreadUnread({ id: 'n1', managed: false, archived: false, state: 'done', updated: '2026-12-27T01:00:00Z' }, null, {}), false);

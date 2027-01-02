@@ -8,9 +8,14 @@
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: cubic-bezier(0.22, 1.16, 0.36, 1);
   --ease-smooth: cubic-bezier(0.25, 0.8, 0.25, 1);
-  --dur-fast: 140ms;
-  --dur-mid: 220ms;
-  --dur-slow: 320ms;
+  --dur-fast: 120ms;
+  --dur-mid: 185ms;
+  --dur-slow: 260ms;
+}
+
+/* Remove tap hesitation on touch / mobile WebViews */
+button, a, summary, [role='button'], [role='tab'] {
+  touch-action: manipulation;
 }
 
 /* --- Keyframes --- */
@@ -79,13 +84,27 @@
   50% { transform: scale(1.16); opacity: 0.72; }
 }
 
+@keyframes motion-sheet-pop {
+  from { opacity: 0; transform: translateY(-8px) scale(0.955); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motion-approval-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes motion-accordion-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 /* --- 1. Seamless Floral Theme & Surface Crossfades --- */
 .floral-backdrop {
   transition:
-    opacity 360ms var(--ease-smooth),
-    filter 360ms var(--ease-smooth),
-    transform 420ms var(--ease-out-expo),
-    background-image 320ms ease;
+    opacity 320ms var(--ease-smooth),
+    filter 320ms var(--ease-smooth),
+    transform 380ms var(--ease-out-expo);
 }
 
 body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agent-composer) {
@@ -140,12 +159,15 @@ body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agen
   transition: transform 190ms var(--ease-out-expo), color 140ms ease;
 }
 
+.chat-conversation-row {
+  contain: layout style;
+}
+
 .chat-conversation-row .chat-title,
 .chat-project-heading .nav-item.project {
   transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    padding-right 170ms var(--ease-out-expo);
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .chat-conversation-row .chat-title[aria-current='true']::before {
@@ -239,7 +261,28 @@ body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agen
 }
 
 .toast {
-  animation: motion-toast-in 240ms var(--ease-spring) backwards;
+  animation: motion-toast-in 210ms var(--ease-spring) backwards;
+}
+
+.board-undo-toast {
+  animation: motion-toast-in 200ms var(--ease-spring) backwards;
+}
+
+.chat-handoff-menu {
+  transform-origin: bottom left;
+  animation: motion-pop-up 150ms var(--ease-out-expo) backwards;
+}
+.chat-answer .chat-handoff-menu {
+  transform-origin: top left;
+  animation-name: motion-sheet-pop;
+}
+
+.inline-approval {
+  animation: motion-approval-in 200ms var(--ease-out-expo) backwards;
+}
+
+.run-block[open] > .run-block-body {
+  animation: motion-accordion-in 170ms var(--ease-out-expo) backwards;
 }
 
 /* --- 5. Welcome Stage, Chat Stream, Composer & Chips --- */
@@ -285,6 +328,8 @@ body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agen
     opacity 150ms var(--ease-out-expo),
     transform 170ms var(--ease-out-expo);
 }
+.chat-turn:hover .chat-answer .chat-message-actions,
+.chat-turn:focus-within .chat-answer .chat-message-actions,
 .chat-answer:hover .chat-message-actions,
 .chat-answer:focus-within .chat-message-actions,
 .chat-request:hover .chat-message-actions,
@@ -309,6 +354,42 @@ body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agen
 }
 .composer-send:hover:not(:disabled) {
   transform: translateY(-1px) scale(1.03);
+}
+
+.agent-composer {
+  transition:
+    border-color 160ms ease,
+    box-shadow 185ms var(--ease-out-expo),
+    background-color 185ms var(--ease-smooth);
+}
+
+.composer-prediction-bar {
+  animation: motion-slide-down 160ms var(--ease-out-expo) backwards;
+}
+
+.composer-prediction-chip,
+.directory-icon-btn,
+.preview-back-btn {
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease,
+    color 130ms ease,
+    transform 130ms var(--ease-spring);
+}
+.composer-prediction-chip:active {
+  transform: scale(0.975);
+}
+.directory-icon-btn:hover,
+.preview-back-btn:hover {
+  transform: translateY(-1px);
+}
+.directory-icon-btn:active,
+.preview-back-btn:active {
+  transform: scale(0.92);
+}
+
+.jump-bottom-btn.is-streaming .jump-bottom-dot {
+  animation: motion-breathe 1.6s ease-in-out infinite;
 }
 
 .prompt-queue-chip,
@@ -355,16 +436,19 @@ body:not(.resizing) :is(.rail, .sidebar, .titlebar, .conversation-changes, .agen
   animation: motion-tab-in 180ms var(--ease-out-expo) backwards;
 }
 
+.board-task-card {
+  contain: layout style;
+}
 .board-kpi,
 .board-agent-card,
 .board-task-card,
 .agent-card,
 .theme-card {
   transition:
-    transform 190ms var(--ease-out-expo),
-    border-color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 190ms var(--ease-out-expo);
+    transform 170ms var(--ease-out-expo),
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 170ms var(--ease-out-expo);
 }
 .board-kpi:hover,
 .board-agent-card:hover,

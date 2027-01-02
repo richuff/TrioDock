@@ -1,4 +1,4 @@
-const CACHE_NAME = 'triodock-shell-v1';
+const CACHE_NAME = 'triodock-shell-v2';
 const STATIC_SHELL = [
   './manifest.webmanifest',
   './icons/icon-192.png',
@@ -30,13 +30,12 @@ self.addEventListener('fetch', event => {
   try { url = new URL(request.url); } catch { return; }
   if (url.origin !== self.location.origin) return;
   // Never cache auth exchanges, live APIs, SSE streams, or sandboxed previews.
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/preview/') || url.searchParams.has('token')) {
+  if (url.pathname.includes('/api/') || url.pathname.includes('/preview/') || url.searchParams.has('token')) {
     return;
   }
-  if (request.mode === 'navigate') {
-    event.respondWith(fetch(request));
-    return;
-  }
+  // Let the browser handle top-level navigations directly so transient disconnects
+  // or redirects never turn into opaque Service Worker ERR_FAILED pages.
+  if (request.mode === 'navigate') return;
   if (url.pathname.startsWith('/icons/') || url.pathname.endsWith('.webmanifest')) {
     event.respondWith(
       caches.match(request).then(cached => cached || fetch(request).then(response => {

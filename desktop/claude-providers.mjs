@@ -130,7 +130,7 @@ function normalizeModelsList(input) {
     seen.add(id);
     const name = typeof item === 'object' && item?.name ? cleanText(item.name, 160) : id;
     out.push({ id, name: name || id });
-    if (out.length >= 60) break;
+    if (out.length >= 200) break;
   }
   return out;
 }

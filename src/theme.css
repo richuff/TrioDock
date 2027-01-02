@@ -23,10 +23,18 @@ button svg { flex-shrink: 0; }
   --hover: #efeae0; --selection: #eae3d8; --feature: #f6ece3; --feature-border: #ebd9c9;
   --green: #427759; --green-bg: #eaf3eb; --red: #ab4747; --red-bg: #faece8; --gold: #8d612c; --gold-bg: #faf0dd;
   --lift: 0 18px 70px #332a2128;
-  --z-sticky: 10; --z-composer: 30; --z-menu: 45; --z-popover: 60; --z-header-popover: 70; --z-modal: 900; --z-context-menu: 950;
+  --z-sticky: 10; --z-composer: 30; --z-menu: 45; --z-popover: 60; --z-header-popover: 70; --z-modal: 900; --z-context-menu: 950; --z-modal-elevated: 1320; --z-toast: 1390; --z-tooltip: 1400;
   background: var(--canvas); color: var(--ink);
 }
 @media (prefers-color-scheme: dark) {
+  .loading {
+    color-scheme: dark;
+    --ink: #eee9df; --muted: #bbb0a1; --subtle: #a79a8b; --accent: #d28a73; --accent-ink: #291811;
+    --line: #423b34; --canvas: #252420; --surface: #2f2c27; --side: #2d2924; --rail: #332d26;
+    --hover: #38312a; --selection: #443b30; --feature: #3c3028; --feature-border: #554032;
+    --green: #a1cdae; --green-bg: #32423a; --red: #f0a6a0; --red-bg: #4e302e; --gold: #edc187; --gold-bg: #453627;
+    --lift: 0 18px 70px #100c09a0;
+  }
   .app-shell[data-theme='system'] { color-scheme: dark;
     --ink: #eee9df; --muted: #bbb0a1; --subtle: #a79a8b; --accent: #d28a73; --accent-ink: #291811;
     --line: #423b34; --canvas: #252420; --surface: #2f2c27; --side: #2d2924; --rail: #332d26;
@@ -107,6 +115,10 @@ button svg { flex-shrink: 0; }
   color: light-dark(#166156, #7CE3D3);
   background: linear-gradient(145deg, light-dark(#E4F5F2, rgba(78, 210, 190, 0.22)), light-dark(#C9EAE4, rgba(40, 142, 128, 0.15)));
 }
+.deepseek {
+  color: light-dark(#1E40AF, #93C5FD);
+  background: linear-gradient(145deg, light-dark(#E8F0FE, rgba(96, 165, 250, 0.24)), light-dark(#D0E0FC, rgba(37, 99, 235, 0.16)));
+}
 .icon-button { width: 33px; height: 33px; color: var(--muted); flex-shrink: 0; }
 .icon-button.tiny { width: 24px; height: 24px; border-radius: 6px; }
 .sidebar { display: flex; flex-direction: column; min-height: 0; background: var(--side); border-right: 1px solid var(--line); padding: 22px 13px 16px; }
@@ -143,6 +155,7 @@ main { overflow-y: auto; min-width: 0; min-height: 0; }
 .button { flex-shrink: 0; display: inline-flex; justify-content: center; align-items: center; gap: 7px; min-height: 34px; white-space: nowrap; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 13px; font-weight: 580; transition: background 130ms, transform 130ms, border 130ms; }
 .button:hover:not(:disabled) { background: var(--hover); border-color: var(--feature-border); }
 .button:active:not(:disabled) { transform: translateY(1px); }
+.button.tiny { min-height: 26px; padding: 0 8px; font-size: 11.5px; border-radius: 6px; }
 .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); min-height: 38px; }
 .button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 89%, black); border-color: var(--accent); }
 .text-button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 0; background: none; border: 0; color: var(--accent); font-weight: 590; font-size: 12px; }
@@ -213,6 +226,27 @@ main { overflow-y: auto; min-width: 0; min-height: 0; }
 
 .settings-title { display: flex; align-items: center; gap: 8px; margin: 18px 0 9px; font-size: 15px; }
 .settings-title .button { margin-left: auto; }
+.settings-collapse { margin: 12px 0; }
+.settings-collapse-head {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 11px 14px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface); color: var(--ink); text-align: left;
+  font-size: 14.5px; cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, border-radius 120ms ease;
+}
+.settings-collapse-head:hover { background: var(--hover); }
+.settings-collapse-head.is-open { border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); }
+.settings-collapse-trigger {
+  display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;
+  padding: 0; border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.settings-collapse-head strong { font-weight: 620; }
+.settings-collapse-meta { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.settings-collapse-chevron { flex-shrink: 0; color: var(--muted); transition: transform 150ms ease; }
+.settings-collapse-head.is-open .settings-collapse-chevron { transform: rotate(90deg); }
+.settings-collapse-body { margin-top: 8px; }
+.settings-collapse > .settings-group { margin-top: 8px; }
 .settings-group { border: 1px solid var(--line); background: var(--surface); border-radius: 14px; overflow: hidden; }
 .settings-group-sub { margin-top: 10px; }
 .settings-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); min-height: 48px; padding: 11px 15px; }
@@ -315,7 +349,8 @@ kbd { background: var(--side); padding: 2px 5px; border: 1px solid var(--line); 
 .agent-composer-footer > svg { margin-left: 4px; color: var(--muted); flex-shrink: 0; }
 .agent-composer-footer select { padding-right: 18px; min-width: 0; max-width: 45%; font-size: 12px; }
 .agent-composer-footer .primary { margin-left: auto; }
-.toast { position: fixed; z-index: 3; inset: auto 18px 18px auto; display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 11px; max-width: min(520px, calc(100vw - 28px)); border: 1px solid var(--line); color: var(--ink); background: var(--surface); border-radius: 10px; box-shadow: var(--lift); animation: enter 180ms ease both; }
+.toast { position: fixed; z-index: var(--z-toast, 1390); inset: auto 18px 18px auto; display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 11px; max-width: min(520px, calc(100vw - 28px)); border: 1px solid var(--line); color: var(--ink); background: var(--surface); border-radius: 10px; box-shadow: var(--lift); animation: enter 180ms ease both; }
+.dsh-chip-remove { width: 20px; height: 20px; border: 0; background: transparent; }
 .toast > svg { flex-shrink: 0; color: var(--green); }
 .toast.error > svg { color: var(--red); }
 .toast span { overflow-wrap: anywhere; }

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "cua-computer-use",
+  "name": "Cua Computer Use (trycua/cua)",
+  "version": "1.0.0",
+  "description": "基于开源 Cua Driver 的桌面操控技能：通过 TrioDock 内置 computer_* MCP 工具查看窗口、点击、输入并验证结果。",
+  "author": "TrioDock",
+  "homepage": "https://github.com/trycua/cua",
+  "license": "MIT",
+  "minTrioDockVersion": "0.1.0",
+  "capabilities": ["mcp", "skills", "rules"],
+  "engines": ["claude", "codex", "antigravity", "opencode", "codebuddy", "deepseek"],
+  "entry": {
+    "mcp": "mcp.json",
+    "skillsDir": "skills",
+    "rulesDir": "rules"
+  },
+  "permissions": {
+    "network": false,
+    "fsWrite": false,
+    "env": []
+  }
+}

@@ -1,11 +1,12 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { access, readdir, readFile, stat } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { zstdDecompress } from 'node:zlib';
 import { resolveDshHome } from '../deepseek-providers.mjs';
 import { nodeScriptExecutable, worker } from '../process.mjs';
 import { appendStreamSegment } from './stream-text.mjs';
+import { formatToolOutputText, mergeToolCallUpdate, resolveAcpApprovalDetails } from './acp-approval.mjs';
 
 const zstdDecompressAsync = typeof zstdDecompress === 'function' ? promisify(zstdDecompress) : null;
 const usageLogCache = new Map();
@@ -128,15 +129,18 @@ export function createDeepSeekWarmPool({ idleTtlMs = WARM_IDLE_TTL_MS } = {}) {
       }, idleTtlMs);
       nextSlot.idleTimer.unref?.();
       slot = nextSlot;
-      nextSlot.proc.done.finally(() => {
-        if (slot === nextSlot) {
-          if (nextSlot.idleTimer) {
-            clearTimeout(nextSlot.idleTimer);
-            nextSlot.idleTimer = null;
+      if (!nextSlot.doneBound) {
+        nextSlot.doneBound = true;
+        nextSlot.proc.done.finally(() => {
+          if (slot === nextSlot) {
+            if (nextSlot.idleTimer) {
+              clearTimeout(nextSlot.idleTimer);
+              nextSlot.idleTimer = null;
+            }
+            slot = null;
           }
-          slot = null;
-        }
-      });
+        });
+      }
       return true;
     },
     async dispose() {
@@ -229,15 +233,18 @@ export function resolveDeepSeekOptionValue(option, requested) {
   return null;
 }
 
-function findSessionLogPath(dshHome, sessionId) {
+async function findSessionLogPath(dshHome, sessionId) {
   if (!dshHome || !sessionId) return '';
   const sessionsRoot = join(dshHome, 'sessions');
-  if (!existsSync(sessionsRoot)) return '';
   try {
-    for (const wsDir of readdirSync(sessionsRoot, { withFileTypes: true })) {
+    const entries = await readdir(sessionsRoot, { withFileTypes: true });
+    for (const wsDir of entries) {
       if (!wsDir.isDirectory()) continue;
       const candidate = join(sessionsRoot, wsDir.name, sessionId, 'session.v4.jsonl.zstd');
-      if (existsSync(candidate)) return candidate;
+      try {
+        await access(candidate);
+        return candidate;
+      } catch {}
     }
   } catch { /* ignore fs errors */ }
   return '';
@@ -245,7 +252,7 @@ function findSessionLogPath(dshHome, sessionId) {
 
 async function readDeepSeekTurnUsage(dshHome, sessionId, turnStartedAt) {
   if (!zstdDecompressAsync) return null;
-  const logPath = findSessionLogPath(dshHome, sessionId);
+  const logPath = await findSessionLogPath(dshHome, sessionId);
   if (!logPath) return null;
   try {
     const st = await stat(logPath);
@@ -429,7 +436,7 @@ export async function runDeepSeek(file, job, context, mcp) {
     }
     const reply = payload => { try { proc.send({ jsonrpc: '2.0', id, result: payload }); } catch {} };
     if (method === 'session/request_permission' && id !== undefined && params?.sessionId === sessionId) {
-      const call = params.toolCall || {};
+      const resolved = resolveAcpApprovalDetails(params.toolCall, tools);
       const allow = params.options?.find(option => option.kind === 'allow_once')
         || params.options?.find(option => option.kind === 'allow_always');
       const reject = params.options?.find(option => option.kind === 'reject_once')
@@ -439,7 +446,7 @@ export async function runDeepSeek(file, job, context, mcp) {
         const choice = accepted ? allow : reject;
         reply({ outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
       };
-      const kind = String(call.kind || '').toLowerCase();
+      const kind = resolved.kind;
       const prohibited = (!job.write && ['edit', 'delete', 'move', 'execute'].includes(kind))
         || (job.policy?.commands === 'deny' && kind === 'execute')
         || kind === 'switch_mode'
@@ -450,8 +457,9 @@ export async function runDeepSeek(file, job, context, mcp) {
         {
           requestId: String(id),
           method,
-          command: call.title || call.name,
-          reason: JSON.stringify(call.rawInput ?? call.locations ?? {}),
+          itemId: resolved.itemId,
+          command: resolved.command,
+          reason: resolved.reason,
           cwd: job.cwd,
         },
         decision => respond(decision, true),
@@ -477,9 +485,9 @@ export async function runDeepSeek(file, job, context, mcp) {
     } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
       if (update.sessionUpdate === 'tool_call' && output) needsBreak = true;
       const key = update.toolCallId;
-      const call = { ...tools.get(key), ...update };
+      const call = mergeToolCallUpdate(tools.get(key), update);
       tools.set(key, call);
-      const detail = JSON.stringify(call.rawOutput ?? call.content ?? '');
+      const detail = formatToolOutputText(call);
       context.stream?.put?.('tool:' + key, {
         kind: 'tool',
         callId: key,

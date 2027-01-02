@@ -64,10 +64,22 @@ const CURSOR_BOOTSTRAP = `(() => {
 })()`;
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const BROWSER_OP_TIMEOUT_MS = 10_000;
 
-export function createSidebarBrowserController({ getWebContents, dataDir, onActivity }) {
-  function requireGuest() {
-    const wc = getWebContents?.();
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label}超时（${Math.round(ms / 1000)}s）`)), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+export function createSidebarBrowserController({ getWebContents, openUrl, dataDir, onActivity }) {
+  function requireGuest(context = {}) {
+    const wc = getWebContents?.(context?.sessionKey || '');
     if (!wc || wc.isDestroyed()) {
       throw new Error('侧边栏网页尚未打开。请先调用 open_browser_url({ url }) 在侧边栏打开目标网页，再执行调试或操作。');
     }
@@ -75,7 +87,7 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
   }
 
   async function exec(wc, code) {
-    return wc.executeJavaScript(code, true);
+    return withTimeout(wc.executeJavaScript(code, false), BROWSER_OP_TIMEOUT_MS, '执行页面脚本');
   }
 
   async function ensureCursor(wc) {
@@ -104,7 +116,7 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
       };
       let el = null;
       if (spec.ref) {
-        el = document.querySelector('[data-td-ref="' + spec.ref.replace(/"/g, '') + '"]');
+        try { el = document.querySelector('[data-td-ref="' + CSS.escape(spec.ref) + '"]'); } catch {}
       }
       if (!el && spec.selector) {
         try { el = document.querySelector(spec.selector); } catch {}
@@ -131,8 +143,17 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
   }
 
   return {
-    async snapshot(options = {}) {
-      const wc = requireGuest();
+    async openUrl(url, context = {}) {
+      if (typeof openUrl === 'function') {
+        return openUrl(url, context);
+      }
+      const wc = requireGuest(context);
+      await withTimeout(wc.loadURL(url), 15_000, '加载网页');
+      return { url: wc.getURL(), title: wc.getTitle(), ready: true };
+    },
+
+    async snapshot(options = {}, context = {}) {
+      const wc = requireGuest(context);
       const maxEls = Math.max(10, Math.min(120, Number(options.maxElements) || 60));
       const snap = await exec(wc, `(() => {
         const old = document.querySelectorAll('[data-td-ref]');
@@ -181,8 +202,8 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
       return snap;
     },
 
-    async click(input = {}) {
-      const wc = requireGuest();
+    async click(input = {}, context = {}) {
+      const wc = requireGuest(context);
       const target = await resolveElementCenter(wc, input);
       if (!target?.found) {
         throw new Error(`未找到可点击的元素（${input.ref || input.selector || input.text || 'unknown'}），请先调用 sidebar_browser_snapshot 查看最新 ref。`);
@@ -210,8 +231,8 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
       return { clicked: true, x: Math.round(target.x), y: Math.round(target.y), zoom, label: target.label || '' };
     },
 
-    async type(input = {}) {
-      const wc = requireGuest();
+    async type(input = {}, context = {}) {
+      const wc = requireGuest(context);
       const target = await resolveElementCenter(wc, input);
       if (!target?.found) {
         throw new Error(`未找到输入框（${input.ref || input.selector || input.text || 'unknown'}），请先调用 sidebar_browser_snapshot 查看最新 ref。`);
@@ -233,11 +254,22 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
       });
       await exec(wc, `(() => {
         const s = ${spec};
-        let el = s.ref ? document.querySelector('[data-td-ref="' + s.ref.replace(/"/g, '') + '"]') : null;
+        let el = null;
+        if (s.ref) {
+          try { el = document.querySelector('[data-td-ref="' + CSS.escape(s.ref) + '"]'); } catch {}
+        }
         if (!el && s.selector) { try { el = document.querySelector(s.selector); } catch {} }
         if (!el) el = document.elementFromPoint(s.x, s.y);
         if (!el) return false;
         el.focus();
+        if (el.tagName === 'SELECT') {
+          const opt = [...el.options].find(o => o.value === s.value || o.text === s.value);
+          if (opt) el.value = opt.value;
+          else el.value = s.value;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        }
         if (el.isContentEditable) {
           if (s.clear) el.textContent = '';
           el.textContent = (s.clear ? '' : el.textContent) + s.value;
@@ -263,8 +295,8 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
       return { typed: true, length: value.length, label: target.label || '' };
     },
 
-    async hover(input = {}) {
-      const wc = requireGuest();
+    async hover(input = {}, context = {}) {
+      const wc = requireGuest(context);
       const target = await resolveElementCenter(wc, input);
       if (!target?.found) throw new Error('未找到目标元素');
       const label = `悬停「${target.label || '目标'}」`;
@@ -275,8 +307,8 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
       return { hovered: true, x: Math.round(target.x), y: Math.round(target.y), zoom };
     },
 
-    async scroll(input = {}) {
-      const wc = requireGuest();
+    async scroll(input = {}, context = {}) {
+      const wc = requireGuest(context);
       const dir = String(input.direction || 'down').toLowerCase();
       const amount = Math.max(100, Math.min(2400, Number(input.amount) || 480));
       const label = dir === 'up' ? '向上滚动' : dir === 'top' ? '回到顶部' : dir === 'bottom' ? '滚到底部' : '向下滚动';
@@ -295,8 +327,8 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
       return { scrolled: true, direction: dir, ...pos };
     },
 
-    async pressKey(input = {}) {
-      const wc = requireGuest();
+    async pressKey(input = {}, context = {}) {
+      const wc = requireGuest(context);
       const key = String(input.key || 'Enter');
       onActivity?.({ action: 'key', label: `按键 ${key}` });
       wc.sendInputEvent({ type: 'keyDown', keyCode: key });
@@ -305,8 +337,8 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
       return { pressed: true, key };
     },
 
-    async eval(input = {}) {
-      const wc = requireGuest();
+    async eval(input = {}, context = {}) {
+      const wc = requireGuest(context);
       const script = String(input.script || '');
       if (!script.trim()) throw new Error('script 不能为空');
       onActivity?.({ action: 'eval', label: '执行页面脚本' });
@@ -314,10 +346,10 @@ export function createSidebarBrowserController({ getWebContents, dataDir, onActi
       return { result: result === undefined ? null : result };
     },
 
-    async screenshot() {
-      const wc = requireGuest();
+    async screenshot(_input = {}, context = {}) {
+      const wc = requireGuest(context);
       onActivity?.({ action: 'screenshot', label: '截取页面画面' });
-      const img = await wc.capturePage();
+      const img = await withTimeout(wc.capturePage(), BROWSER_OP_TIMEOUT_MS, '截取页面画面');
       const buf = img.toPNG();
       const dir = join(dataDir, 'browser-shots');
       await mkdir(dir, { recursive: true });

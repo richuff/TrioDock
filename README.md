@@ -63,6 +63,15 @@ TrioDock 启动时会向检测到的客户端添加 `triodock`，首次修改已
 
 通过 MCP 派发的写任务必须在收件箱里批准。派发立即返回任务编号，可用 `task_status`、`task_result` 和 `cancel_task` 操作自己派发的任务。
 
+### Computer Use（桌面操控，trycua/cua）
+
+TrioDock 内置了基于开源 [trycua/cua](https://github.com/trycua/cua) **Cua Driver** 的 `computer_*` MCP 工具，让工作台内的 Agent 可以查看并操作本机桌面应用（计算器、记事本、设置、Office 等），无需单独配置 MCP。
+
+1. 一次性安装 Cua Driver（PowerShell）：`irm https://cua.ai/driver/install.ps1 | iex`。安装器会注册登录自启动任务 `cua-driver-serve`，并自动拉起守护进程。
+2. 重启 TrioDock 后，对任意工作区的 Agent 说：“用 Cua Driver 打开计算器，计算 6 × 7，并把界面上显示的结果读回来。”
+3. 工具列表：`computer_status`、`computer_list_apps`、`computer_list_windows`、`computer_active_context`、`computer_get_desktop_state`、`computer_get_window_state`、`computer_launch_app`、`computer_click`、`computer_type_text`、`computer_press_key`、`computer_scroll`、`computer_set_value`、`computer_drag`、`computer_hover`、`computer_bring_to_front`、`computer_call`。虚拟代理光标叠层默认隐藏，如需显示可设置环境变量 `CUA_AGENT_CURSOR=show`。
+4. 插件源码在 `plugins/cua-computer-use/`（Skill + Rules），复制到 `%APPDATA%\TrioDock\plugins\` 后可在「扩展与知识库」查看；详细说明见 [`docs/computer-use.md`](docs/computer-use.md)。
+
 ### Claude 自动执行
 
 在设置中配置支持 `--restricted` 的 Claude Code CLI 和 Claude Console API Key 后，即可从 Claude 工作区发送任务。密钥由 Windows 加密保存。执行走 Claude Console 计费，并限制为工作区读取和已授权的 TrioDock 工具。未配置自动执行时，其他客户端经 MCP 委派给 Claude 的任务会进入收件箱，等待手动处理。

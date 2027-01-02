@@ -279,7 +279,9 @@ export function Approval({
 
   const isFileChange = Boolean(a.method?.includes('fileChange'));
   const diff = blocks.filter(b => b.kind === 'diff' && a.itemId && b.id.includes('/' + a.itemId + ':'));
-  const detail = a.command || a.reason || a.grantRoot || a.cwd;
+  const rawReason = a.reason && a.reason !== '{}' && a.reason !== '[]' ? a.reason : '';
+  const detail = a.command || rawReason || a.grantRoot || a.cwd;
+  const subReason = a.command && rawReason && rawReason !== a.command ? rawReason : '';
 
   return (
     <section
@@ -293,7 +295,7 @@ export function Approval({
         </span>
         <div className="approval-heading">
           <strong>{isFileChange ? '审批文件变更' : '审批工具操作'}</strong>
-          <small>{resolvedEngine === 'antigravity' ? 'Antigravity Review · 等待你的确认' : '执行操作需要你确认'}</small>
+          <small>{subReason || (resolvedEngine === 'antigravity' ? 'Antigravity Review · 等待你的确认' : '执行操作需要你确认')}</small>
         </div>
       </header>
       {detail && <pre className="approval-command">{detail}</pre>}

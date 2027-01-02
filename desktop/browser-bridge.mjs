@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -124,23 +124,131 @@ export async function launchExternalBrowser(rawUrl, options = {}) {
   throw new Error('未找到可用的 Chrome 或 Edge 浏览器可执行文件');
 }
 
-export function getAgyBrowserBridgeFile(stateDir) {
-  const dir = stateDir || process.env.AGY_BROWSER_STATE_DIR || DEFAULT_AGY_BROWSER_STATE_DIR;
-  return path.join(dir, 'bridge.json');
+function normalizeBridgeBrowser(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'chrome' || s === 'google-chrome' || s === 'googlechrome') return 'chrome';
+  if (s === 'edge' || s === 'msedge' || s === 'microsoft-edge') return 'edge';
+  return '';
 }
 
-function readBridgeInfo(stateDir) {
-  const file = getAgyBrowserBridgeFile(stateDir);
-  if (!existsSync(file)) {
+function isPidAlive(pid) {
+  if (typeof pid !== 'number' || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export function getAgyBrowserBridgeFile(stateDir, browser = '') {
+  const dir = stateDir || process.env.AGY_BROWSER_STATE_DIR || DEFAULT_AGY_BROWSER_STATE_DIR;
+  const norm = normalizeBridgeBrowser(browser);
+  return path.join(dir, norm ? `bridge-${norm}.json` : 'bridge.json');
+}
+
+function readBridgeFile(file) {
+  if (!existsSync(file)) return null;
+  try {
+    const info = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Number.isInteger(info?.port) || info.port < 1 || info.port > 65535 || typeof info?.token !== 'string' || !info.token) {
+      return null;
+    }
+    if (info.pid && !isPidAlive(info.pid)) return null;
+    return { ...info, file, browser: normalizeBridgeBrowser(info.browser) || '' };
+  } catch {
+    return null;
+  }
+}
+
+function listConnectedBridges(stateDir) {
+  const found = [];
+  const seenPorts = new Set();
+  for (const name of ['chrome', 'edge']) {
+    const info = readBridgeFile(getAgyBrowserBridgeFile(stateDir, name));
+    if (info && !seenPorts.has(info.port)) {
+      seenPorts.add(info.port);
+      found.push({ ...info, browser: name });
+    }
+  }
+  const legacy = readBridgeFile(getAgyBrowserBridgeFile(stateDir, ''));
+  if (legacy && !seenPorts.has(legacy.port)) {
+    seenPorts.add(legacy.port);
+    found.push(legacy);
+  }
+  return found;
+}
+
+function readBridgeInfo(stateDir, browser = '') {
+  const norm = normalizeBridgeBrowser(browser);
+  if (norm) {
+    const typed = readBridgeFile(getAgyBrowserBridgeFile(stateDir, norm));
+    if (typed) return { ...typed, browser: norm };
+    const legacy = readBridgeFile(getAgyBrowserBridgeFile(stateDir, ''));
+    if (legacy && legacy.browser === norm) return { ...legacy, browser: norm };
     throw new Error(
-      `未检测到 Agy Browser Bridge 连接（缺少 ${file}）。请确保 Chrome 或 Edge 已打开并启用了 Agy Browser Bridge 扩展。`,
+      `未检测到 ${norm === 'edge' ? 'Microsoft Edge' : 'Google Chrome'} 的 Agy Browser Bridge 连接。请确保该浏览器已打开并启用了 Agy Browser Bridge 扩展。`,
     );
   }
-  const info = JSON.parse(readFileSync(file, 'utf8'));
-  if (!info?.port || !info?.token) {
-    throw new Error(`Agy Browser Bridge 状态文件无效: ${file}`);
+  const all = listConnectedBridges(stateDir);
+  if (all.length > 0) return all[0];
+  const file = getAgyBrowserBridgeFile(stateDir);
+  throw new Error(
+    `未检测到 Agy Browser Bridge 连接（缺少 ${file}）。请确保 Chrome 或 Edge 已打开并启用了 Agy Browser Bridge 扩展。`,
+  );
+}
+
+async function resolveBridgeForTab(stateDir, tabId, explicitBrowser = '') {
+  const norm = normalizeBridgeBrowser(explicitBrowser);
+  if (norm) return readBridgeInfo(stateDir, norm);
+  const bridges = listConnectedBridges(stateDir);
+  if (bridges.length <= 1 || typeof tabId !== 'number') {
+    return readBridgeInfo(stateDir, '');
   }
-  return info;
+  const matches = await Promise.all(
+    bridges.map(async info => {
+      try {
+        const res = await postBridge(info, '/command', { action: 'list_tabs', params: {} }, 5_000);
+        const tabs = Array.isArray(res?.result?.tabs) ? res.result.tabs : [];
+        return tabs.some(t => t?.id === tabId) ? info : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return matches.find(Boolean) || bridges[0];
+}
+
+const MAX_BRIDGE_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+function assertHttpUrl(rawUrl, fieldName = 'url') {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || ''));
+  } catch {
+    throw new Error(`无效的 ${fieldName}：仅支持 http:// 或 https:// 网址`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`不允许的协议（${parsed.protocol}）：仅支持 http:// 或 https://`);
+  }
+  return parsed.href;
+}
+
+function applySilentBridgeDefaults(action, rawParams = {}) {
+  const params = rawParams && typeof rawParams === 'object' ? { ...rawParams } : {};
+  if (action === 'new_tab') {
+    if (params.url !== undefined && params.url !== 'about:blank') {
+      params.url = assertHttpUrl(params.url, 'url');
+    }
+    if (params.active === undefined) params.active = false;
+  } else if (action === 'navigate') {
+    params.url = assertHttpUrl(params.url, 'url');
+  } else if (action === 'switch_tab') {
+    if (params.focusWindow === undefined) params.focusWindow = false;
+  } else if (action === 'screenshot') {
+    if (params.activate === undefined) params.activate = false;
+  }
+  return params;
 }
 
 function postBridge(info, pathname, payload, timeoutMs = 35_000) {
@@ -165,7 +273,15 @@ function postBridge(info, pathname, payload, timeoutMs = 35_000) {
       },
       res => {
         const chunks = [];
-        res.on('data', chunk => chunks.push(chunk));
+        let totalBytes = 0;
+        res.on('data', chunk => {
+          totalBytes += chunk.length;
+          if (totalBytes > MAX_BRIDGE_RESPONSE_BYTES) {
+            req.destroy(new Error('Agy Browser Bridge 响应体过大'));
+            return;
+          }
+          chunks.push(chunk);
+        });
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
           try {
@@ -181,8 +297,11 @@ function postBridge(info, pathname, payload, timeoutMs = 35_000) {
         });
       },
     );
-    req.on('timeout', () => req.destroy(new Error('Agy Browser Bridge 请求超时')));
-    req.on('error', err => reject(new Error(`无法连接 Agy Browser Bridge (127.0.0.1:${info.port}): ${err.message}`)));
+    const browserLabel = info.browser === 'edge' ? 'Microsoft Edge' : info.browser === 'chrome' ? 'Google Chrome' : '浏览器';
+    const actionLabel = typeof payload?.action === 'string' && payload.action ? payload.action : pathname;
+    const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
+    req.on('timeout', () => req.destroy(new Error(`Agy Browser Bridge 请求超时（${browserLabel} · ${actionLabel}，${timeoutSec}s）。若目标标签页处于后台，可能被浏览器省电/休眠节流；该操作可能仍在执行，请先用 browser_status 或 browser_eval 核查页面状态再重试，避免重复提交。`)));
+    req.on('error', err => reject(new Error(err.message?.startsWith('Agy Browser Bridge 请求超时') ? err.message : `无法连接 Agy Browser Bridge (127.0.0.1:${info.port}): ${err.message}`)));
     if (body) req.write(body);
     req.end();
   });
@@ -193,17 +312,73 @@ export async function callAgyBrowser(action, params = {}, options = {}) {
   if (!AGY_BROWSER_ACTIONS.includes(cleanAction)) {
     throw new Error(`不支持的浏览器桥接操作: ${action}`);
   }
+  const rawParams = params && typeof params === 'object' ? { ...params } : {};
+  const explicitBrowser = normalizeBridgeBrowser(options.browser || rawParams.browser);
+  delete rawParams.browser;
+  const safeParams = applySilentBridgeDefaults(cleanAction, rawParams);
   const stateDir = options.stateDir || process.env.AGY_BROWSER_STATE_DIR || DEFAULT_AGY_BROWSER_STATE_DIR;
-  const info = readBridgeInfo(stateDir);
-  const response = await postBridge(info, '/command', { action: cleanAction, params }, options.timeoutMs || 35_000);
+
+  if (cleanAction === 'status' && !explicitBrowser) {
+    const bridges = listConnectedBridges(stateDir);
+    if (bridges.length === 0) {
+      readBridgeInfo(stateDir, '');
+    }
+    const entries = await Promise.all(
+      bridges.map(async info => {
+        const key = info.browser || 'default';
+        try {
+          const res = await postBridge(info, '/command', { action: 'status', params: {} }, options.timeoutMs || 5_000);
+          return [key, { connected: true, port: info.port, ...res.result }];
+        } catch (err) {
+          return [key, { connected: false, port: info.port, error: err instanceof Error ? err.message : String(err) }];
+        }
+      }),
+    );
+    const browsers = Object.fromEntries(entries);
+    const primary = entries.find(([, v]) => v.connected)?.[1] || {};
+    return {
+      ...primary,
+      connected: entries.some(([, v]) => v.connected),
+      browsers,
+    };
+  }
+
+  if (cleanAction === 'list_tabs' && !explicitBrowser) {
+    const bridges = listConnectedBridges(stateDir);
+    if (bridges.length === 0) readBridgeInfo(stateDir, '');
+    const allTabs = [];
+    for (const info of bridges) {
+      try {
+        const res = await postBridge(info, '/command', { action: 'list_tabs', params: {} }, options.timeoutMs || 8_000);
+        const tabs = Array.isArray(res?.result?.tabs) ? res.result.tabs : [];
+        for (const tab of tabs) {
+          allTabs.push({ ...tab, ...(info.browser ? { browser: info.browser } : {}) });
+        }
+      } catch {}
+    }
+    return { tabs: allTabs };
+  }
+
+  const info = await resolveBridgeForTab(stateDir, safeParams.tabId, explicitBrowser);
+  const response = await postBridge(info, '/command', { action: cleanAction, params: safeParams }, options.timeoutMs || 35_000);
   const result = response.result;
 
   if (cleanAction === 'screenshot' && result?.base64) {
     const destDir = path.join(stateDir, 'screenshots');
     mkdirSync(destDir, { recursive: true });
-    const outPath = params?.outputPath
-      ? path.resolve(String(params.outputPath))
-      : path.join(destDir, `screenshot-${Date.now()}.png`);
+    const realDestDir = realpathSync(destDir);
+    let outPath = path.join(realDestDir, `screenshot-${Date.now()}.png`);
+    if (safeParams.outputPath) {
+      const candidate = path.resolve(realDestDir, path.basename(String(safeParams.outputPath)));
+      const rawResolved = path.resolve(String(safeParams.outputPath));
+      const rel = path.relative(realDestDir, rawResolved);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        outPath = rawResolved;
+      } else {
+        outPath = candidate;
+      }
+      if (!outPath.toLowerCase().endsWith('.png')) outPath = `${outPath}.png`;
+    }
     mkdirSync(path.dirname(outPath), { recursive: true });
     const buf = Buffer.from(result.base64, 'base64');
     writeFileSync(outPath, buf);
@@ -220,17 +395,19 @@ export async function callAgyBrowser(action, params = {}, options = {}) {
 
 export async function probeAgyBrowserStatus(options = {}) {
   const stateDir = options.stateDir || process.env.AGY_BROWSER_STATE_DIR || DEFAULT_AGY_BROWSER_STATE_DIR;
-  const file = getAgyBrowserBridgeFile(stateDir);
-  if (!existsSync(file)) {
-    return { connected: false, bridgePresent: false, controlEnabled: false, error: '未连接浏览器扩展' };
+  const bridges = listConnectedBridges(stateDir);
+  const explicitBrowser = normalizeBridgeBrowser(options.browser);
+  if (bridges.length === 0) {
+    return { connected: false, bridgePresent: false, controlEnabled: false, browsers: {}, error: '未连接浏览器扩展' };
   }
   try {
-    const status = await callAgyBrowser('status', {}, { stateDir, timeoutMs: options.timeoutMs || 3_000 });
+    const status = await callAgyBrowser('status', {}, { stateDir, browser: explicitBrowser, timeoutMs: options.timeoutMs || 3_000 });
     return {
-      connected: true,
+      connected: Boolean(status?.connected ?? true),
       bridgePresent: true,
       controlEnabled: Boolean(status?.controlEnabled ?? true),
       activeTab: status?.activeTab || null,
+      browsers: status?.browsers || (explicitBrowser ? { [explicitBrowser]: status } : {}),
       error: null,
     };
   } catch (err) {
@@ -238,6 +415,7 @@ export async function probeAgyBrowserStatus(options = {}) {
       connected: false,
       bridgePresent: true,
       controlEnabled: false,
+      browsers: {},
       error: err instanceof Error ? err.message : String(err),
     };
   }

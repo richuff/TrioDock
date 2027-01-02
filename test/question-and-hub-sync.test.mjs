@@ -42,7 +42,20 @@ test('extractChoices handles explicit numbered choices when prompted', () => {
   assert.equal(parsed.options[1].id, '2');
 });
 
-test('ProgressHub.syncJob tracks TrioDock built-in agent lifecycle and deduplicates unchanged ticks', () => {
+test('extractChoices keeps full untruncated option text and description even at length 43', () => {
+  const longOpt = '重装 Git for Windows 到默认位置（最稳）：彻底退出 Grok Build 并清理残留路径后重新安装';
+  const parsed = extractChoices(`请选择：\n1. ${longOpt}\n2. 仅修改环境变量`);
+  assert.ok(parsed);
+  assert.ok(parsed.options[0].label.endsWith('…'));
+  assert.equal(parsed.options[0].fullText, longOpt);
+  assert.equal(parsed.options[0].description, longOpt);
+  const edge43 = '一'.repeat(43);
+  const edgeParsed = extractChoices(`请选择：\n1. ${edge43}\n2. 取消`);
+  assert.equal(edgeParsed.options[0].label.length, 43);
+  assert.equal(edgeParsed.options[0].description, edge43);
+});
+
+test('ProgressHub.syncJob updates task status without emitting synthetic hub_reports spam', () => {
   const dir = mkdtempSync(join(tmpdir(), 'triodock-hubsync-'));
   const store = new Store(join(dir, 'triodock.sqlite'));
   try {
@@ -67,8 +80,8 @@ test('ProgressHub.syncJob tracks TrioDock built-in agent lifecycle and deduplica
     assert.equal(snap.tasks.length, 1);
     assert.equal(snap.tasks[0].status, 'done');
     assert.equal(snap.tasks[0].progress, 100);
-    // queued -> running -> done (duplicate running tick skipped!)
-    assert.equal(snap.reports.length, 3);
+    // Lifecycle sync updates task status/progress only; reports must come from explicit AI/user calls.
+    assert.equal(snap.reports.length, 0);
   } finally {
     store.db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -134,7 +147,7 @@ test('ProgressHub collapses multi-turn follow-up jobs into one conversation task
     assert.equal(snap.tasks[0].title, 'TrioDock 代码审查与清理');
     assert.equal(snap.tasks[0].status, 'done');
     assert.equal(snap.tasks[0].progress, 100);
-    assert.ok(snap.reports.length >= 3);
+    assert.equal(snap.reports.length, 0);
   } finally {
     store.db.close();
     rmSync(dir, { recursive: true, force: true });

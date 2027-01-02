@@ -66,7 +66,7 @@
   font-size: 12.5px;
 }
 .dsh-sync-banner > svg {
-  color: #d97706;
+  color: var(--gold, light-dark(#d97706, #fbbf24));
   flex-shrink: 0;
 }
 .dsh-sync-text {
@@ -346,8 +346,8 @@
   background: var(--accent);
 }
 .dsh-btn.is-danger {
-  background: #dc2626;
-  border-color: #dc2626;
+  background: light-dark(#dc2626, #b91c1c);
+  border-color: light-dark(#dc2626, #b91c1c);
   color: #fff;
 }
 .dsh-btn-ghost {
@@ -363,7 +363,7 @@
   color: var(--ink);
 }
 .dsh-btn-ghost.is-danger:hover:not(:disabled) {
-  color: #dc2626;
+  color: var(--red, light-dark(#dc2626, #f87171));
   background: color-mix(in srgb, #dc2626 10%, transparent);
 }
 
@@ -519,7 +519,7 @@
   font-weight: 560;
 }
 .dsh-field > span em {
-  color: #dc2626;
+  color: var(--red, light-dark(#dc2626, #f87171));
   font-style: normal;
 }
 .dsh-field input,
@@ -585,19 +585,14 @@
   font-size: 12px;
 }
 .dsh-fetch-status.is-ok {
-  color: #15803d;
+  color: var(--green, light-dark(#15803d, #86efac));
   background: color-mix(in srgb, #16a34a 11%, var(--surface));
   border: 1px solid color-mix(in srgb, #16a34a 35%, var(--line));
 }
 .dsh-fetch-status.is-err {
-  color: #b91c1c;
+  color: var(--red, light-dark(#b91c1c, #fca5a5));
   background: color-mix(in srgb, #dc2626 10%, var(--surface));
   border: 1px solid color-mix(in srgb, #dc2626 35%, var(--line));
-}
-.dsh-remote-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 .dsh-remote-controls {
   display: flex;
@@ -763,8 +758,8 @@
   cursor: pointer;
 }
 .dsh-icon-mini:hover { background: var(--hover); color: var(--ink); }
-.dsh-icon-mini.is-star { color: #d97706; }
-.dsh-icon-mini.is-danger:hover { color: #dc2626; }
+.dsh-icon-mini.is-star { color: var(--gold, light-dark(#d97706, #fbbf24)); }
+.dsh-icon-mini.is-danger:hover { color: var(--red, light-dark(#dc2626, #f87171)); }
 .dsh-show-all-btn {
   align-self: center;
   margin-top: 4px;
@@ -978,7 +973,7 @@
   background: color-mix(in srgb, var(--prov-color, var(--accent)) 13%, transparent);
 }
 .model-prov-badge.is-warn {
-  color: #b45309;
+  color: var(--gold, light-dark(#b45309, #fbbf24));
   background: color-mix(in srgb, #f59e0b 18%, transparent);
 }
 .model-prov-count {

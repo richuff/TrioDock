@@ -211,7 +211,14 @@ test('web/mobile PWA guards: onBrowserActivity override, app-shell portals, and 
   assert.match(ctxOverview, /document\.querySelector\(['"]\.app-shell['"]\)/);
 
   const mobileCss = readFileSync(new URL('../src/mobile.css', import.meta.url), 'utf8');
-  assert.match(mobileCss, /\.rail\s+\.rail-workbench[\s\S]*?flex-direction:\s*row/);
-  assert.match(mobileCss, /data-kb-open='true'/);
+  assert.match(mobileCss, /\.app-shell\s*>\s*\.rail[\s\S]*?display:\s*none/);
+  assert.match(mobileCss, /\.mobile-switcher-backdrop\s*\{[\s\S]*?display:\s*block;/);
+  assert.match(mobileCss, /\.mobile-switcher-popover\s*\{[\s\S]*?display:\s*block;[\s\S]*?max-height:/);
+  assert.match(mobileCss, /\.mobile-switcher-busy-dot/);
+  assert.match(mobileCss, /\.sidebar-mobile-agents/);
   assert.match(mobileCss, /\.changes-mobile-close/);
+
+  const mobileSwitcher = readFileSync(new URL('../src/components/MobileSwitcher.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(mobileSwitcher, /createPortal\([\s\S]*?,\s*document\.body\s*,?\s*\)/);
+  assert.match(mobileSwitcher, /document\.querySelector\(['"]\.app-shell['"]\)/);
 });

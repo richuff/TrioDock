@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useState, useMemo, useRef } from 'react';
-import { Copy, Check, FolderOpen, FileText, Code2, Image as ImageIcon, AlertCircle } from 'lucide-react';
+import { ArrowLeft, Copy, Check, FolderOpen, FileText, Code2, Image as ImageIcon, AlertCircle } from 'lucide-react';
 import { api } from '../client/api';
 import { RenderedMarkdown } from './RenderedMarkdown';
 const DiffViewer = lazy(() => import('./DiffViewer').then(m => ({ default: m.DiffViewer })));
@@ -35,7 +35,7 @@ function getFileType(filePath) {
   return 'code';
 }
 
-export function FilePreview({ file, activeWorkspace }) {
+export function FilePreview({ file, activeWorkspace, onBack, backLabel }) {
   const filePath = file?.path || '';
   const isVirtual = Boolean(file?.virtual);
   const virtualContent = typeof file?.content === 'string' ? file.content : '';
@@ -167,6 +167,17 @@ export function FilePreview({ file, activeWorkspace }) {
     <div className="file-preview-container">
       <div className="file-preview-toolbar">
         <div className="file-preview-info">
+          {onBack && (
+            <button
+              type="button"
+              className="icon-button tiny preview-back-btn"
+              title={backLabel || '返回上一级'}
+              aria-label={backLabel || '返回上一级'}
+              onClick={onBack}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+            </button>
+          )}
           {fileType === 'markdown' && <FileText size={14} className="preview-type-icon" />}
           {fileType === 'image' && <ImageIcon size={14} className="preview-type-icon" />}
           {(fileType === 'code' || fileType === 'html') && <Code2 size={14} className="preview-type-icon" />}

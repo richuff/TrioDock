@@ -23,6 +23,101 @@ const taskInput = z.object({
   sideParentId: z.string().max(170).optional(),
 });
 const retryable = ['failed', 'interrupted', 'canceled'];
+const INTERRUPTED_STATES = new Set(['canceled', 'interrupted', 'failed']);
+const SESSION_ERROR_RE = /session.*(?:not found|invalid|expired|missing|closed)|no conversation found|conversation.*not found|无法恢复指定会话|未找到.*会话/i;
+
+function readTurnBlocks(store, job) {
+  if (!job?.id) return [];
+  if (typeof store.turnBlocks === 'function') {
+    try { return store.turnBlocks(job.id) || []; } catch { return []; }
+  }
+  return [];
+}
+
+function summarizeTurnTrace(store, job, maxChars = 1800) {
+  const blocks = readTurnBlocks(store, job);
+  if (!blocks.length) return '';
+  const thoughts = [];
+  const actions = [];
+  for (const block of blocks) {
+    if (block.kind === 'summary') {
+      const text = String(block.content?.text || '').replace(/\s+/g, ' ').trim();
+      if (text) thoughts.push(text.length > 360 ? `${text.slice(0, 220)} … ${text.slice(-120)}` : text);
+    } else if (block.kind === 'diff') {
+      const target = String(block.path || '').trim();
+      if (target) actions.push(`修改文件 ${target}`);
+    } else if (block.kind === 'terminal') {
+      const cmd = String(block.input?.command || block.input?.CommandLine || block.name || '').replace(/\s+/g, ' ').trim();
+      if (cmd) actions.push(`执行命令 ${cmd.slice(0, 120)}`);
+    } else if (block.kind === 'tool') {
+      const name = String(block.name || 'tool').replace(/\s+/g, ' ').trim().slice(0, 60);
+      const target = String(block.path || block.input?.path || block.input?.command || block.input?.CommandLine || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+      actions.push(`调用 ${name}${target ? `: ${target}` : ''}`);
+    }
+  }
+  const parts = [];
+  if (thoughts.length) parts.push(`思考记录：\n${thoughts.slice(-3).map(t => `- ${t}`).join('\n')}`);
+  if (actions.length) parts.push(`工具操作：\n${actions.slice(-10).map(a => `- ${a}`).join('\n')}`);
+  const text = parts.join('\n');
+  return text.length > maxChars ? text.slice(-maxChars) : text;
+}
+
+function buildPriorTurnContextNote(store, job, mode = 'interrupted') {
+  if (!job) return '';
+  const sections = [];
+  const prompt = String(job.prompt || '').trim();
+  const output = String(job.output || '').trim();
+  const error = String(job.error || '').trim();
+  const trace = summarizeTurnTrace(store, job, 1800);
+  if (!prompt && !output && !trace) return '';
+  if (prompt) sections.push(`用户指令：\n${prompt.slice(-1500)}`);
+  if (trace) sections.push(trace);
+  if (output) sections.push(`已输出内容（未完成）：\n${output.slice(-2400)}`);
+  if (error) sections.push(`终止原因：${error.slice(0, 300)}`);
+  const heading = mode === 'retry'
+    ? '系统上下文：本轮正在重试此前失败或中断的执行尝试。以下是上一次尝试的思考记录、操作与部分输出，请保留已有上下文并继续或修正执行（不要假装从未处理过）：'
+    : '系统上下文：上一轮对话在执行中被中断或失败（原生会话可能未完整保存该轮记忆）。以下是上一段会话的记录，请在此基础上衔接并回应用户本轮消息：';
+  return `${heading}\n${sections.join('\n\n')}`.slice(0, 5200);
+}
+
+function buildSeededConversation(store, conversation, { excludeJobId = null } = {}) {
+  let priorSeed = [];
+  for (let i = conversation.length - 1; i >= 0; i -= 1) {
+    if (conversation[i]?.importedSeed?.length) {
+      priorSeed = conversation[i].importedSeed;
+      break;
+    }
+  }
+  const turns = conversation
+    .filter(item => item.id !== excludeJobId)
+    .slice(0, 12)
+    .reverse()
+    .flatMap(item => {
+      const entries = [];
+      if (item.prompt) entries.push({ role: 'user', text: item.prompt.slice(-4500) });
+      const trace = INTERRUPTED_STATES.has(item.state) || !item.output
+        ? summarizeTurnTrace(store, item, 1400)
+        : '';
+      const out = String(item.output || '').trim().slice(-4500);
+      const statusTag = INTERRUPTED_STATES.has(item.state)
+        ? `[本轮${item.state === 'failed' ? '执行失败' : '被中断'}${item.error ? '：' + String(item.error).slice(0, 200) : ''}]`
+        : '';
+      const assistantText = [statusTag, trace, out].filter(Boolean).join('\n');
+      if (assistantText) entries.push({ role: 'assistant', text: assistantText.slice(-4500) });
+      return entries;
+    });
+  const rawSeed = [...priorSeed, ...turns].slice(-80);
+  if (!rawSeed.length) return undefined;
+  const seed = [];
+  let totalChars = 0;
+  for (let i = rawSeed.length - 1; i >= 0; i -= 1) {
+    const len = String(rawSeed[i].text || '').length;
+    if (seed.length > 0 && totalChars + len > 60000) break;
+    seed.unshift(rawSeed[i]);
+    totalChars += len;
+  }
+  return seed.length ? seed : undefined;
+}
 const CJK_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF\u3040-\u30FF]/g;
 function estimateTokens(text) {
   if (typeof text !== 'string' || !text) return 0;
@@ -67,7 +162,7 @@ export class Scheduler {
     return this.claudeReady ? this.claudeReady() : Boolean(this.claudeKey());
   }
 
-  submit(input, principal = { agent: 'user' }, { requireAutomatic = false, continuation, linkedFrom, packet, deferStart = false, importedThread, seed, resumeSessionId, resumeTransport, permissionUpgraded = false } = {}) {
+  submit(input, principal = { agent: 'user' }, { requireAutomatic = false, continuation, linkedFrom, packet, deferStart = false, importedThread, seed, resumeSessionId, resumeTransport, permissionUpgraded = false, interruptedContext } = {}) {
     if (this.closed) throw new Error('应用正在退出');
     const data = taskInput.parse(input);
     const claudeReady = this.claudeAutomatic();
@@ -113,6 +208,7 @@ export class Scheduler {
         ...(packet ? { contextPacket: packet } : {}),
         ...(importedThread ? { importedFrom: importedThread.id, importedSeed: importedThread.seed } : {}),
         ...(seed?.length ? { importedSeed: seed } : {}),
+        ...(interruptedContext ? { interruptedContext } : {}),
         ...(permissionUpgraded ? { permissionUpgraded: true } : {}),
         ...(continuation ? { conversationId: continuation.conversationId || continuation.id } : {}),
         ...((linkedFrom?.isolated || principal.isolated) ? { isolated: true, baseCommit: linkedFrom?.baseCommit || principal.baseCommit } : {}),
@@ -232,9 +328,16 @@ export class Scheduler {
         ? conversation.filter(item => !item.write).flatMap(item => [item.sessionId, item.resumeSessionId]).filter(Boolean)
         : [],
     );
+    const brokenSessionIds = new Set(
+      conversation
+        .filter(item => item.error && SESSION_ERROR_RE.test(item.error))
+        .flatMap(item => [item.sessionId, item.resumeSessionId])
+        .filter(Boolean),
+    );
     const resumed = conversation.find(item => {
-      const sid = item.sessionId || (item.importedFrom ? item.resumeSessionId : '');
-      return sid && (item.agent === 'codex' || item.agent === 'claude' || item.agent === 'codebuddy' || item.agent === 'deepseek' || item.resumable) &&
+      const sid = item.sessionId || item.resumeSessionId || '';
+      if (!sid || brokenSessionIds.has(sid)) return false;
+      return (item.agent === 'codex' || item.agent === 'claude' || item.agent === 'codebuddy' || item.agent === 'deepseek' || item.resumable) &&
         !poisonedCodeBuddySessions.has(sid) &&
         (!write || item.agent !== 'antigravity' || (!changesAgyWorkspace && item.resumeTransport === 'acp' && item.cwd === parent.cwd));
     });
@@ -253,22 +356,10 @@ export class Scheduler {
       baseCommit: resumed.baseCommit ?? parent.baseCommit,
       workspaceWriteInPlace: resumed.workspaceWriteInPlace ?? parent.workspaceWriteInPlace,
     };
-    const priorSeed = conversation.find(item => item.importedFrom && item.importedSeed?.length)?.importedSeed || [];
-    const rawSeed = resumed ? undefined : [...priorSeed, ...conversation.slice(0, 12).reverse().flatMap(item => [
-      item.prompt && { role: 'user', text: item.prompt.slice(-4500) },
-      item.output && { role: 'assistant', text: item.output.slice(-4500) },
-    ]).filter(Boolean)].slice(-80);
-    let seed;
-    if (rawSeed?.length) {
-      seed = [];
-      let totalChars = 0;
-      for (let i = rawSeed.length - 1; i >= 0; i--) {
-        const len = String(rawSeed[i].text || '').length;
-        if (seed.length > 0 && totalChars + len > 60000) break;
-        seed.unshift(rawSeed[i]);
-        totalChars += len;
-      }
-    }
+    const seed = resumed ? undefined : buildSeededConversation(this.store, conversation);
+    const interruptedContext = resumed && INTERRUPTED_STATES.has(parent.state)
+      ? buildPriorTurnContextNote(this.store, parent, 'interrupted')
+      : '';
     const prompt = taskInput.shape.prompt.parse(text);
     return this.submit({
       modelId: Object.hasOwn(settings,'modelId') ? settings.modelId : parent.modelId, effort: Object.hasOwn(settings,'effort') ? settings.effort : parent.effort,
@@ -277,7 +368,7 @@ export class Scheduler {
       agent: parent.agent, workspaceId: parent.workspaceId, prompt,
       title: prompt.split(/\r?\n/)[0].slice(0, 100), write, followUp: settings.followUp,
       ...(parent.sideQuestion ? { sideQuestion: true, ...(parent.sideParentId ? { sideParentId: parent.sideParentId } : {}) } : {}),
-    }, undefined, { requireAutomatic: true, continuation: previous, seed, permissionUpgraded });
+    }, undefined, { requireAutomatic: true, continuation: previous, seed, permissionUpgraded, interruptedContext });
   }
 
   update(id, data, message) {
@@ -506,8 +597,14 @@ export class Scheduler {
         ? '系统偏好：如需与其它 Agent（Claude / Antigravity / Codex / OpenCode / CodeBuddy / DeepSeek）协作、复核或委派子任务，必须优先调用 TrioDock MCP 工具 delegate_to_<agent>（或 delegate_task，先用 list_workspaces 获取 workspaceId），并用 task_status / task_result 跟踪结果；严禁通过 shell/PowerShell 直接调用本地 CLI 或自写临时脚本（如 run_codebuddy.py / codebuddy -p），否则 TrioDock 无法展示子任务进度、实时流和工位状态。只有 MCP 调用明确返回错误时才说明具体报错，不要静默绕开。\n\n'
         : '';
       const isSlashCommand = /^\/[a-z][\w-]*(?:\s|$)/i.test(String(job.prompt || '').trim());
-      const prefixNote = isSlashCommand ? '' : (upgradeNote + selfGuardNote + browserNote + delegateNote);
-      const codexPrefix = isSlashCommand ? '' : (selfGuardNote + browserNote + delegateNote);
+      const priorContextNote = [job.interruptedContext, job.priorAttemptContext]
+        .map(s => String(s || '').trim())
+        .filter(Boolean)
+        .join('\n\n')
+        .slice(0, 6000);
+      const priorContextPrefix = priorContextNote ? `${priorContextNote}\n\n用户本轮消息：\n` : '';
+      const prefixNote = isSlashCommand ? '' : (upgradeNote + selfGuardNote + browserNote + delegateNote + priorContextPrefix);
+      const codexPrefix = isSlashCommand ? '' : (selfGuardNote + browserNote + delegateNote + priorContextPrefix);
       const codexJob = codexPrefix ? { ...job, prompt: codexPrefix + job.prompt } : job;
       const externalPrompt = job.agent !== 'codex' && !job.resumeSessionId && job.importedSeed?.length
         ? { ...job, prompt: prefixNote + '此前对话（仅供上下文）：\n' + JSON.stringify(job.importedSeed) + '\n\n用户本轮消息：\n' + job.prompt }
@@ -683,13 +780,32 @@ export class Scheduler {
     }
     const claudeReady = this.claudeAutomatic();
     const nextState = job.agent === 'claude' && !claudeReady ? 'manual' : job.needsWriteApproval ? 'permission' : 'queued';
-    const resetIsolation = Boolean(job.write && !job.resumeSessionId);
+    const sessionFailed = Boolean(job.error && SESSION_ERROR_RE.test(job.error));
+    const priorSessionId = !sessionFailed ? (job.sessionId || job.resumeSessionId || '') : '';
+    const canResumePrior = Boolean(
+      priorSessionId && (
+        job.agent === 'codex' || job.agent === 'claude' || job.agent === 'codebuddy' || job.agent === 'deepseek' || job.resumable
+      ),
+    );
+    const resetIsolation = Boolean(job.write && !canResumePrior && !job.resumeSessionId);
+    const priorAttemptContext = buildPriorTurnContextNote(this.store, job, 'retry') || job.priorAttemptContext || null;
+    const key = job.conversationId || job.id;
+    const conversation = !canResumePrior && key
+      ? this.store.jobs().filter(item => item.agent === job.agent && (item.conversationId || item.id) === key)
+      : [];
+    const fallbackSeed = !canResumePrior && conversation.length > 1
+      ? buildSeededConversation(this.store, conversation, { excludeJobId: job.id })
+      : job.importedSeed;
     const label = { manual: '等待在 Claude Desktop 中发送', permission: '等待批准隔离工作区写入', queued: '已重新排队' }[nextState];
     return this.updateAndPump(id, {
       state: nextState,
       cwd: resetIsolation ? this.workspace(job.workspaceId).path : job.cwd,
       isolated: resetIsolation ? false : job.isolated,
       ...(resetIsolation ? { baseCommit: null, workspaceWriteInPlace: false } : {}),
+      resumeSessionId: canResumePrior ? priorSessionId : null,
+      resumeTransport: canResumePrior ? (job.resumeTransport || null) : null,
+      ...(fallbackSeed?.length ? { importedSeed: fallbackSeed } : {}),
+      ...(priorAttemptContext ? { priorAttemptContext } : {}),
       output: '', error: null, approval: null, permissionNotice: null, cost: null, telemetry: null,
       sessionId: null, resumable: false, started: null, attempt: (job.attempt || 0) + 1,
     }, label);

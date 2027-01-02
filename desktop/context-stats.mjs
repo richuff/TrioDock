@@ -2120,7 +2120,7 @@ function collectDeepSeek(homeDir, targetSessionId, cutoffMs = 0, env = null) {
 
     let text = '';
     try {
-      text = zstdDecompressSync(readFileSync(f.path)).toString('utf8');
+      text = zstdDecompressSync(readFileSync(f.path), { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8');
     } catch {
       continue;
     }
@@ -2438,6 +2438,16 @@ function collectDeepSeek(homeDir, targetSessionId, cutoffMs = 0, env = null) {
 
 /* ── Aggregator ── */
 const aggregateCache = new Map();
+const AGGREGATE_CACHE_MAX = 24;
+
+function setAggregateCache(key, entry) {
+  aggregateCache.delete(key);
+  aggregateCache.set(key, entry);
+  while (aggregateCache.size > AGGREGATE_CACHE_MAX) {
+    const oldest = aggregateCache.keys().next().value;
+    aggregateCache.delete(oldest);
+  }
+}
 
 export function collectContextStats(options = {}) {
   const homeDir = options.home || HOME;
@@ -2451,14 +2461,21 @@ export function collectContextStats(options = {}) {
   const extraCodexDirs = Array.isArray(options.codexSessionsDirs)
     ? options.codexSessionsDirs
     : (options.codexProfile ? [path.join(options.codexProfile, 'sessions')] : []);
-  const cacheKey = `${homeDir}:${days}:${engineFilter}:${sessionId}:${extraCodexDirs.join('|')}`;
+  const dshHomeKey = options.env?.DSH_HOME || process.env.DSH_HOME || '';
+  const cacheKey = `${homeDir}:${dshHomeKey}:${days}:${engineFilter}:${sessionId}:${extraCodexDirs.join('|')}`;
   const cached = aggregateCache.get(cacheKey);
   // Single-session detail reads 1 file (already guarded by mtimeMs:size sessionCache),
-  // so keep TTL short (2s) for live active sessions while keeping full overview at 60s.
-  const cacheTtlMs = sessionId ? 2_000 : 60_000;
+  // so keep TTL short (2s) for live active sessions while keeping full overview at 5min.
+  const cacheTtlMs = sessionId ? 2_000 : 300_000;
   if (!force && cached && Date.now() - cached.at < cacheTtlMs) {
-    if (compact && !sessionId && cached.data?.execRecords?.length) {
-      return { ...cached.data, execRecords: [] };
+    aggregateCache.delete(cacheKey);
+    aggregateCache.set(cacheKey, cached);
+    if (compact && !sessionId) {
+      return {
+        ...cached.data,
+        execRecords: [],
+        sessions: Array.isArray(cached.data?.sessions) ? cached.data.sessions.slice(0, 120) : [],
+      };
     }
     return cached.data;
   }
@@ -2504,7 +2521,7 @@ export function collectContextStats(options = {}) {
       generatedAt: new Date().toISOString(),
       dataHash: enriched?.contextEventsHash || 'empty',
     };
-    aggregateCache.set(cacheKey, { at: Date.now(), data: detailRes });
+    setAggregateCache(cacheKey, { at: Date.now(), data: detailRes });
     return detailRes;
   }
 
@@ -2670,9 +2687,13 @@ export function collectContextStats(options = {}) {
     })),
   };
 
-  aggregateCache.set(cacheKey, { at: Date.now(), data: payload });
-  if (compact && payload.execRecords?.length) {
-    return { ...payload, execRecords: [] };
+  setAggregateCache(cacheKey, { at: Date.now(), data: payload });
+  if (compact) {
+    return {
+      ...payload,
+      execRecords: [],
+      sessions: payload.sessions.slice(0, 120),
+    };
   }
   return payload;
 }

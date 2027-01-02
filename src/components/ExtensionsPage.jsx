@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Blocks,
@@ -89,6 +89,8 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
   const [noteSaving, setNoteSaving] = useState(false);
   const [newNoteOpen, setNewNoteOpen] = useState(false);
   const [newNotePath, setNewNotePath] = useState('');
+  const vaultLoadedRef = useRef(false);
+  const skillReqSeqRef = useRef(0);
 
   const notify = useCallback(msg => onNotice?.(msg), [onNotice]);
 
@@ -112,7 +114,9 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
       setVaultCwd(res.cwd || '');
       setVaultEntries(Array.isArray(res.entries) ? res.entries : []);
       setSearchResults(null);
+      if (relPath === '') vaultLoadedRef.current = true;
     } catch (err) {
+      if (relPath === '') vaultLoadedRef.current = true;
       setError(err?.message || '读取 Obsidian 仓库失败');
     } finally {
       setVaultLoading(false);
@@ -124,10 +128,23 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
   }, [loadSnapshot]);
 
   useEffect(() => {
-    if (tab === 'obsidian' && data?.obsidian?.vaultExists && vaultEntries.length === 0 && !vaultLoading) {
+    if (tab === 'obsidian' && data?.obsidian?.vaultExists && !vaultLoadedRef.current && !vaultLoading) {
       void loadVaultDir('');
     }
-  }, [tab, data?.obsidian?.vaultExists, vaultEntries.length, vaultLoading, loadVaultDir]);
+  }, [tab, data?.obsidian?.vaultExists, vaultLoading, loadVaultDir]);
+
+  useEffect(() => {
+    if (!specOpen) return undefined;
+    const onKey = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setSpecOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [specOpen]);
 
   const handleSyncMcp = async (name, clients) => {
     if (!clients.length) return;
@@ -145,16 +162,19 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
   };
 
   const handleSelectSkill = async (skill) => {
+    const seq = ++skillReqSeqRef.current;
     setSelectedSkill(skill);
     setSkillLoading(true);
     setSkillContent('');
     try {
       const res = await api.extensionReadSkill(skill.path);
+      if (seq !== skillReqSeqRef.current) return;
       setSkillContent(res.content || '');
     } catch (err) {
+      if (seq !== skillReqSeqRef.current) return;
       setSkillContent(`无法读取：${err?.message || '未知错误'}`);
     } finally {
-      setSkillLoading(false);
+      if (seq === skillReqSeqRef.current) setSkillLoading(false);
     }
   };
 
@@ -517,7 +537,7 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
             })}
             {pluginList.length === 0 && (
               <div className="ext-plugin-empty">
-                {pluginSource === 'triodock' ? (
+                {pluginSource === 'triodock' && !query.trim() ? (
                   <>
                     <Blocks size={22} />
                     <div>
@@ -680,7 +700,7 @@ export function ExtensionsPage({ initialTab = 'mcp', onNotice }) {
                     );
                   })}
                 </div>
-                <button type="button" className="ext-icon-btn" title="新建笔记" onClick={() => setNewNoteOpen(v => !v)}>
+                <button type="button" className="ext-icon-btn" title="新建笔记" aria-label="新建笔记" onClick={() => setNewNoteOpen(v => !v)}>
                   <Plus size={14} />
                 </button>
               </div>

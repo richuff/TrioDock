@@ -100,7 +100,31 @@ function CodexProviderEditorModal({ initial, presets, onClose, onSaved }) {
         authMode: form.authMode,
         apiKey: form.clearApiKey ? '' : form.apiKey.trim(),
       });
-      setForm(prev => ({ ...prev, testing: false, testResult: res }));
+      setForm(prev => {
+        if (!res?.ok || !Array.isArray(res.models) || !res.models.length) {
+          return { ...prev, testing: false, testResult: res };
+        }
+        const seen = new Set(prev.models.map(m => m.id));
+        const nextModels = [...prev.models];
+        let added = 0;
+        for (const m of res.models) {
+          const mid = String(m?.id || '').trim();
+          if (!mid || seen.has(mid)) continue;
+          seen.add(mid);
+          nextModels.push({ id: mid, name: m.name || mid });
+          added += 1;
+        }
+        const note = added > 0
+          ? `${res.message || '连接成功'}（已自动导入 ${added} 个模型，共 ${nextModels.length} 个）`
+          : `${res.message || '连接成功'}（全部 ${nextModels.length} 个模型已在列表中）`;
+        return {
+          ...prev,
+          testing: false,
+          models: nextModels,
+          defaultModel: prev.defaultModel || nextModels[0]?.id || '',
+          testResult: { ...res, message: note },
+        };
+      });
     } catch (err) {
       setForm(prev => ({
         ...prev,
@@ -274,7 +298,7 @@ function CodexProviderEditorModal({ initial, presets, onClose, onSaved }) {
             {form.testResult?.ok && form.testResult.models?.length > 0 && (
               <div className="dsh-remote-picker">
                 <div className="dsh-card-models" style={{ marginTop: 4 }}>
-                  {form.testResult.models.slice(0, 24).map(m => (
+                  {form.testResult.models.map(m => (
                     <button
                       key={m.id}
                       type="button"
@@ -320,7 +344,7 @@ function CodexProviderEditorModal({ initial, presets, onClose, onSaved }) {
                 {form.models.map(m => (
                   <span key={m.id} className="dsh-model-chip" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                     <span>{m.id}</span>
-                    <button type="button" className="dsh-icon-mini" style={{ width: 16, height: 16, border: 0, background: 'transparent' }} aria-label={`移除 ${m.id}`} onClick={() => removeModel(m.id)}><X size={11} /></button>
+                    <button type="button" className="dsh-icon-mini dsh-chip-remove" aria-label={`移除 ${m.id}`} onClick={() => removeModel(m.id)}><X size={11} /></button>
                   </span>
                 ))}
               </div>

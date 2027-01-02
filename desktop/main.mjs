@@ -1,4 +1,5 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, session, shell, Tray } from 'electron';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createTrioDockService } from '../server/service.mjs';
@@ -17,10 +18,157 @@ let service;
 let httpServer;
 let httpWarning = null;
 let quitting = false;
+let allowQuit = false;
+let tray = null;
 let activeSidebarWebContents = null;
 
+function resolveTrayIcon() {
+  const candidates = [
+    app.isPackaged ? join(process.resourcesPath, 'triodock.ico') : join(import.meta.dirname, '../build/icon.ico'),
+    join(distDir, 'icons/icon-192.png'),
+  ];
+  for (const p of candidates) {
+    if (!existsSync(p)) continue;
+    const img = nativeImage.createFromPath(p);
+    if (!img.isEmpty()) {
+      return p.endsWith('.ico') ? img : img.resize({ width: 32, height: 32, quality: 'best' });
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
+function showMainWindow() {
+  if (!win || win.isDestroyed()) {
+    void createWindow();
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function ensureTray() {
+  if (tray && !tray.isDestroyed()) return tray;
+  tray = new Tray(resolveTrayIcon());
+  tray.setToolTip('TrioDock');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开 TrioDock', click: () => showMainWindow() },
+    { type: 'separator' },
+    { label: '退出 TrioDock', click: () => { allowQuit = true; app.quit(); } },
+  ]));
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+  return tray;
+}
+const MAX_BG_BROWSER_WINDOWS = 6;
+const bgBrowserWindows = new Map();
+
+function destroyBgBrowserWindows() {
+  for (const [, entry] of bgBrowserWindows) {
+    try {
+      if (entry.win && !entry.win.isDestroyed()) entry.win.destroy();
+    } catch {}
+  }
+  bgBrowserWindows.clear();
+}
+
+function getOrCreateBgBrowserWindow(rawKey) {
+  const key = String(rawKey || 'default').slice(0, 180) || 'default';
+  const existing = bgBrowserWindows.get(key);
+  if (existing?.win && !existing.win.isDestroyed()) {
+    existing.lastUsedAt = Date.now();
+    bgBrowserWindows.delete(key);
+    bgBrowserWindows.set(key, existing);
+    return existing.win;
+  }
+  if (existing) bgBrowserWindows.delete(key);
+
+  while (bgBrowserWindows.size >= MAX_BG_BROWSER_WINDOWS) {
+    const oldestKey = bgBrowserWindows.keys().next().value;
+    const oldest = bgBrowserWindows.get(oldestKey);
+    bgBrowserWindows.delete(oldestKey);
+    try {
+      if (oldest?.win && !oldest.win.isDestroyed()) oldest.win.destroy();
+    } catch {}
+  }
+
+  const bgWin = new BrowserWindow({
+    show: false,
+    width: 1280,
+    height: 800,
+    webPreferences: {
+      partition: 'persist:triodock-browser',
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      backgroundThrottling: false,
+    },
+  });
+  const wc = bgWin.webContents;
+  wc.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void wc.loadURL(url).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
+  wc.on('will-navigate', (ev, url) => {
+    if (!/^(?:https?:|about:blank)/i.test(url)) ev.preventDefault();
+  });
+  bgWin.on('closed', () => {
+    const curr = bgBrowserWindows.get(key);
+    if (curr?.win === bgWin) bgBrowserWindows.delete(key);
+  });
+  bgBrowserWindows.set(key, { win: bgWin, lastUsedAt: Date.now() });
+  return bgWin;
+}
+
+function resolveSidebarWebContents(sessionKey) {
+  const key = String(sessionKey || '').trim();
+  if (key) {
+    const entry = bgBrowserWindows.get(key);
+    if (entry?.win && !entry.win.isDestroyed() && !entry.win.webContents.isDestroyed()) {
+      entry.lastUsedAt = Date.now();
+      return entry.win.webContents;
+    }
+    if (entry) bgBrowserWindows.delete(key);
+  }
+  if (activeSidebarWebContents && !activeSidebarWebContents.isDestroyed()) {
+    return activeSidebarWebContents;
+  }
+  return null;
+}
+
+async function openSidebarBackgroundUrl(url, { sessionKey } = {}) {
+  const bgWin = getOrCreateBgBrowserWindow(sessionKey);
+  const wc = bgWin.webContents;
+  const loadPromise = wc.loadURL(url).catch(err => {
+    // Electron throws ERR_ABORTED when a site immediately redirects during initial load.
+    if (err?.code === 'ERR_ABORTED') return;
+    throw err;
+  });
+  let timer = null;
+  await Promise.race([
+    loadPromise,
+    new Promise(resolve => {
+      timer = setTimeout(resolve, 12_000);
+      timer.unref?.();
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+  return {
+    url: wc.getURL() || url,
+    title: wc.getTitle() || '',
+    sessionKey: String(sessionKey || 'default'),
+    background: true,
+    ready: !wc.isDestroyed(),
+  };
+}
+
 const sidebarBrowser = createSidebarBrowserController({
-  getWebContents: () => activeSidebarWebContents,
+  getWebContents: resolveSidebarWebContents,
+  openUrl: openSidebarBackgroundUrl,
   dataDir: app.getPath('userData'),
   onActivity: payload => {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -92,7 +240,7 @@ function registerIpc() {
         win.setOverlayIcon(null, '');
       } else if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')) {
         const img = nativeImage.createFromDataURL(dataUrl);
-        if (!img.isEmpty()) win.setOverlayIcon(img, `${count} 条未读已完成任务`);
+        if (!img.isEmpty()) win.setOverlayIcon(img, `${count} 条未读或待处理任务`);
       }
     } else if (typeof app.setBadgeCount === 'function') {
       app.setBadgeCount(count);
@@ -203,6 +351,16 @@ function createWindow() {
   win.on('focus', () => {
     if (win && !win.isDestroyed()) win.flashFrame(false);
   });
+  win.on('show', () => {
+    if (win && !win.isDestroyed()) win.flashFrame(false);
+  });
+  win.on('close', event => {
+    if (!allowQuit && !quitting) {
+      event.preventDefault();
+      ensureTray();
+      win.hide();
+    }
+  });
   win.once('ready-to-show', () => {
     if (win && !win.isDestroyed()) {
       win.maximize();
@@ -212,15 +370,9 @@ function createWindow() {
   return win.loadFile(join(distDir, 'index.html'));
 }
 
-if (!app.requestSingleInstanceLock()) app.quit();
+if (!app.requestSingleInstanceLock()) app.exit(0);
 else {
-  app.on('second-instance', () => {
-    if (win && !win.isDestroyed()) {
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-    }
-  });
+  app.on('second-instance', () => showMainWindow());
   app.whenReady().then(async () => {
     service = createTrioDockService({
       dataDir: app.getPath('userData'),
@@ -267,6 +419,9 @@ else {
     };
     service.events.on('job-attention', payload => {
       if (!win || win.isDestroyed() || win.isFocused()) return;
+      // Quiet by default (Muse-style): rely on the subtle taskbar dot / in-app indicator
+      // instead of firing Windows toast banners that flash the taskbar button.
+      if (service?.store?.get?.('preferences')?.desktopNotifications !== true) return;
       try {
         if (!Notification.isSupported()) return;
         const name = attentionAgentNames[payload?.agent] || payload?.agent || 'Agent';
@@ -364,14 +519,23 @@ else {
 
     installPreviews();
     registerIpc();
+    ensureTray();
     await createWindow();
   }).catch(error => {
     dialog.showErrorBox('TrioDock 启动失败', error.stack || error.message);
     app.quit();
   });
 
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => {
+    if (allowQuit || !tray) app.quit();
+  });
   app.on('before-quit', event => {
+    allowQuit = true;
+    destroyBgBrowserWindows();
+    if (tray && !tray.isDestroyed()) {
+      tray.destroy();
+      tray = null;
+    }
     if (quitting || !service) return;
     event.preventDefault();
     Promise.allSettled([httpServer?.close(), service.stop()]).finally(() => {

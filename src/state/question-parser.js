@@ -19,7 +19,7 @@ function splitLabelAndDesc(rawBody) {
   const parts = body.split(/[；;。]/).map(s => s.trim()).filter(Boolean);
   const firstClause = parts[0] || body;
   const label = firstClause.length > 42 ? firstClause.slice(0, 42) + '…' : firstClause;
-  const description = body.length > label.length ? body : '';
+  const description = body !== label ? body : '';
   return { label, description, fullText: body, recommended };
 }
 

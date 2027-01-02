@@ -65,7 +65,7 @@ function loadSessionBrowserUrl(sessionKey) {
   return normalizeBrowserUrl(raw) || '';
 }
 
-function saveSessionBrowserUrl(sessionKey, rawUrl) {
+export function saveSessionBrowserUrl(sessionKey, rawUrl) {
   if (!sessionKey) return;
   const normalized = normalizeBrowserUrl(rawUrl);
   try {
@@ -87,7 +87,7 @@ function saveSessionBrowserUrl(sessionKey, rawUrl) {
 }
 
 export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
-  const initialResolved = normalizeBrowserUrl(initialUrl) || loadSessionBrowserUrl(sessionKey) || '';
+  const initialResolved = loadSessionBrowserUrl(sessionKey) || normalizeBrowserUrl(initialUrl) || '';
   const [url, setUrl] = useState(initialResolved);
   const [inputVal, setInputVal] = useState(initialResolved);
   const sessionKeyRef = useRef(sessionKey);
@@ -136,10 +136,18 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
   const lastUrlRef = useRef('');
 
   const targetDesignWidth = Math.max(960, Math.min(1440, pageWidth || 1200));
-  const fitZoom = stageWidth >= targetDesignWidth
+  const fitZoom = !isDesktop
     ? 1
-    : Math.max(0.35, Math.min(1, Math.round((stageWidth / targetDesignWidth) * 100) / 100));
+    : (stageWidth >= targetDesignWidth
+      ? 1
+      : Math.max(0.35, Math.min(1, Math.round((stageWidth / targetDesignWidth) * 100) / 100)));
   const activeZoom = zoomMode === 'fit' ? fitZoom : manualZoom;
+  const activeZoomRef = useRef(activeZoom);
+  activeZoomRef.current = activeZoom;
+  const isMixedContent = !isDesktop
+    && typeof window !== 'undefined'
+    && window.location?.protocol === 'https:'
+    && /^http:\/\//i.test(url || '');
 
   const setZoomPref = useCallback((mode, value) => {
     setZoomMode(mode);
@@ -166,9 +174,6 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
     const detach = api.onBrowserActivity(payload => {
       if (!payload?.label) return;
       setAiActivity(payload.label);
-      if (payload.action && payload.action !== 'snapshot') {
-        window.dispatchEvent(new CustomEvent('triodock:open-browser', { detail: { focusOnly: true } }));
-      }
       clearTimeout(activityTimerRef.current);
       activityTimerRef.current = setTimeout(() => setAiActivity(''), 2600);
     });
@@ -205,9 +210,12 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
 
   useEffect(() => {
     sessionKeyRef.current = sessionKey;
-    if (prevSessionKeyRef.current === sessionKey) return;
+    const prevKey = prevSessionKeyRef.current;
+    if (prevKey === sessionKey) return;
     prevSessionKeyRef.current = sessionKey;
     const next = loadSessionBrowserUrl(sessionKey) || normalizeBrowserUrl(initialUrl) || '';
+    lastNonceRef.current = null;
+    lastUrlRef.current = next || null;
     setErrorText('');
     setCanBack(false);
     setCanForward(false);
@@ -230,10 +238,19 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
   }, [initialUrl, nonce]);
 
   useEffect(() => {
+    if (isDesktop || !url) {
+      if (!url) setLoading(false);
+      return;
+    }
+    setLoading(true);
+  }, [url, reloadTick]);
+
+  useEffect(() => {
     if (!isDesktop || !url) return undefined;
     const wv = webviewRef.current;
     if (!wv) return undefined;
 
+    let measureTimer = null;
     const syncNav = () => {
       try {
         setCanBack(Boolean(wv.canGoBack?.()));
@@ -268,12 +285,13 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
             setPageWidth(measured);
           }
         }
-        wv.setZoomFactor?.(activeZoom);
+        wv.setZoomFactor?.(activeZoomRef.current);
       } catch {}
     };
     const onDomReady = () => {
-      try { wv.setZoomFactor?.(activeZoom); } catch {}
-      setTimeout(() => { void measureAndFit(); }, 350);
+      try { wv.setZoomFactor?.(activeZoomRef.current); } catch {}
+      clearTimeout(measureTimer);
+      measureTimer = setTimeout(() => { void measureAndFit(); }, 350);
     };
     wv.addEventListener('dom-ready', onDomReady);
     wv.addEventListener('did-start-loading', onStart);
@@ -282,6 +300,7 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
     wv.addEventListener('did-navigate-in-page', onNav);
     wv.addEventListener('did-fail-load', onFail);
     return () => {
+      clearTimeout(measureTimer);
       wv.removeEventListener('dom-ready', onDomReady);
       wv.removeEventListener('did-start-loading', onStart);
       wv.removeEventListener('did-stop-loading', onStop);
@@ -289,7 +308,7 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
       wv.removeEventListener('did-navigate-in-page', onNav);
       wv.removeEventListener('did-fail-load', onFail);
     };
-  }, [url, activeZoom]);
+  }, [url]);
 
   const handleOpenExternal = () => {
     const target = normalizeBrowserUrl(inputVal || url);
@@ -389,8 +408,15 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
             <button
               type="button"
               className={`sidebar-zoom-val${zoomMode === 'fit' ? ' is-fit' : ''}`}
-              title={zoomMode === 'fit' ? '当前为自适应宽度缩放，点击切到 100%' : '点击切回自适应宽度缩放'}
-              onClick={() => (zoomMode === 'fit' ? setZoomPref('manual', 1) : setZoomPref('fit'))}
+              disabled={!isDesktop}
+              title={!isDesktop
+                ? '当前为原始比例 100%'
+                : (zoomMode === 'fit' ? '当前为自适应宽度缩放，点击切到 100%' : '点击切回自适应宽度缩放')}
+              onClick={() => {
+                if (!isDesktop) return;
+                if (zoomMode === 'fit') setZoomPref('manual', 1);
+                else setZoomPref('fit');
+              }}
             >{Math.round(activeZoom * 100)}%</button>
             <button
               type="button"
@@ -446,6 +472,13 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
         </div>
       )}
 
+      {isMixedContent && (
+        <div className="sidebar-browser-error" role="alert">
+          <span>当前为 HTTPS 页面，浏览器会拦截内嵌的 http:// 网页，请在新标签页打开。</span>
+          <button type="button" className="button tiny" onClick={handleOpenExternal}>新标签打开</button>
+        </div>
+      )}
+
       {errorText && (
         <div className="sidebar-browser-error" role="alert">
           <span>{errorText}</span>
@@ -498,12 +531,16 @@ export function SidebarBrowser({ visible, initialUrl, nonce, sessionKey }) {
                 transformOrigin: '0 0',
               } : undefined}
               title="侧边栏网页预览"
+              onLoad={() => setLoading(false)}
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
               referrerPolicy="no-referrer-when-downgrade"
             />
           </div>
           <div className="sidebar-browser-hint">
-            若目标站点拒绝内嵌（X-Frame-Options），可点击右上角 <ExternalLink size={11} /> 在新标签打开（桌面端支持完整网页内嵌）。
+            <span>若目标站点拒绝内嵌（X-Frame-Options / CSP），可</span>
+            <button type="button" className="text-button" onClick={handleOpenExternal}>
+              <ExternalLink size={11} aria-hidden="true" /> 在新标签打开
+            </button>
           </div>
         </div>
       )}

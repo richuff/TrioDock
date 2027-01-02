@@ -210,6 +210,19 @@ export function ProgressBoard({
     setPendingDelete(task);
   };
 
+  useEffect(() => {
+    if (!pendingDelete) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPendingDelete(null);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [pendingDelete]);
+
   const confirmDeleteTask = () => {
     const task = pendingDelete;
     if (!task) return;

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { resolveDshHome } from './deepseek-providers.mjs';
 
-const DEFAULT_DESKTOP_DIR = process.env.AGY_SSH_DESKTOP_DIR || 'D:\\Mygit\\agy-ssh-desktop';
+const DEFAULT_DESKTOP_DIR = process.env.RELAY_SSH_DESKTOP_DIR || process.env.AGY_SSH_DESKTOP_DIR || 'D:\\Mygit\\relay-ssh';
 const DEFAULT_DATA_DIR = process.env.AGY_SSH_DATA_DIR || join(homedir(), '.agy-ssh');
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -61,7 +61,7 @@ function inspectMcpConfigs() {
     const tomlPath = join(home, '.codex', 'config.toml');
     if (existsSync(tomlPath)) {
       const text = readFileSync(tomlPath, 'utf8');
-      codex = /\[mcp_servers\.agy-ssh\]/i.test(text);
+      codex = /\[mcp_servers\.(?:relay-ssh|agy-ssh)\]/i.test(text);
     }
   } catch {}
   let deepseek = false;
@@ -70,15 +70,15 @@ function inspectMcpConfigs() {
     if (dshHome) {
       const acpPatch = join(dshHome, 'profiles', 'acp', 'cordis.patch.yml');
       if (existsSync(acpPatch)) {
-        deepseek = /agy-ssh/i.test(readFileSync(acpPatch, 'utf8'));
+        deepseek = /relay-ssh|agy-ssh/i.test(readFileSync(acpPatch, 'utf8'));
       }
     }
   } catch {}
   return {
-    claude: checkJson(join(home, '.claude.json'), d => Boolean(d?.mcpServers?.['agy-ssh'])),
+    claude: checkJson(join(home, '.claude.json'), d => Boolean(d?.mcpServers?.['relay-ssh'] || d?.mcpServers?.['agy-ssh'])),
     codex,
-    opencode: checkJson(join(home, '.config', 'opencode', 'opencode.json'), d => Boolean(d?.mcp?.['agy-ssh'] || d?.mcp?.servers?.['agy-ssh'] || d?.mcpServers?.['agy-ssh'])),
-    codebuddy: checkJson(join(home, '.codebuddy', 'mcp.json'), d => Boolean(d?.mcpServers?.['agy-ssh'])),
+    opencode: checkJson(join(home, '.config', 'opencode', 'opencode.json'), d => Boolean(d?.mcp?.['relay-ssh'] || d?.mcp?.servers?.['relay-ssh'] || d?.mcpServers?.['relay-ssh'] || d?.mcp?.['agy-ssh'] || d?.mcp?.servers?.['agy-ssh'] || d?.mcpServers?.['agy-ssh'])),
+    codebuddy: checkJson(join(home, '.codebuddy', 'mcp.json'), d => Boolean(d?.mcpServers?.['relay-ssh'] || d?.mcpServers?.['agy-ssh'])),
     deepseek,
   };
 }
@@ -152,7 +152,7 @@ export function createSshBridge({ desktopDir = DEFAULT_DESKTOP_DIR, dataDir = DE
     if (!info) return null;
     try {
       const res = await fetchJson(`http://127.0.0.1:${info.port}/api/status`, { timeoutMs: 2000 });
-      if (res.ok && res.data?.app === 'agy-ssh-desktop') {
+      if (res.ok && (res.data?.app === 'relay-ssh' || res.data?.app === 'agy-ssh-desktop')) {
         return { ...info, status: res.data };
       }
     } catch {}
@@ -166,7 +166,7 @@ export function createSshBridge({ desktopDir = DEFAULT_DESKTOP_DIR, dataDir = DE
       live = await probeLive();
     }
     if (!live) {
-      throw new Error('agy-ssh-desktop 后端未运行，请先点击「启动连接」。');
+      throw new Error('RelaySSH 后端未运行，请先点击「启动连接」。');
     }
     const res = await fetchJson(`http://127.0.0.1:${live.port}${pathname}`, {
       method,
@@ -187,7 +187,7 @@ export function createSshBridge({ desktopDir = DEFAULT_DESKTOP_DIR, dataDir = DE
       return { started: false, alreadyRunning: true, port: existing.port };
     }
     if (!existsSync(backendEntry)) {
-      throw new Error(`未找到 agy-ssh-desktop 后端：${backendEntry}`);
+      throw new Error(`未找到 RelaySSH 后端：${backendEntry}`);
     }
     if (startingPromise) return startingPromise;
     startingPromise = (async () => {
@@ -213,10 +213,10 @@ export function createSshBridge({ desktopDir = DEFAULT_DESKTOP_DIR, dataDir = DE
             return { started: true, managed: true, port: live.port };
           }
           if (child.exitCode !== null) {
-            throw new Error(`agy-ssh-desktop 后端退出 (code ${child.exitCode})`);
+            throw new Error(`RelaySSH 后端退出 (code ${child.exitCode})`);
           }
         }
-        throw new Error('启动 agy-ssh-desktop 后端超时');
+        throw new Error('启动 RelaySSH 后端超时');
       } finally {
         startingPromise = null;
       }

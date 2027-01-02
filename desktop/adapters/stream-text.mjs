@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
+import { open, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -122,7 +122,22 @@ export async function readAntigravityTurnCost(sessionId, sinceMs, home = homedir
     try {
       const info = await stat(filePath);
       if (!info.isFile() || info.size === 0 || info.size > 128 * 1024 * 1024) continue;
-      const raw = await readFile(filePath, 'utf8');
+      const TAIL_BYTES = 4 * 1024 * 1024;
+      let raw;
+      if (info.size > TAIL_BYTES) {
+        const fh = await open(filePath, 'r');
+        try {
+          const buf = Buffer.allocUnsafe(TAIL_BYTES);
+          const { bytesRead } = await fh.read(buf, 0, TAIL_BYTES, info.size - TAIL_BYTES);
+          raw = buf.subarray(0, bytesRead).toString('utf8');
+          const firstNl = raw.indexOf('\n');
+          if (firstNl !== -1) raw = raw.slice(firstNl + 1);
+        } finally {
+          await fh.close();
+        }
+      } else {
+        raw = await readFile(filePath, 'utf8');
+      }
       let inputTokens = 0;
       let cacheReadTokens = 0;
       let outputTokens = 0;

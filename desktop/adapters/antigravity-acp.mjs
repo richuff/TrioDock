@@ -1,5 +1,6 @@
 import { worker } from '../process.mjs';
 import { appendStreamSegment, readAntigravityTurnCost } from './stream-text.mjs';
+import { formatToolOutputText, mergeToolCallUpdate, resolveAcpApprovalDetails } from './acp-approval.mjs';
 
 export const agyDenyRule = /(?:matches |blocked by |explicit )[^\r\n]{0,60}deny rule/i;
 const agyDenyNotice = '该操作命中了 Antigravity 的拒绝规则。请检查执行器对应的命令或文件规则。';
@@ -33,7 +34,7 @@ export async function runAntigravityAcp(file, job, context, mcp) {
       }
       const reply = result => { try { proc.send({ jsonrpc: '2.0', id, result }); } catch {} };
       if (method === 'session/request_permission' && id !== undefined && params?.sessionId === sessionId) {
-        const call = params.toolCall || {};
+        const resolved = resolveAcpApprovalDetails(params.toolCall, tools);
         const allow = params.options?.find(option => option.kind === 'allow_once')
           || params.options?.find(option => option.kind === 'allow_always');
         const reject = params.options?.find(option => option.kind === 'reject_once')
@@ -43,13 +44,19 @@ export async function runAntigravityAcp(file, job, context, mcp) {
           const choice = accepted ? allow : reject;
           reply({ outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } });
         };
-        const kind = String(call.kind || '').toLowerCase();
+        const kind = resolved.kind;
         const prohibited = (!job.write && ['edit', 'delete', 'move', 'execute'].includes(kind))
           || (job.policy?.commands === 'deny' && kind === 'execute') || kind === 'switch_mode'
           || (kind === 'fetch' && (!job.write || job.policy?.network === 'deny'));
         if (closing || !allow || prohibited) return respond(false, false);
-        context.approval({ requestId: String(id), method, command: call.title || call.name,
-          reason: JSON.stringify(call.rawInput ?? call.locations ?? {}), cwd: job.cwd }, decision => respond(decision, true));
+        context.approval({
+          requestId: String(id),
+          method,
+          itemId: resolved.itemId,
+          command: resolved.command,
+          reason: resolved.reason,
+          cwd: job.cwd,
+        }, decision => respond(decision, true));
         return;
       }
       if (id !== undefined) {
@@ -68,9 +75,9 @@ export async function runAntigravityAcp(file, job, context, mcp) {
       if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
         if (update.sessionUpdate === 'tool_call' && output) needsBreak = true;
         const key = update.toolCallId;
-        const call = { ...tools.get(key), ...update };
+        const call = mergeToolCallUpdate(tools.get(key), update);
         tools.set(key, call);
-        const detail = JSON.stringify(call.rawOutput ?? call.content ?? '');
+        const detail = formatToolOutputText(call);
         noteRule(detail);
         context.stream.put('tool:' + key, { kind: 'tool', callId: key, name: call.title || call.name || 'tool',
           input: call.rawInput ?? null, output: { text: detail }, failed: call.status === 'failed' });

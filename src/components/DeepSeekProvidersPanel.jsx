@@ -269,17 +269,35 @@ function ProviderEditorDialog({ editor, setEditor, presets, protocols, onClose, 
         apiKeyEnv: editor.apiKeyEnv.trim() || undefined,
         headers: parseHeadersText(editor.headersText),
       });
-      const existingIds = new Set(editor.models.map(m => m.id));
-      const initialSel = {};
-      if (result?.ok && Array.isArray(result.models)) {
-        // Pre-select up to 20 new models for quick import when list is small
-        if (result.models.length <= 20) {
-          for (const m of result.models) {
-            if (!existingIds.has(m.id)) initialSel[m.id] = true;
-          }
+      if (result?.ok && Array.isArray(result.models) && result.models.length) {
+        const seen = new Set(editor.models.map(m => m.id));
+        const additions = [];
+        for (const m of result.models) {
+          const mid = String(m?.id || '').trim();
+          if (!mid || seen.has(mid)) continue;
+          seen.add(mid);
+          additions.push({
+            id: mid,
+            name: m.name || mid,
+            ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+            ...(m.maxTokens ? { maxTokens: m.maxTokens } : {}),
+          });
         }
+        const nextModels = [...editor.models, ...additions];
+        const note = additions.length > 0
+          ? `${result.message || '拉取成功'}（已自动导入 ${additions.length} 个模型，共 ${nextModels.length} 个）`
+          : `${result.message || '拉取成功'}（全部 ${nextModels.length} 个模型已在列表中）`;
+        update({
+          fetching: false,
+          models: nextModels,
+          defaultModelId: editor.defaultModelId || nextModels[0]?.id || '',
+          fetchResult: { ...result, message: note },
+          selectedRemote: {},
+          remoteSearch: '',
+        });
+      } else {
+        update({ fetching: false, fetchResult: result, selectedRemote: {}, remoteSearch: '' });
       }
-      update({ fetching: false, fetchResult: result, selectedRemote: initialSel, remoteSearch: '' });
     } catch (err) {
       update({
         fetching: false,
@@ -776,8 +794,22 @@ export function DeepSeekProvidersPanel({ perform, onChanged, compact = false }) 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const [deletingId, setDeletingId] = useState('');
   const [editor, setEditor] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
+
+  useEffect(() => {
+    if (!confirmDelete) return undefined;
+    const onKey = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setConfirmDelete(null);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [confirmDelete]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -829,6 +861,8 @@ export function DeepSeekProvidersPanel({ perform, onChanged, compact = false }) 
   }
 
   async function handleDelete(provider, removeCredential) {
+    if (deletingId) return;
+    setDeletingId(provider.id);
     const runDel = async () => {
       const snap = await api.deepseekDeleteProvider(provider.id, { removeCredential });
       setData(snap);
@@ -836,8 +870,14 @@ export function DeepSeekProvidersPanel({ perform, onChanged, compact = false }) 
       onChanged?.(snap);
       return snap;
     };
-    if (perform) await perform(runDel, `已删除供应商 ${provider.displayName}`);
-    else await runDel();
+    try {
+      if (perform) await perform(runDel, `已删除供应商 ${provider.displayName}`);
+      else await runDel();
+    } catch (err) {
+      if (!perform) setError(err?.message || `删除供应商 ${provider.displayName} 失败`);
+    } finally {
+      setDeletingId('');
+    }
   }
 
   const defLabel = data?.defaultModel?.provider && data?.defaultModel?.model
@@ -1047,8 +1087,10 @@ export function DeepSeekProvidersPanel({ perform, onChanged, compact = false }) 
                     </label>
                   )}
                   <div className="dsh-delete-btns">
-                    <button type="button" className="dsh-btn" onClick={() => setConfirmDelete(null)}>取消</button>
-                    <button type="button" className="dsh-btn is-danger" onClick={() => handleDelete(p, confirmDelete.removeCredential)}>确认删除</button>
+                    <button type="button" className="dsh-btn" disabled={deletingId === p.id} onClick={() => setConfirmDelete(null)}>取消</button>
+                    <button type="button" className="dsh-btn is-danger" disabled={deletingId === p.id} onClick={() => handleDelete(p, confirmDelete.removeCredential)}>
+                      {deletingId === p.id ? '删除中…' : '确认删除'}
+                    </button>
                   </div>
                 </div>
               )}

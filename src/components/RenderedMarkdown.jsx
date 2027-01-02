@@ -299,7 +299,7 @@ function MarkdownLink({ href, children, ...props }) {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
           e.preventDefault();
           const openMode = typeof window !== 'undefined' ? window.__triodockLinkOpenMode : 'sidebar';
-          if (openMode === 'external') {
+          if (!isDesktop || openMode === 'external') {
             if (isDesktop && api.openExternal) {
               void Promise.resolve(api.openExternal(safeHref)).catch(() => window.open(safeHref, '_blank', 'noopener,noreferrer'));
             } else {

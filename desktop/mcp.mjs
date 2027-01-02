@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -18,7 +19,8 @@ const HUB_INSTRUCTIONS = [
   currentAgent
     ? `5. 严禁自我委派：当前会话本身即由 ${currentAgent} 执行。禁止通过 delegate_task、finish_task(handoff) 或在终端启动新的 ${currentAgent} CLI 子会话来“自己指派自己”；若用户误写了“指派给 ${currentAgent}”，请直接在本会话内完成任务，或简要确认用户想改派给哪个其他客户端（${targets.join('/')}）。`
     : '5. 严禁自我委派：禁止在终端另起同类 CLI 子会话或向自身发起 handoff，委派目标必须是其他客户端。',
-  '6. 打开与操作网页规范：当用户要求打开某个网站/网页时，调用 open_browser_url({ url, browser? })（若用户指定 Chrome 或 Edge，传 browser="chrome"|"edge"；未指定且偏好为 external 时默认打开 Chrome；否则在 TrioDock 右侧边栏内置浏览器打开）。侧边栏网页用 sidebar_browser_* 工具操作；若需要直接操控用户日常 Chrome/Edge（复用登录态与标签页），使用 Agy Browser Bridge 提供的 browser_status / browser_list_tabs / browser_new_tab / browser_navigate / browser_snapshot / browser_click / browser_type / browser_screenshot / browser_detach 等工具。',
+  '6. 打开与操作网页规范：当用户要求打开某个网站/网页时，调用 open_browser_url({ url, browser? })（若用户指定 Chrome 或 Edge，传 browser="chrome"|"edge"；未指定且偏好为 external 时默认打开 Chrome；否则在 TrioDock 右侧边栏内置浏览器打开）。操控日常 Chrome/Edge 时：支持通过 browser_list_tabs() 同时列出已连接的 Chrome 和 Edge 标签页（每条带 browser 字段），调用其它 browser_* 工具时可显式传 browser="chrome"|"edge" 或传入 tabId 自动路由到对应浏览器，避免搞混 Chrome/Edge。同时必须遵循静默不抢焦点原则：默认保持 active=false（后台打开到 Agy 分组）、focusWindow=false、activate=false；使用 mode="cdp"/browser_press_key/browser_eval 后必须调用 browser_detach 隐藏黄色调试条；严禁模拟桌面鼠标键盘点击浏览器界面。',
+  '7. 桌面操控（Cua Driver / trycua/cua）：当用户要求操作本机桌面应用或窗口（非网页）时，先调用 computer_status；用 computer_list_windows / computer_list_apps 找到目标，再用 computer_get_window_state 读取最新 UI 元素树（element_token 形如 s0000001:12）与截图；点击/输入优先用 element_token，其次用截图坐标。每次操作后重新读取状态验证结果，不要凭记忆断言成功。默认后台投递不抢焦点，仅在后台方式不可用时才使用 computer_bring_to_front；不要用 computer_* 操作用户的日常浏览器标签页（用 browser_*）。涉及删除、付款、发送消息、修改账号或输入密码等高风险动作前必须先征得用户确认。',
 ].join('\n');
 
 const mcp = new McpServer({ name: 'triodock', version: '0.1.0' }, { instructions: HUB_INSTRUCTIONS });
@@ -35,8 +37,8 @@ function bridge(action, data) {
       else resolve(val);
     };
     const socket = createConnection(pipe);
-    socket.setTimeout(15500, () => {
-      const err = new Error('TrioDock MCP 请求超时未响应');
+    socket.setTimeout(50000, () => {
+      const err = new Error(`TrioDock MCP 请求超时未响应（${action}，50s）；后台操作可能仍在执行，请先检查状态再决定是否重试。`);
       finish(err);
       socket.destroy();
     });
@@ -45,7 +47,7 @@ function bridge(action, data) {
     socket.setEncoding('utf8');
     socket.on('data', chunk => { response += chunk; });
     socket.on('end', () => {
-      if (!response.trim()) return finish(new Error('TrioDock MCP 连接已提前断开（空响应）'));
+      if (!response.trim()) return finish(new Error(`TrioDock MCP 连接已提前断开（空响应，${action}）`));
       try {
         const reply = JSON.parse(response);
         if (Object.hasOwn(reply, 'error') && reply.error !== undefined) finish(new Error(String(reply.error || 'TrioDock MCP 调用失败')));
@@ -58,11 +60,37 @@ function bridge(action, data) {
   });
 }
 
+const MAX_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
+const SCREENSHOT_TOOLS = new Set([
+  'browser_screenshot', 'sidebar_browser_screenshot',
+  'computer_get_desktop_state', 'computer_get_window_state', 'computer_call',
+]);
+
+function buildMcpContent(name, value) {
+  const content = [{ type: 'text', text: JSON.stringify(value ?? null) }];
+  if (SCREENSHOT_TOOLS.has(name)) {
+    const filePath = typeof value?.savedPath === 'string' ? value.savedPath : (typeof value?.path === 'string' ? value.path : '');
+    if (filePath && existsSync(filePath)) {
+      try {
+        const size = statSync(filePath).size;
+        if (size > 0 && size <= MAX_INLINE_IMAGE_BYTES) {
+          content.push({
+            type: 'image',
+            data: readFileSync(filePath).toString('base64'),
+            mimeType: 'image/png',
+          });
+        }
+      } catch {}
+    }
+  }
+  return { content };
+}
+
 function register(name, description, inputSchema) {
   mcp.registerTool(name, { description, inputSchema }, async data => {
     try {
       const value = await bridge(name, data);
-      return { content: [{ type: 'text', text: JSON.stringify(value ?? null) }] };
+      return buildMcpContent(name, value);
     } catch (error) {
       return { isError: true, content: [{ type: 'text', text: error?.message || String(error || 'MCP 调用失败') }] };
     }
@@ -77,37 +105,45 @@ register('open_browser_url', '遵循用户设置打开 http/https 网页（支�
   browser: z.enum(['chrome', 'edge']).optional().describe('可选：显式指定用 chrome 或 edge 打开（未指定且走外部浏览器时默认 chrome）'),
   reason: z.string().trim().max(200).optional().describe('简要说明打开该网页的目的'),
 });
-register('browser_status', '检查 Agy Browser Bridge（Chrome/Edge 扩展）连接状态、控制开关及当前活动标签页。', {});
-register('browser_list_tabs', '列出日常 Chrome/Edge 浏览器已打开的标签页（id、title、url、active、windowId）。', {});
+const browserOpt = { browser: z.enum(['chrome', 'edge']).optional().describe('可选：指定 chrome 或 edge；省略时按 tabId 自动匹配，list_tabs/status 会汇总全部已连接浏览器') };
+register('browser_status', '检查 Agy Browser Bridge（Chrome/Edge 扩展）连接状态、控制开关及当前活动标签页。', { ...browserOpt });
+register('browser_list_tabs', '列出日常 Chrome/Edge 浏览器已打开的标签页（id、title、url、active、windowId、browser）。', { ...browserOpt });
 register('browser_new_tab', '在日常 Chrome/Edge 浏览器打开新标签页（默认后台静默打开并加入 Agy 分组）。', {
+  ...browserOpt,
   url: z.string().optional().describe('要打开的网址，默认 about:blank'),
   active: z.boolean().optional().describe('是否切换到前台，默认 false'),
   grouped: z.boolean().optional().describe('是否放入 Agy 标签组'),
   waitForLoad: z.boolean().optional().describe('是否等待页面加载完成'),
 });
 register('browser_navigate', '在日常 Chrome/Edge 浏览器指定或当前标签页导航到 URL。', {
+  ...browserOpt,
   url: z.string().describe('目标网址'),
   tabId: z.number().optional().describe('可选标签页 ID'),
   waitForLoad: z.boolean().optional().describe('是否等待加载完成，默认 true'),
 });
 register('browser_switch_tab', '在日常 Chrome/Edge 浏览器按 tabId 切换标签页（默认不抢占窗口焦点）。', {
+  ...browserOpt,
   tabId: z.number().describe('目标标签页 ID'),
   focusWindow: z.boolean().optional().describe('是否同时置顶浏览器窗口，默认 false'),
 });
 register('browser_close_tab', '关闭日常 Chrome/Edge 浏览器指定或当前标签页。', {
+  ...browserOpt,
   tabId: z.number().optional().describe('可选标签页 ID'),
 });
 register('browser_snapshot', '获取日常 Chrome/Edge 标签页的可交互元素快照（带稳定 ref 如 e1/e2）及正文摘要。', {
+  ...browserOpt,
   tabId: z.number().optional(),
   maxElements: z.number().optional(),
   maxTextChars: z.number().optional(),
 });
 register('browser_get_text', '提取日常 Chrome/Edge 标签页的正文或指定 CSS 选择器可见文本。', {
+  ...browserOpt,
   tabId: z.number().optional(),
   selector: z.string().optional(),
   maxChars: z.number().optional(),
 });
 register('browser_click', '在日常 Chrome/Edge 标签页点击元素（默认 mode="dom" 不弹调试条，需要可信事件用 mode="cdp"）。', {
+  ...browserOpt,
   tabId: z.number().optional(),
   ref: z.string().optional(),
   selector: z.string().optional(),
@@ -116,6 +152,7 @@ register('browser_click', '在日常 Chrome/Edge 标签页点击元素（默认 
   mode: z.enum(['dom', 'cdp']).optional(),
 });
 register('browser_type', '在日常 Chrome/Edge 标签页的输入框输入文字。', {
+  ...browserOpt,
   tabId: z.number().optional(),
   ref: z.string().optional(),
   selector: z.string().optional(),
@@ -125,10 +162,12 @@ register('browser_type', '在日常 Chrome/Edge 标签页的输入框输入文�
   mode: z.enum(['dom', 'cdp']).optional(),
 });
 register('browser_press_key', '在日常 Chrome/Edge 标签页发送可信按键（通过 chrome.debugger）。', {
+  ...browserOpt,
   tabId: z.number().optional(),
   key: z.string().describe('按键名称，如 Enter、Escape、Tab'),
 });
 register('browser_scroll', '滚动日常 Chrome/Edge 标签页或将指定元素滚入视野。', {
+  ...browserOpt,
   tabId: z.number().optional(),
   direction: z.enum(['down', 'up', 'top', 'bottom']).optional(),
   amount: z.number().optional(),
@@ -136,11 +175,13 @@ register('browser_scroll', '滚动日常 Chrome/Edge 标签页或将指定元素
   selector: z.string().optional(),
 });
 register('browser_eval', '在日常 Chrome/Edge 标签页上下文执行 JS 表达式并返回 JSON 值（通过 chrome.debugger）。', {
+  ...browserOpt,
   tabId: z.number().optional(),
   expression: z.string().describe('JavaScript 表达式'),
   awaitPromise: z.boolean().optional(),
 });
-register('browser_screenshot', '截取日常 Chrome/Edge 标签页 PNG 并保存到本地磁盘（默认 mode="tab" 无调试条）。', {
+register('browser_screenshot', '截取日常 Chrome/Edge 标签页 PNG（支持后台静默截取 mode="cdp"，不抢焦点），保存本地并直接返回图片内容供模型查看缩略图与画面。', {
+  ...browserOpt,
   tabId: z.number().optional(),
   outputPath: z.string().optional(),
   mode: z.enum(['tab', 'cdp']).optional(),
@@ -148,6 +189,7 @@ register('browser_screenshot', '截取日常 Chrome/Edge 标签页 PNG 并保存
   activate: z.boolean().optional(),
 });
 register('browser_detach', '断开 chrome.debugger 以隐藏浏览器顶部调试横幅。', {
+  ...browserOpt,
   tabId: z.number().optional(),
 });
 register('sidebar_browser_snapshot', '获取 TrioDock 侧边栏当前网页的结构化快照（URL、标题、可交互元素列表及稳定 ref 编号如 e1/e2、页面正文摘要）。点击或输入前先调用此工具。', {
@@ -185,7 +227,158 @@ register('sidebar_browser_press_key', '在 TrioDock 侧边栏网页发送键盘�
 register('sidebar_browser_eval', '在 TrioDock 侧边栏网页上下文（隔离沙箱）内执行 JS 片段并返回结果（请写 return ...）。', {
   script: z.string().min(1).max(16000),
 });
-register('sidebar_browser_screenshot', '截取 TrioDock 侧边栏当前网页画面为 PNG 并返回本地路径。', {});
+register('sidebar_browser_screenshot', '截取 TrioDock 侧边栏当前网页 PNG，保存本地并直接返回图片内容供模型查看画面。', {});
+
+// 2.5 RelaySSH 远程服务器 MCP 工具（通过本机 RelaySSH 后端执行，支持按需自动启动）
+register('ssh_status', '查看 RelaySSH 后端运行状态、已配置服务器列表、活跃持久会话及 MCP 接入状态。', {});
+register('ssh_list_servers', '列出 RelaySSH 中已配置的 SSH 服务器（名称、主机、用户、端口等，不含密码/私钥）和当前活跃会话。', {});
+register('ssh_test', '测试指定 SSH 服务器的连通性（后端未运行时自动启动）。', {
+  server: z.string().trim().min(1).max(160).describe('服务器名称或标识（来自 ssh_list_servers）'),
+});
+register('ssh_health_check', '对指定 SSH 服务器执行健康体检（运行时间、内存、磁盘等）。', {
+  server: z.string().trim().min(1).max(160).describe('服务器名称或标识'),
+  detailed: z.boolean().optional().describe('是否采集更详细的体检信息'),
+});
+register('ssh_session_start', '在指定 SSH 服务器开启持久会话（保留 cwd 与环境变量）。', {
+  server: z.string().trim().min(1).max(160).describe('服务器名称或标识'),
+  name: z.string().trim().max(80).optional().describe('可选会话名称'),
+});
+register('ssh_session_close', '关闭指定持久 SSH 会话。', {
+  session: z.string().trim().min(1).max(160).describe('会话 ID'),
+});
+register('ssh_exec', '通过 RelaySSH 在远端服务器或指定持久会话中执行命令。', {
+  server: z.string().trim().max(160).optional().describe('目标服务器名称（未传 session 时必填）'),
+  session: z.string().trim().max(160).optional().describe('持久会话 ID（传了可保留 cwd 与环境变量）'),
+  command: z.string().min(1).max(12000).describe('要执行的远端命令'),
+  timeout: z.number().int().min(1000).max(40_000).optional().describe('超时毫秒数（默认 15000，上限 40000）'),
+});
+register('ssh_history', '查看 RelaySSH 最近的 SSH 命令执行历史。', {
+  server: z.string().trim().max(160).optional().describe('可选：按服务器名称筛选'),
+  limit: z.number().int().min(1).max(50).optional().describe('返回条数上限（默认 12）'),
+});
+
+// 3. 桌面操控工具（基于开源 Cua Driver / trycua/cua，通过本机 cua-driver 守护进程执行）
+const cuaWindowFields = {
+  pid: z.number().int().describe('目标进程 ID（来自 computer_list_windows / computer_list_apps）'),
+  window_id: z.number().int().describe('目标窗口 HWND（来自 computer_list_windows 或 launch_app 返回值）'),
+  session: z.string().optional().describe('可选会话标签，多次调用保持一致可复用驱动侧快照状态'),
+};
+const cuaOptionalTarget = {
+  pid: z.number().int().optional(),
+  window_id: z.number().int().optional(),
+  element_token: z.string().optional().describe('来自最近一次 computer_get_window_state 的元素引用，形如 s0000001:12'),
+  x: z.number().optional().describe('窗口截图内 X 坐标（与 y 同时提供）'),
+  y: z.number().optional().describe('窗口截图内 Y 坐标（与 x 同时提供）'),
+  scope: z.enum(['window', 'desktop']).optional().describe('坐标范围：window 为窗口局部（默认），desktop 为整个屏幕'),
+  session: z.string().optional(),
+};
+register('computer_status', '检查本机 Cua Driver（trycua/cua）是否已安装、版本、守护进程与自启动状态；使用任何桌面操控工具前先调用。', {});
+register('computer_list_apps', '列出本机正在运行与已安装的 Windows 应用（pid、窗口、launch_path 等），用于确定要操作的应用。只读操作。', {
+  defaults_only: z.boolean().optional().describe('仅返回默认应用摘要，跳过完整清单'),
+  session: z.string().optional(),
+});
+register('computer_list_windows', '列出当前顶层窗口（pid、window_id、标题、应用名、位置、是否最小化/在屏），用于确定要操作的目标窗口。只读操作。', {
+  app: z.string().optional().describe('按应用名包含匹配过滤（不区分大小写）'),
+  pid: z.number().int().optional(),
+  on_screen_only: z.boolean().optional(),
+  session: z.string().optional(),
+});
+register('computer_active_context', '读取当前前台应用与窗口（不抓取界面树）。只读操作。', {
+  session: z.string().optional(),
+});
+register('computer_get_desktop_state', '截取整个桌面屏幕并返回 PNG 图片、屏幕与截图尺寸等坐标信息（max_image_dimension 可限制长边像素）。只读操作，不抢焦点。', {
+  display_id: z.string().optional().describe('显示器名称，默认 primary'),
+  max_image_dimension: z.number().int().optional().describe('截图长边像素上限，0 为原始分辨率'),
+  metadata_only: z.enum(['display', 'pointer']).optional().describe('只读取屏幕尺寸或指针位置，不截图'),
+  region: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }).optional().describe('按原始分辨率裁剪区域'),
+  session: z.string().optional(),
+});
+register('computer_get_window_state', '读取指定窗口的 UI 自动化元素树（tree_markdown，含 <snapshot_id>:N 形式的 element_token）与 PNG 截图。点击/输入前先读取；每次操作后重新读取以验证结果。', {
+  ...cuaWindowFields,
+  query: z.string().optional().describe('仅返回匹配行及祖先（不区分大小写，a|b 表示任一）'),
+  max_elements: z.number().int().optional(),
+  include_screenshot: z.boolean().optional().describe('是否包含截图，默认 true'),
+  include_accessibility_tree: z.boolean().optional().describe('是否包含 UI 元素树，默认 true'),
+  max_image_dimension: z.number().int().optional(),
+  since: z.string().optional().describe('传入上次 snapshot_id 或 "latest" 仅返回差异'),
+  tree_format: z.enum(['markdown', 'elements']).optional(),
+  max_depth: z.number().int().optional(),
+  timeout_ms: z.number().int().optional(),
+});
+register('computer_launch_app', '启动本机应用（默认后台启动、不抢焦点）。可用 name（开始菜单应用名）、path（exe 路径）、launch_path（list_apps 返回值）、bundle_id/aumid 或 urls 打开链接。', {
+  name: z.string().optional(),
+  path: z.string().optional(),
+  launch_path: z.string().optional(),
+  bundle_id: z.string().optional(),
+  aumid: z.string().optional(),
+  urls: z.array(z.string()).optional().describe('用默认浏览器打开的 URL 列表'),
+  additional_arguments: z.array(z.string()).optional(),
+  start_minimized: z.boolean().optional(),
+  creates_new_application_instance: z.boolean().optional(),
+  session: z.string().optional(),
+});
+register('computer_click', '点击窗口元素或坐标。优先用 element_token（UIA 操作，可后台/最小化窗口生效）；否则提供 pid/window_id + x/y，或 scope="desktop" 加屏幕坐标。', {
+  ...cuaOptionalTarget,
+  button: z.enum(['left', 'right', 'middle']).optional().describe('鼠标按键，默认 left'),
+  count: z.number().int().min(1).max(3).optional().describe('点击次数：1 单击、2 双击、3 三击'),
+  action: z.enum(['select', 'expand', 'collapse', 'toggle', 'invoke']).optional().describe('element_token 的 UIA 动作'),
+  modifier: z.array(z.string()).optional().describe('按住修饰键：ctrl / shift / alt / win'),
+  delivery_mode: z.string().optional().describe('默认 background（后台优先）；必要时可用 foreground'),
+});
+register('computer_type_text', '在已聚焦控件或指定 element_token / 坐标输入文字（支持中文，自动处理特殊字符）。输入后用 computer_get_window_state 验证。', {
+  ...cuaOptionalTarget,
+  text: z.string().describe('要输入的文字'),
+  literal: z.boolean().optional().describe('按字面输入，不修剪末尾类似标签的文本'),
+  delay_ms: z.number().int().optional().describe('逐字符输入间隔毫秒，默认 0'),
+  delivery_mode: z.string().optional(),
+});
+register('computer_press_key', '按下并释放单个按键或组合键（如 key="enter"、key="c" + modifiers=["ctrl"]），可带 element_token 或坐标先聚焦，或 scope="desktop" 发给前台应用。', {
+  ...cuaOptionalTarget,
+  key: z.string().describe('按键名：enter/return、tab、escape、backspace、up/down/left/right、space、delete、home、end、pageup、pagedown、f1-f12 或单字符'),
+  modifiers: z.array(z.string()).optional().describe('ctrl / shift / alt / win'),
+  delivery_mode: z.string().optional(),
+});
+register('computer_scroll', '滚动目标窗口或控件（direction: up/down/left/right，amount 为滚动格数，默认 3）。', {
+  ...cuaOptionalTarget,
+  direction: z.enum(['up', 'down', 'left', 'right']),
+  amount: z.number().int().optional(),
+  by: z.string().optional().describe('滚动粒度，默认 line'),
+  delivery_mode: z.string().optional(),
+});
+register('computer_set_value', '通过 UIA ValuePattern 直接设置输入框/下拉框元素的文本值（需 element_token）。不抢焦点，适合原生 Win32 编辑框。', {
+  element_token: z.string().describe('来自最近一次 computer_get_window_state 的元素引用'),
+  pid: z.number().int().optional(),
+  window_id: z.number().int().optional(),
+  value: z.string().describe('新值'),
+  session: z.string().optional(),
+});
+register('computer_drag', '在窗口截图坐标或桌面坐标间拖拽（from_x/from_y → to_x/to_y，或 path 经过多个航点），用于拖动、框选、调整窗口。', {
+  ...cuaOptionalTarget,
+  from_x: z.number(),
+  from_y: z.number(),
+  to_x: z.number(),
+  to_y: z.number(),
+  path: z.array(z.array(z.number())).optional().describe('[[x,y], ...] 连续路径航点（2-400 个）'),
+  duration_ms: z.number().int().optional(),
+  button: z.enum(['left', 'right', 'middle']).optional(),
+  modifier: z.array(z.string()).optional(),
+  delivery_mode: z.string().optional(),
+});
+register('computer_hover', '将（代理）指针移动到指定窗口坐标或桌面坐标并悬停，用于显示悬停工具栏/提示。', {
+  ...cuaOptionalTarget,
+  x: z.number(),
+  y: z.number(),
+  delivery_mode: z.string().optional(),
+});
+register('computer_bring_to_front', '把指定进程/窗口切到系统前台（会抢占焦点，破坏后台静默原则）。仅在后台投递返回 background_unavailable 且重试无效时使用。', {
+  pid: z.number().int().describe('目标进程 ID'),
+  window_id: z.number().int().optional(),
+  session: z.string().optional(),
+});
+register('computer_call', '调用其它已注册的 Cua Driver 工具（高级逃生通道，如 run_steps、invoke_menu、clipboard_write、drag、browser_window_tabs 等）；tool 名称可通过 cua-driver list-tools 查看，args 为工具的 JSON 参数。禁止调用 kill_app、clipboard_read、set_config 等高风险工具。', {
+  tool: z.string().describe('Cua Driver 工具名称（snake_case）'),
+  args: z.record(z.string(), z.unknown()).optional().describe('传给该工具的 JSON 参数对象'),
+});
 const taskFields = {
   workspaceId: z.string().uuid(),
   title: z.string().trim().min(1).max(100),

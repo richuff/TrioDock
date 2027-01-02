@@ -9,7 +9,7 @@ const allowed = [
   'codexProviders', 'codexHomeProviders', 'codexSaveProvider', 'codexDeleteProvider', 'codexSetActiveProvider', 'codexTestProvider',
   'deepseekProviders', 'deepseekSaveProvider', 'deepseekDeleteProvider', 'deepseekSyncProviders', 'deepseekSetDefaultModel', 'deepseekFetchProviderModels',
   'terminal', 'pipelines', 'savePipeline', 'startPipeline', 'handoff', 'startHandoff', 'replay', 'manualOpen', 'manualComplete', 'openFolder', 'copy', 'chrome',
-  'balances', 'balance', 'contextStats',
+  'balances', 'balance', 'contextStats', 'predictNextPrompt',
   'remoteStatus', 'remoteConfigure', 'remoteResetToken',
   'sshStatus', 'sshStartBackend', 'sshTest', 'sshHealthCheck', 'sshSessionStart', 'sshSessionClose', 'sshExec', 'sshHistory',
   'extensionsSnapshot', 'extensionTogglePlugin', 'extensionCreateSamplePlugin', 'extensionPluginSpec', 'extensionReadSkill', 'extensionSyncMcp',

@@ -3,7 +3,11 @@ import { readFile, stat } from 'node:fs/promises';
 import { join, extname, normalize, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { HUB_ACTIONS } from './hub.mjs';
+
+const gzipAsync = promisify(gzip);
 import { isTailscaleHost, normalizeAllowedHosts } from '../desktop/remote-access.mjs';
 
 const MIME_TYPES = {
@@ -28,7 +32,7 @@ const COOKIE_NAME = 'triodock_token';
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const ALLOWED_WEB_ACTIONS = new Set([
   'readFile', 'listWorkspaceFiles', 'openPath', 'openExternal', 'externalBrowserStatus', 'preview', 'releasePreview', 'snapshot', 'serverInfo',
-  'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory',
+  'readNativeHistory', 'readNativeCodexChanges', 'setConversationArchive', 'refreshNativeHistory', 'predictNextPrompt',
   'pickClaudeExport', 'events', 'connect', 'discover', 'pickWorkspace', 'knowledge', 'gitState', 'gitWorkspaceStatus', 'gitWorkspaceDiff',
   'workspaceSharing', 'removeWorkspace', 'relocateWorkspace', 'pickExecutable', 'route', 'preferences', 'claudeKey',
   'claudeTerminal', 'openClaudeDesktop', 'prefillClaudeDesktop', 'loginCodex', 'cancelCodexLogin',
@@ -77,13 +81,12 @@ function parseHostname(hostHeader) {
 }
 
 function isAllowedHostHeader(hostHeader, bindHost = '127.0.0.1', { allowedHosts = [], allowTailscale = true } = {}) {
-  if (!hostHeader) return true;
+  if (!hostHeader) return false;
   const host = parseHostname(hostHeader);
   if (!host) return false;
   if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') return true;
   const normalizedBind = String(bindHost || '').toLowerCase();
-  if (normalizedBind === '0.0.0.0' || normalizedBind === '::') return true;
-  if (host === normalizedBind) return true;
+  if (normalizedBind && normalizedBind !== '0.0.0.0' && normalizedBind !== '::' && host === normalizedBind) return true;
   const cleanHost = host.replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (allowTailscale && isTailscaleHost(cleanHost)) return true;
   if (allowedHosts.includes(cleanHost)) return true;
@@ -117,6 +120,31 @@ function sendJson(res, status, payload, extraHeaders = {}) {
     ...extraHeaders,
   });
   res.end(JSON.stringify(payload));
+}
+
+async function sendJsonCompact(req, res, status, payload, extraHeaders = {}) {
+  const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+  const acceptGzip = /\bgzip\b/i.test(String(req?.headers?.['accept-encoding'] || ''));
+  if (acceptGzip && raw.length > 1024) {
+    try {
+      const zipped = await gzipAsync(raw);
+      res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Encoding': 'gzip',
+        'Vary': 'Accept-Encoding',
+        'Cache-Control': 'no-store',
+        ...extraHeaders,
+      });
+      res.end(zipped);
+      return;
+    } catch {}
+  }
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(raw);
 }
 
 function readJsonBody(req) {
@@ -184,12 +212,12 @@ export async function startHttpServer({
   };
   const onChanged = () => safeBroadcast('event: changed\ndata: {}\n\n');
   const onClaudeTerminal = payload => safeBroadcast(`event: claude-terminal\ndata: ${JSON.stringify(payload)}\n\n`);
-  const onOpenBrowser = payload => safeBroadcast(`event: open-browser\ndata: ${JSON.stringify(payload)}\n\n`);
+  const onOpenBrowser = () => {}; // Desktop Electron receives open-browser over IPC; web/mobile iframes hit X-Frame-Options / CSP.
   service.events.on('changed', onChanged);
   service.events.on('claude-terminal', onClaudeTerminal);
   service.events.on('open-browser', onOpenBrowser);
 
-  const keepalive = setInterval(() => safeBroadcast(': ping\n\n'), 20_000);
+  const keepalive = setInterval(() => safeBroadcast('event: ping\ndata: {}\n\n'), 15_000);
   keepalive.unref?.();
 
   function extractToken(req, url, allowQuery = false) {
@@ -253,7 +281,9 @@ export async function startHttpServer({
         const queryToken = url.searchParams.get('token') || '';
         if (safeEqualHex(authToken, queryToken)) {
           setAuthCookie(res, req);
-          res.writeHead(302, { Location: '/' });
+          const rawPrefix = String(req.headers['x-forwarded-prefix'] || '').trim();
+          const prefix = /^\/[A-Za-z0-9/_-]+$/.test(rawPrefix) ? rawPrefix.replace(/\/+$/, '') : '';
+          res.writeHead(302, { Location: `${prefix}/` });
           res.end();
           return;
         }
@@ -281,7 +311,7 @@ export async function startHttpServer({
 
       // Protected API routes
       if (pathname.startsWith('/api/')) {
-        if (!isAuthorized(req, url, pathname === '/api/events')) {
+        if (!isAuthorized(req, url, false)) {
           sendJson(res, 401, { error: '未授权：请提供有效的 TrioDock 访问令牌' });
           return;
         }
@@ -308,7 +338,7 @@ export async function startHttpServer({
 
         if (req.method === 'GET' && pathname === '/api/hub') {
           const ws = url.searchParams.get('workspace') || undefined;
-          sendJson(res, 200, { value: service.hub.snapshot(ws) });
+          await sendJsonCompact(req, res, 200, { value: service.hub.snapshot(ws) });
           return;
         }
 
@@ -319,14 +349,13 @@ export async function startHttpServer({
             return;
           }
           const body = await readJsonBody(req);
-          const allowedClients = new Set(['claude', 'antigravity', 'codex', 'opencode', 'codebuddy', 'deepseek', 'custom', 'user']);
-          const client = typeof body?.client === 'string' && allowedClients.has(body.client) ? body.client : 'custom';
-          if (body?.client !== undefined && (typeof body.client !== 'string' || !allowedClients.has(body.client))) {
-            sendJson(res, 400, { error: '无效的 client 类型' });
-            return;
-          }
-          const principal = { agent: client };
-          const value = await service.hub.dispatch(principal, action, body?.data ?? body);
+          // Do not trust caller-supplied `client` to spoof agent identities; authenticate as 'user'.
+          const principal = { agent: 'user' };
+          const payload = body?.data && typeof body.data === 'object' ? body.data : (() => {
+            const { client: _ignored, ...rest } = (body && typeof body === 'object' ? body : {});
+            return rest;
+          })();
+          const value = await service.hub.dispatch(principal, action, payload);
           sendJson(res, 200, { value });
           return;
         }
@@ -346,7 +375,8 @@ export async function startHttpServer({
             if (/^file:\/\//i.test(cleanTarget)) {
               cleanTarget = cleanTarget.replace(/^file:\/\/(?:localhost)?/i, '').replace(/^\/([A-Za-z]:)/, '$1');
               try { cleanTarget = decodeURIComponent(cleanTarget); } catch {}
-            } else if (/%2e/i.test(cleanTarget) || /%2f/i.test(cleanTarget) || /%5c/i.test(cleanTarget)) {
+            }
+            if (/%2e/i.test(cleanTarget) || /%2f/i.test(cleanTarget) || /%5c/i.test(cleanTarget) || /^\\\\/.test(cleanTarget)) {
               sendJson(res, 403, { error: '网页端仅允许预览已添加工作区内的文件' });
               return;
             }
@@ -372,7 +402,7 @@ export async function startHttpServer({
             if (!inWorkspace && args[1]) {
               const ws = wsList.find(w => w.id === args[1]);
               const wsRoot = ws?.path ? normalize(ws.path).replace(/[\\/]+$/, '').toLowerCase() : '';
-              const relNorm = wsRoot && !/^[A-Za-z]:|^\//.test(cleanTarget) ? normalize(join(ws.path, cleanTarget)).toLowerCase() : normTarget;
+              const relNorm = wsRoot && !/^(?:[A-Za-z]:|[\\/])/.test(cleanTarget) ? normalize(join(ws.path, cleanTarget)).toLowerCase() : normTarget;
               if (!wsRoot || !(relNorm === wsRoot || relNorm.startsWith(wsRoot + sep.toLowerCase()))) {
                 sendJson(res, 403, { error: '网页端仅允许预览已添加工作区内的文件' });
                 return;
@@ -382,7 +412,7 @@ export async function startHttpServer({
           if (action === 'preview' && preview) value = await preview.build(...args);
           else if (action === 'releasePreview' && preview) value = preview.release(...args);
           else value = await service.invoke(action, ...args);
-          sendJson(res, 200, { value });
+          await sendJsonCompact(req, res, 200, { value });
           return;
         }
 

@@ -189,18 +189,18 @@
 
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .rail {
   background: light-dark(
-    color-mix(in srgb, var(--rail) 70%, transparent),
-    color-mix(in srgb, var(--rail) 64%, transparent)
+    color-mix(in srgb, var(--rail) 74%, transparent),
+    color-mix(in srgb, var(--rail) 68%, transparent)
   );
-  backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(135%);
   border-right-color: light-dark(rgba(40, 32, 72, 0.06), rgba(255, 255, 255, 0.06));
 }
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .sidebar {
   background: light-dark(
-    color-mix(in srgb, var(--side) 72%, transparent),
-    color-mix(in srgb, var(--side) 66%, transparent)
+    color-mix(in srgb, var(--side) 76%, transparent),
+    color-mix(in srgb, var(--side) 70%, transparent)
   );
-  backdrop-filter: blur(20px) saturate(138%);
+  backdrop-filter: blur(14px) saturate(132%);
   border-right-color: light-dark(rgba(40, 32, 72, 0.06), rgba(255, 255, 255, 0.06));
 }
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .titlebar,
@@ -208,18 +208,18 @@
   position: relative;
   z-index: 30;
   background: light-dark(
-    color-mix(in srgb, var(--canvas) 42%, transparent),
-    color-mix(in srgb, var(--canvas) 38%, transparent)
+    color-mix(in srgb, var(--canvas) 48%, transparent),
+    color-mix(in srgb, var(--canvas) 42%, transparent)
   );
-  backdrop-filter: blur(12px) saturate(135%);
+  backdrop-filter: blur(10px) saturate(130%);
   border-bottom-color: light-dark(rgba(40, 32, 72, 0.045), rgba(255, 255, 255, 0.05));
 }
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .conversation-changes {
   background: light-dark(
-    color-mix(in srgb, var(--side) 76%, #ffffff),
-    color-mix(in srgb, var(--side) 74%, transparent)
+    color-mix(in srgb, var(--side) 80%, #ffffff),
+    color-mix(in srgb, var(--side) 78%, transparent)
   );
-  backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(135%);
   border-left-color: light-dark(rgba(40, 32, 72, 0.07), rgba(255, 255, 255, 0.07));
 }
 .app-shell[data-wallpaper]:not([data-wallpaper='off']) .agent-workspace {
@@ -396,7 +396,7 @@
     color-mix(in srgb, var(--surface) 95%, transparent),
     color-mix(in srgb, var(--surface) 96%, transparent)
   );
-  backdrop-filter: blur(26px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(145%);
   border-color: light-dark(rgba(255, 255, 255, 0.84), rgba(255, 255, 255, 0.11));
   box-shadow:
     inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.94), rgba(255, 255, 255, 0.14)),
@@ -494,7 +494,7 @@
   display: inline-grid;
   place-items: center;
   background: var(--card-accent, var(--accent));
-  color: #ffffff;
+  color: var(--accent-ink, #ffffff);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
 }
 .theme-card-info {

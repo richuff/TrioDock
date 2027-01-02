@@ -54,15 +54,17 @@ import { createBalanceService } from '../desktop/usage.mjs';
 import { collectContextStatsAsync } from '../desktop/context-stats-async.mjs';
 import { createSshBridge } from '../desktop/ssh-bridge.mjs';
 import { createExtensionsHub } from '../desktop/extensions-hub.mjs';
+import { CUA_ACTIONS, createCuaComputer } from '../desktop/cua.mjs';
 import { AGY_BROWSER_ACTIONS, callAgyBrowser, findExternalBrowsers, launchExternalBrowser, probeAgyBrowserStatus } from '../desktop/browser-bridge.mjs';
 import { readGitWorkspaceDiff, readGitWorkspaceStatus } from '../desktop/git-status.mjs';
 import { generateConversationTitle } from '../desktop/title-generator.mjs';
+import { generateNextPromptPrediction } from '../desktop/prompt-predictor.mjs';
 import { normalizeAllowedHosts, probeTailscale } from '../desktop/remote-access.mjs';
 import { HUB_ACTIONS, ProgressHub, extractPromptTaskTitle, isMeaninglessTaskText } from './hub.mjs';
 
 const agentId = z.enum(agents);
 const id = z.string().uuid();
-const defaults = { theme: 'system', colorTheme: 'auto', wallpaperStyle: 'soft', motion: true, linkOpenMode: 'sidebar', externalBrowser: 'chrome', autoTitle: true };
+const defaults = { theme: 'system', colorTheme: 'auto', wallpaperStyle: 'soft', motion: true, linkOpenMode: 'sidebar', externalBrowser: 'chrome', autoTitle: true, autoPredictPrompt: true };
 
 export function createTrioDockService({
   dataDir,
@@ -85,9 +87,12 @@ export function createTrioDockService({
   const events = new EventEmitter();
   const sshBridge = createSshBridge();
   const extensionsHub = createExtensionsHub({ homeDir: nativeHistoryHome, dataDir, env });
+  const cuaComputer = platform.computerUse || createCuaComputer({ dataDir, env });
   const connections = {};
   const taskTokens = new Map();
   const taskTokenIndex = new Map();
+  const predictionCache = new Map();
+  const MAX_PREDICTION_CACHE = 40;
   let commands = {};
   let discovered = {};
   let executiveCatalog = {};
@@ -135,13 +140,13 @@ export function createTrioDockService({
   const nativeSearchCache = new Map();
   const drainingQueues = new Set();
   let promptQueue;
+  const BUSY_STATES = new Set([...activeStates, 'approval', 'permission', 'gate', 'blocked', 'manual']);
   const findActiveConversationJob = (agent, sessionKey) => {
-    const busyStates = new Set([...activeStates, 'approval', 'permission', 'gate', 'manual']);
     return store.jobs().find(item => (
       !item.sideQuestion
       && item.agent === agent
       && (item.conversationId || item.id) === sessionKey
-      && busyStates.has(item.state)
+      && BUSY_STATES.has(item.state)
     )) || null;
   };
   const dispatchQueueItem = async (item, { anchorJobId } = {}) => {
@@ -167,7 +172,7 @@ export function createTrioDockService({
     const conversationJobs = store.jobs()
       .filter(entry => !entry.sideQuestion && entry.agent === item.agent && (entry.conversationId || entry.id) === item.sessionKey)
       .sort((a, b) => String(b.updated || b.created || '').localeCompare(String(a.updated || a.created || '')));
-    const busy = conversationJobs.find(entry => [...activeStates, 'blocked', 'permission', 'manual'].includes(entry.state));
+    const busy = conversationJobs.find(entry => BUSY_STATES.has(entry.state));
     if (busy) return { ok: false, busy: true };
     const anchor = conversationJobs[0]
       || (anchorJobId ? store.job(anchorJobId) : null)
@@ -928,6 +933,7 @@ export function createTrioDockService({
         store.set('workspaces', workspaces().filter(item => item.id !== workspaceId));
         setNativeChats(imported().map(chat => chat.workspaceId === workspaceId ? { ...chat, workspaceId: null } : chat));
       });
+      workspaceFileCache.delete(workspaceId);
       changed();
     },
     relocateWorkspace: async (workspaceIdValue, explicitPath) => {
@@ -1019,7 +1025,7 @@ export function createTrioDockService({
     },
     preferences: input => {
       const prefPage = z.enum(['board', 'flow', 'agents', 'inbox', 'settings', ...agents]);
-      const { composerModel, composerPermission, agentProject, layout, readMarker, pinnedConversation, conversationTitle, ...changes } = z.object({
+      const { composerModel, sessionModel, composerPermission, agentProject, layout, readMarker, pinnedConversation, conversationTitle, ...changes } = z.object({
         motion: z.boolean(),
         theme: z.enum(['system', 'light', 'dark']),
         colorTheme: z.enum(['auto', 'wisteria', 'sakura', 'iris', 'gardenia', 'lotus']),
@@ -1027,10 +1033,12 @@ export function createTrioDockService({
         linkOpenMode: z.enum(['sidebar', 'external']),
         externalBrowser: z.enum(['chrome', 'edge']),
         autoTitle: z.boolean(),
+        autoPredictPrompt: z.boolean(),
         lastPage: prefPage,
         lastWorkspace: z.string().max(120),
         sidebarCollapsed: z.boolean(),
         composerModel: z.object({ agent: agentId, modelId: z.string().max(160), effort: z.string().max(32), serviceTier: z.enum(['default', 'fast']).optional() }),
+        sessionModel: z.object({ agent: agentId, sessionId: z.string().min(1).max(170), modelId: z.string().max(160), effort: z.string().max(32), serviceTier: z.enum(['default', 'fast']).optional() }),
         composerPermission: z.object({
           agent: agentId,
           write: z.boolean().optional(),
@@ -1052,6 +1060,11 @@ export function createTrioDockService({
       if (composerModel) {
         const { agent, ...selection } = composerModel;
         next.composerModels = { ...next.composerModels, [agent]: selection };
+      }
+      if (sessionModel) {
+        const { agent, sessionId, ...selection } = sessionModel;
+        const entries = Object.entries({ ...next.sessionModels, [`${agent}:${sessionId}`]: selection });
+        next.sessionModels = Object.fromEntries(entries.slice(-200));
       }
       if (composerPermission) {
         const { agent, ...perm } = composerPermission;
@@ -1251,6 +1264,38 @@ export function createTrioDockService({
       const baseEnv = env.TRIODOCK_NATIVE_HISTORY_HOME ? { ...env, CLAUDE_CONFIG_DIR: undefined } : { ...env };
       const mergedEnv = activeCp ? { ...baseEnv, ...buildClaudeProviderEnv(activeCp) } : baseEnv;
       return modelCatalog.refresh('claude', file, async () => {
+        let fetchedProviderModels = [];
+        if (activeCp && force) {
+          try {
+            const res = await testClaudeProviderConnection(
+              { id: activeCp.id, baseURL: activeCp.baseURL, authMode: activeCp.authMode },
+              { store, secretBox: platform.secretBox },
+            );
+            if (res?.ok && Array.isArray(res.models) && res.models.length) {
+              fetchedProviderModels = res.models;
+              const existing = Array.isArray(activeCp.models) ? activeCp.models : [];
+              const seenP = new Set(existing.map(m => m?.id).filter(Boolean));
+              const merged = [...existing];
+              for (const fm of res.models) {
+                const fid = String(fm?.id || '').trim();
+                if (!fid || seenP.has(fid)) continue;
+                seenP.add(fid);
+                merged.push({ id: fid, name: fm.name || fid });
+              }
+              if (merged.length > existing.length) {
+                try {
+                  saveClaudeProvider(store, platform.secretBox, {
+                    id: activeCp.id,
+                    displayName: activeCp.displayName,
+                    baseURL: activeCp.baseURL,
+                    authMode: activeCp.authMode,
+                    models: merged,
+                  });
+                } catch {}
+              }
+            }
+          } catch {}
+        }
         const info = await readClaudeModelInfo({ home: nativeHistoryHome, env: mergedEnv });
         const list = [...info.models];
         if (activeCp) {
@@ -1266,7 +1311,7 @@ export function createTrioDockService({
               isDefault: true,
             });
           }
-          for (const cm of activeCp.models || []) {
+          for (const cm of [...(activeCp.models || []), ...fetchedProviderModels]) {
             if (!cm?.id || seen.has(cm.id)) continue;
             seen.add(cm.id);
             list.push({
@@ -1329,6 +1374,40 @@ export function createTrioDockService({
       const defaultCodexEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
       return modelCatalog.refresh('codex', file, async signal => {
         if (activeCodex) {
+          let fetchedProviderModels = [];
+          if (force) {
+            try {
+              const res = await testCodexProviderConnection(
+                { id: activeCodex.id, baseURL: activeCodex.baseURL, authMode: activeCodex.authMode },
+                { store, secretBox: platform.secretBox },
+              );
+              if (res?.ok && Array.isArray(res.models) && res.models.length) {
+                fetchedProviderModels = res.models;
+                const existing = Array.isArray(activeCodex.models) ? activeCodex.models : [];
+                const seenP = new Set(existing.map(m => m?.id).filter(Boolean));
+                const merged = [...existing];
+                for (const fm of res.models) {
+                  const fid = String(fm?.id || '').trim();
+                  if (!fid || seenP.has(fid)) continue;
+                  seenP.add(fid);
+                  merged.push({ id: fid, name: fm.name || fid });
+                }
+                if (merged.length > existing.length) {
+                  try {
+                    saveCodexProvider(store, platform.secretBox, {
+                      id: activeCodex.id,
+                      displayName: activeCodex.displayName,
+                      baseURL: activeCodex.baseURL,
+                      wireApi: activeCodex.wireApi,
+                      authMode: activeCodex.authMode,
+                      defaultModel: activeCodex.defaultModel || merged[0]?.id || '',
+                      models: merged,
+                    });
+                  } catch {}
+                }
+              }
+            } catch {}
+          }
           let listed = [];
           try {
             const raw = await listCodexModels(file, codexProfile, undefined, signal, activeCodex);
@@ -1359,7 +1438,7 @@ export function createTrioDockService({
             });
           };
           if (activeCodex.defaultModel) push(activeCodex.defaultModel, activeCodex.defaultModel, true);
-          for (const m of activeCodex.models || []) push(m.id, m.name || m.id, false);
+          for (const m of [...(activeCodex.models || []), ...fetchedProviderModels]) push(m.id, m.name || m.id, false);
           // Only fall back to Codex CLI's full model listing when the provider hasn't defined its own list;
           // otherwise use listedMap purely to enrich reasoning efforts on the configured models.
           if (!custom.length) {
@@ -1607,12 +1686,23 @@ export function createTrioDockService({
       }
       if (action.op === 'retry') {
         const item = promptQueue.resume(action.id);
-        const result = await dispatchQueueItem(item);
-        changed();
-        return { item, ...result };
+        const queueKey = buildQueueKey(item.agent, item.sessionKey);
+        if (drainingQueues.has(queueKey)) {
+          changed();
+          return { item, ok: false, busy: true };
+        }
+        drainingQueues.add(queueKey);
+        try {
+          const result = await dispatchQueueItem(item);
+          changed();
+          return { item, ...result };
+        } finally {
+          drainingQueues.delete(queueKey);
+        }
       }
       if (action.op === 'send-now') {
         const item = promptQueue.markUrgent(action.id);
+        const queueKey = buildQueueKey(item.agent, item.sessionKey);
         const active = findActiveConversationJob(item.agent, item.sessionKey);
         if (active) {
           try {
@@ -1628,9 +1718,18 @@ export function createTrioDockService({
             }
           }
         }
-        const result = await dispatchQueueItem(item);
-        changed();
-        return { item, ...result };
+        if (drainingQueues.has(queueKey)) {
+          changed();
+          return { item, ok: false, busy: true };
+        }
+        drainingQueues.add(queueKey);
+        try {
+          const result = await dispatchQueueItem(item);
+          changed();
+          return { item, ...result };
+        } finally {
+          drainingQueues.delete(queueKey);
+        }
       }
       throw new Error('未知队列操作');
     },
@@ -1800,6 +1899,10 @@ export function createTrioDockService({
     openPath: async targetPath => {
       try {
         const cleanPath = normalizeTargetPath(targetPath);
+        // Reject UNC network paths to prevent unintended SMB/NTLM credential leaks.
+        if (/^\\\\/.test(cleanPath) || /^\/\//.test(cleanPath)) return false;
+        const allowed = await isPathWithinAuthorizedWorkspaces(cleanPath);
+        if (!allowed) return false;
         const fileStat = await stat(cleanPath).catch(() => null);
         if (!fileStat) return false;
         if (fileStat.isDirectory()) {
@@ -1827,6 +1930,57 @@ export function createTrioDockService({
       ...(options && typeof options === 'object' ? options : {}),
       ...(codexProfile ? { codexProfile } : {}),
     }),
+    predictNextPrompt: async input => {
+      if (closed || prefs().autoPredictPrompt === false) return { text: '' };
+      const data = z.object({
+        jobId: z.string().max(120).optional(),
+        turns: z.array(z.object({
+          role: z.enum(['user', 'assistant']),
+          text: z.string().max(4000),
+        })).max(6).optional(),
+      }).parse(input || {});
+      let turns = data.turns || [];
+      let cacheKey = '';
+      if (data.jobId) {
+        const target = store.job(data.jobId);
+        if (target) {
+          const convId = target.conversationId || target.id;
+          cacheKey = `${convId}:${target.id}:${target.updated || ''}`;
+          if (predictionCache.has(cacheKey)) {
+            return { text: predictionCache.get(cacheKey), cached: true };
+          }
+          const convJobs = store.jobs()
+            .filter(j => (j.conversationId || j.id) === convId && (j.prompt || j.output))
+            .slice(0, 2)
+            .reverse();
+          const built = [];
+          for (const j of convJobs) {
+            if (j.prompt) built.push({ role: 'user', text: String(j.prompt).slice(0, 1000) });
+            if (j.output) built.push({ role: 'assistant', text: String(j.output).slice(-1400) });
+          }
+          if (built.length) turns = built;
+        }
+      }
+      if (!turns.length) return { text: '' };
+      if (!commands.claude && !commands.codebuddy && !commands.opencode) {
+        try { await (discoveryRequest || discover()); } catch {}
+      }
+      const text = await generateNextPromptPrediction({
+        turns,
+        commands: { ...commands },
+        nodePath,
+        packagedRuntime,
+        timeoutMs: 14_000,
+      });
+      if (cacheKey && text) {
+        predictionCache.set(cacheKey, text);
+        if (predictionCache.size > MAX_PREDICTION_CACHE) {
+          const oldest = predictionCache.keys().next().value;
+          predictionCache.delete(oldest);
+        }
+      }
+      return { text };
+    },
     // Multi-agent Progress Hub RPCs
     hubSnapshot: (workspaceFilter, options) => hub.snapshot(workspaceFilter, options),
     hubCheckin: input => hub.checkin({ agent: 'user' }, input),
@@ -2051,10 +2205,37 @@ export function createTrioDockService({
         });
         return { opened: true, mode: 'external', browser: res.browser, fallback: res.fallback, url: parsed.href };
       }
-      if (!closed) {
-        events.emit('open-browser', { url: parsed.href, reason: data.reason || '', nonce: Date.now() });
+      const ownerJob = principal?.jobId ? store.job(principal.jobId) : null;
+      const sessionKey = ownerJob
+        ? `${ownerJob.agent}:${ownerJob.conversationId || ownerJob.id}`
+        : (principal?.agent ? `${principal.agent}:${principal.jobId || 'default'}` : 'default');
+      let bgResult = null;
+      if (typeof platform.sidebarBrowser?.openUrl === 'function') {
+        bgResult = await platform.sidebarBrowser.openUrl(parsed.href, { sessionKey });
       }
-      return { opened: true, mode: 'sidebar', url: parsed.href, hint: '已在 TrioDock 右侧边栏「网页」中打开' };
+      if (!closed) {
+        events.emit('open-browser', {
+          url: parsed.href,
+          reason: data.reason || '',
+          nonce: Date.now(),
+          ...(principal?.jobId ? { jobId: principal.jobId } : {}),
+          ...(principal?.agent ? { agent: principal.agent } : {}),
+          ...(ownerJob ? { conversationId: ownerJob.conversationId || ownerJob.id } : {}),
+          ...(ownerJob?.workspaceId || principal?.workspaceId ? { workspaceId: ownerJob?.workspaceId || principal.workspaceId } : {}),
+        });
+      }
+      return {
+        opened: true,
+        mode: 'sidebar',
+        url: bgResult?.url || parsed.href,
+        ...(bgResult?.title ? { title: bgResult.title } : {}),
+        sessionKey,
+        ready: bgResult ? Boolean(bgResult.ready) : true,
+        background: Boolean(bgResult?.background),
+        hint: bgResult?.background
+          ? '已在后台独立会话浏览器中打开并就绪（共享登录态，切走页面或看板不会断开）'
+          : '已在 TrioDock 右侧边栏「网页」中打开',
+      };
     }
     if (action.startsWith('browser_') && AGY_BROWSER_ACTIONS.includes(action.slice('browser_'.length))) {
       return callAgyBrowser(action, input || {});
@@ -2072,7 +2253,66 @@ export function createTrioDockService({
     if (Object.hasOwn(browserMap, action)) {
       const ctl = platform.sidebarBrowser;
       if (!ctl) throw new Error('当前运行模式（非桌面端）不支持侧边栏网页自动化操作。');
-      return ctl[browserMap[action]](input || {});
+      const ownerJob = principal?.jobId ? store.job(principal.jobId) : null;
+      const sessionKey = ownerJob
+        ? `${ownerJob.agent}:${ownerJob.conversationId || ownerJob.id}`
+        : (principal?.agent ? `${principal.agent}:${principal.jobId || 'default'}` : 'default');
+      return ctl[browserMap[action]](input || {}, { sessionKey });
+    }
+    if (action === 'ssh_status') return sshBridge.status();
+    if (action === 'ssh_list_servers') {
+      const s = await sshBridge.status();
+      return {
+        running: Boolean(s.running),
+        installed: Boolean(s.installed),
+        servers: s.servers || [],
+        sessions: s.sessions || [],
+      };
+    }
+    if (action === 'ssh_test') {
+      const data = z.object({ server: z.string().trim().min(1).max(160) }).parse(input || {});
+      return sshBridge.test(data.server);
+    }
+    if (action === 'ssh_health_check') {
+      const data = z.object({
+        server: z.string().trim().min(1).max(160),
+        detailed: z.boolean().optional(),
+      }).parse(input || {});
+      return sshBridge.healthCheck(data.server, Boolean(data.detailed));
+    }
+    if (action === 'ssh_session_start') {
+      const data = z.object({
+        server: z.string().trim().min(1).max(160),
+        name: z.string().trim().max(80).optional(),
+      }).parse(input || {});
+      return sshBridge.sessionStart(data.server, data.name || '');
+    }
+    if (action === 'ssh_session_close') {
+      const data = z.object({ session: z.string().trim().min(1).max(160) }).parse(input || {});
+      return sshBridge.sessionClose(data.session);
+    }
+    if (action === 'ssh_exec') {
+      const data = z.object({
+        server: z.string().trim().max(160).optional(),
+        session: z.string().trim().max(160).optional(),
+        command: z.string().min(1).max(12000),
+        timeout: z.number().int().min(1000).max(40_000).optional(),
+      }).parse(input || {});
+      return sshBridge.exec(data);
+    }
+    if (action === 'ssh_history') {
+      const data = z.object({
+        server: z.string().trim().max(160).optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+      }).parse(input || {});
+      return sshBridge.history(data.server || '', data.limit || 12);
+    }
+    if (CUA_ACTIONS.has(action)) {
+      const payload = input && typeof input === 'object' && !Array.isArray(input) ? { ...input } : {};
+      if (action !== 'computer_status' && payload.session === undefined) {
+        payload.session = `triodock-${principal?.agent || 'default'}`;
+      }
+      return cuaComputer.handle(action, payload);
     }
     if (HUB_ACTIONS.has(action)) return hub.dispatch(principal, action, input);
     return scheduler.dispatch(principal, action, input);
@@ -2104,6 +2344,7 @@ export function createTrioDockService({
     getRemoteConfig,
     events,
     getWorkspaces: () => workspaces(),
+    get dataDir() { return dataDir; },
     get socketPath() { return socketPath; },
     get store() { return store; },
     get hub() { return hub; },

@@ -3,13 +3,18 @@ import { createTurnTextAccumulator } from './stream-text.mjs';
 
 const maxResult = 120000;
 
-export function extractCodeBuddyTurnCost(result, isFreshSession = false) {
+export function extractCodeBuddyTurnCost(result, isFreshSession = false, options = {}) {
   if (!result || typeof result !== 'object') return null;
+  const { isCompact = false, wallMs = null } = options && typeof options === 'object' ? options : {};
   const meta = result._meta && typeof result._meta === 'object' ? result._meta : {};
   const turnUsage = meta['codebuddy.ai/turnUsage'];
   const sessionCost = meta['codebuddy.ai/sessionCost'];
   const turnTotal = turnUsage?.total && typeof turnUsage.total === 'object' ? turnUsage.total : null;
   const sessionTotal = sessionCost?.total && typeof sessionCost.total === 'object' ? sessionCost.total : null;
+  const hasModelUsage = Boolean(result.modelUsage && typeof result.modelUsage === 'object' && Object.keys(result.modelUsage).length > 0);
+  const durationApiMs = Number.isFinite(result.duration_api_ms) ? result.duration_api_ms : null;
+  // Local/synthetic slash turns (e.g. /compact) echo cumulative session usage and bogus epoch-length duration_ms.
+  if (!turnTotal && (isCompact || (durationApiMs === 0 && !hasModelUsage))) return null;
   const round4 = value => Math.round(value * 10000) / 10000;
   let credits = null;
   if (turnTotal && typeof turnTotal.credits === 'number' && Number.isFinite(turnTotal.credits) && turnTotal.creditStatus !== 'unknown') {
@@ -25,8 +30,14 @@ export function extractCodeBuddyTurnCost(result, isFreshSession = false) {
   const sessionCredits = sessionTotal?.hasCredits && typeof sessionTotal.credits === 'number' && Number.isFinite(sessionTotal.credits)
     ? round4(sessionTotal.credits)
     : null;
-  const durationMs = Number.isFinite(result.duration_ms) ? result.duration_ms : null;
-  const durationApiMs = Number.isFinite(result.duration_api_ms) ? result.duration_api_ms : null;
+  const rawDurationMs = Number.isFinite(result.duration_ms) && result.duration_ms >= 0 ? result.duration_ms : null;
+  const durationIsBogus = rawDurationMs !== null && (
+    rawDurationMs > 86_400_000
+    || (Number.isFinite(wallMs) && wallMs > 0 && rawDurationMs > Math.max(wallMs * 5, 60_000))
+  );
+  const durationMs = durationIsBogus
+    ? (Number.isFinite(wallMs) && wallMs > 0 ? Math.round(wallMs) : null)
+    : rawDurationMs;
   if (credits === null && inputTokens === null && outputTokens === null) return null;
   return {
     credits,
@@ -39,7 +50,7 @@ export function extractCodeBuddyTurnCost(result, isFreshSession = false) {
     ...(durationApiMs !== null ? { durationApiMs } : {}),
     inputIncludesCache: true,
     durationMs,
-    model: result.modelUsage && typeof result.modelUsage === 'object' ? Object.keys(result.modelUsage)[0] || null : null,
+    model: hasModelUsage ? Object.keys(result.modelUsage)[0] || null : null,
   };
 }
 
@@ -49,6 +60,8 @@ export async function runCodeBuddy(file, job, context, mcp) {
   }
 
   let result;
+  const turnStartedAt = Date.now();
+  const isCompactCommand = /^\/compact\b/i.test(String(job.prompt || '').trim());
   const textAcc = createTurnTextAccumulator(maxResult);
   const effectiveReview = job.review ?? job.policy?.review;
   const fullAccess = Boolean(job.write && job.policy?.access === 'full-access');
@@ -117,7 +130,10 @@ export async function runCodeBuddy(file, job, context, mcp) {
       }
       if (message.type === 'result') {
         result = message;
-        const cost = extractCodeBuddyTurnCost(message, !job.resumeSessionId);
+        const cost = extractCodeBuddyTurnCost(message, !job.resumeSessionId, {
+          isCompact: isCompactCommand,
+          wallMs: Date.now() - turnStartedAt,
+        });
         if (cost) context.cost?.(cost);
         try { proc.end(); } catch {}
         resultTimer ??= setTimeout(() => { void Promise.resolve(proc.stop?.()).catch(() => {}); }, 3000);
@@ -129,7 +145,7 @@ export async function runCodeBuddy(file, job, context, mcp) {
 
   context.cancel(() => proc.stop());
   try {
-    try { proc.send({ type: 'user', message: { role: 'user', content: job.prompt }, parent_tool_use_id: null }); } catch {}
+    try { proc.send({ type: 'user', message: { role: 'user', content: job.prompt }, parent_tool_use_id: null }); } catch (err) { context.log?.('diagnostic', `CodeBuddy 发送 prompt 失败：${err?.message || err}`); }
     try { proc.end(); } catch {}
     const status = await proc.done;
     const completedOk = result && !result.is_error && result.subtype === 'success';
@@ -142,7 +158,11 @@ export async function runCodeBuddy(file, job, context, mcp) {
       throw new Error(detail);
     }
     context.resumeSupport?.(true, 'stream-json');
-    return result?.result || textAcc.value();
+    const finalText = result?.result || textAcc.value();
+    if (isCompactCommand && !String(finalText || '').trim()) {
+      return '已完成上下文压缩（下一轮对话生效，侧边栏上下文将在下一次请求后刷新）';
+    }
+    return finalText;
   } finally {
     if (resultTimer) clearTimeout(resultTimer);
     try { proc.end(); } catch {}

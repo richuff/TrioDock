@@ -1,14 +1,13 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign, BarChart3, ChevronDown, ChevronRight, Code2, Copy, Download, FileDiff, FileText,
-  Folder, FolderOpen, GitBranch, Globe, Image as ImageIcon, MessageSquareQuote, RefreshCw, Search, Sparkles, Terminal, X,
+  Folder, FolderOpen, GitBranch, Globe, Image as ImageIcon, MessageSquareQuote, RefreshCw, Search, Sparkles, X,
 } from 'lucide-react';
 import { createTwoFilesPatch, formatPatch, parsePatch } from 'diff';
 import { api } from '../client/api';
 const FilePreview = lazy(() => import('./FilePreview').then(m => ({ default: m.FilePreview })));
 import { ContextSidebarPane } from './ContextOverview';
 import { SidebarBrowser } from './SidebarBrowser';
-import { SshSidebarPane } from './SshSidebarPane';
 import { SideQuestionPane } from './SideQuestionPane';
 import { FileTypeIcon } from './FileTypeIcon';
 
@@ -510,7 +509,33 @@ export function ConversationChanges({
 
   const selected = usingExternalPreview && externalEntry ? externalEntry : matchedTurnFile;
 
-  const activeSection = section && section !== 'handoff' ? section : 'context';
+  const activeSection = section && section !== 'handoff' && section !== 'ssh' ? section : 'context';
+  const prevNonReviewRef = useRef(activeSection !== 'review' ? activeSection : 'directory');
+  const returnSectionRef = useRef(null);
+  const lastPreviewNonceRef = useRef(null);
+  useEffect(() => {
+    if (activeSection !== 'review') prevNonReviewRef.current = activeSection;
+  }, [activeSection]);
+  useEffect(() => {
+    if (!previewFile?.path) return;
+    const key = `${previewFile.path}:${previewFile.nonce || ''}`;
+    if (key === lastPreviewNonceRef.current) return;
+    lastPreviewNonceRef.current = key;
+    returnSectionRef.current = activeSection !== 'review' ? activeSection : prevNonReviewRef.current;
+  }, [previewFile?.path, previewFile?.nonce, activeSection]);
+  const sectionLabels = { directory: '目录', context: '上下文', side: '侧问', browser: '网页' };
+  const backTarget = returnSectionRef.current && returnSectionRef.current !== 'review'
+    ? returnSectionRef.current
+    : (!matchedTurnFile ? 'directory' : 'review');
+  const backLabel = backTarget !== 'review' && sectionLabels[backTarget]
+    ? `返回${sectionLabels[backTarget]}`
+    : '返回上一级';
+  const handlePreviewBack = () => {
+    onClearPreview?.();
+    if (backTarget && backTarget !== 'review') {
+      onSectionChange?.(backTarget);
+    }
+  };
   const tabsRef = useRef(null);
   useEffect(() => {
     if (activeSection === 'browser' || browserProps?.url) setBrowserMounted(true);
@@ -574,16 +599,6 @@ export function ConversationChanges({
           <Globe size={12} aria-hidden="true" />
           <span>网页</span>
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeSection === 'ssh'}
-          className={`right-sidebar-tab${activeSection === 'ssh' ? ' active' : ''}`}
-          onClick={() => onSectionChange?.('ssh')}
-        >
-          <Terminal size={12} aria-hidden="true" />
-          <span>SSH</span>
-        </button>
       </div>
       {onClose && (
         <button
@@ -600,6 +615,7 @@ export function ConversationChanges({
 
     {browserMounted && (
       <SidebarBrowser
+        key={browserProps?.sessionKey || 'default'}
         visible={visible && activeSection === 'browser'}
         initialUrl={browserProps?.url}
         nonce={browserProps?.nonce}
@@ -612,10 +628,6 @@ export function ConversationChanges({
         visible={visible && activeSection === 'side'}
         {...sideProps}
       />
-    )}
-
-    {activeSection === 'ssh' && (
-      <SshSidebarPane visible={visible && activeSection === 'ssh'} />
     )}
 
     {activeSection === 'context' && contextProps && (
@@ -646,7 +658,12 @@ export function ConversationChanges({
           <div className="changes-content-pane">
             <div className="changes-preview">
               <Suspense fallback={<div className="file-preview-loading muted small-text">正在加载预览组件…</div>}>
-                <FilePreview file={selected} activeWorkspace={activeWorkspace} />
+                <FilePreview
+                  file={selected}
+                  activeWorkspace={activeWorkspace}
+                  onBack={usingExternalPreview && externalEntry ? handlePreviewBack : undefined}
+                  backLabel={backLabel}
+                />
               </Suspense>
             </div>
           </div>

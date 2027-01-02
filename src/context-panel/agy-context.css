@@ -203,7 +203,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.14s ease;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease, transform 0.13s ease;
 }
 .agy-gear:hover {
   color: var(--c-fg);
@@ -324,7 +324,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
   border-radius: 5px;
   cursor: pointer;
   color: var(--c-mut);
-  transition: all 0.12s;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 .agy-i18n-seg button.on {
   background: var(--c-fg);
@@ -342,7 +342,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
   color: var(--c-mut);
   margin-top: 8px;
   width: 100%;
-  transition: all 0.13s;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
 }
 .agy-set-reset:hover { color: var(--c-fg); border-color: color-mix(in srgb, var(--c-accent) 45%, var(--c-line)); }
 .agy-set-ft {
@@ -372,7 +372,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
   border-radius: 6px;
   cursor: pointer;
   color: var(--c-mut);
-  transition: all 0.14s ease;
+  transition: background-color 0.13s ease, color 0.13s ease;
   white-space: nowrap;
 }
 .agy-seg button:hover { color: var(--c-fg); }
@@ -820,7 +820,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
   font-size: 11.5px;
   color: var(--c-fg2);
   cursor: pointer;
-  transition: all 0.13s;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -926,7 +926,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
   font-size: 12px;
   color: var(--c-mut);
   cursor: pointer;
-  transition: all 0.14s;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
 }
 .agy-more:hover { color: var(--c-fg); border-color: var(--c-accent); }
 
@@ -1079,7 +1079,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
   padding: 1px 6px;
   font-size: 10px;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .agy-fa-open:hover { color: var(--c-accent); border-color: var(--c-accent); background: var(--c-hover); }
 
@@ -1180,7 +1180,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
 /* ── Global Cursor-Following Tooltip (mounted on document.body) ── */
 #__agy_ctx_tip_v3__ {
   position: fixed;
-  z-index: 2147483600;
+  z-index: 1400;
   pointer-events: none;
   background: rgba(17, 19, 24, 0.94);
   color: #f3f4f6;
@@ -1204,7 +1204,7 @@ body.agy-i18n-z110 .agy-side-host { zoom: 1.1; }
 .agy-modal-mask {
   position: fixed;
   inset: 0;
-  z-index: 2147483200;
+  z-index: 1320;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1379,7 +1379,7 @@ body:has(.app-shell[data-theme='dark']) #__agy_ctx_toast_v3__ {
   font-size: 10.5px;
   color: var(--c-fg2);
   cursor: pointer;
-  transition: all 0.13s;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1410,7 +1410,7 @@ body:has(.app-shell[data-theme='dark']) #__agy_ctx_toast_v3__ {
   border-radius: 9px;
   padding: 8px 10px;
   cursor: default;
-  transition: all 0.15s ease;
+  transition: border-color 0.14s ease, box-shadow 0.15s ease, transform 0.15s var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
   min-width: 0;
   overflow: hidden;
 }
@@ -1572,7 +1572,7 @@ body:has(.app-shell[data-theme='dark']) #__agy_ctx_toast_v3__ {
   font-size: 10.5px;
   font-weight: 550;
   cursor: pointer;
-  transition: all 0.14s;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
 }
 .agy-home-host .agy-home-ov:hover { border-color: var(--c-accent); color: var(--c-accent); }
 .agy-home-host .agy-home-ov .agy-ic { width: 12px; height: 12px; flex: 0 0 12px; }
@@ -1587,7 +1587,7 @@ body:has(.app-shell[data-theme='dark']) #__agy_ctx_toast_v3__ {
   left: 50%;
   bottom: 112px;
   transform: translateX(-50%) translateY(8px);
-  z-index: 2147483590;
+  z-index: 1390;
   display: none;
   align-items: center;
   gap: 10px;

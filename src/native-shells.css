@@ -84,26 +84,30 @@
 
 /* --- Native Engine Color Tokens moved to src/floral-themes.css (via data-floral) --- */
 .opencode-welcome-head,
-.codebuddy-welcome-head {
+.codebuddy-welcome-head,
+.deepseek-welcome-head {
   display: flex;
   align-items: center;
   gap: 14px;
   text-align: left;
 }
 .opencode-welcome-head h2,
-.codebuddy-welcome-head h2 {
+.codebuddy-welcome-head h2,
+.deepseek-welcome-head h2 {
   font-size: 24px;
   font-weight: 660;
   letter-spacing: -0.025em;
 }
 .opencode-welcome-head p,
-.codebuddy-welcome-head p {
+.codebuddy-welcome-head p,
+.deepseek-welcome-head p {
   margin-top: 4px;
   font-size: 13px;
   color: var(--muted);
 }
 .opencode-welcome-head .welcome-hero-mark,
-.codebuddy-welcome-head .welcome-hero-mark {
+.codebuddy-welcome-head .welcome-hero-mark,
+.deepseek-welcome-head .welcome-hero-mark {
   width: 46px;
   height: 46px;
   border-radius: 13px;
@@ -281,7 +285,8 @@
 .sidebar.chat-sidebar .native-new-btn:hover {
   background: var(--hover);
 }
-.sidebar.chat-sidebar.engine-claude .native-new-btn .new-icon-dot {
+.sidebar.chat-sidebar .native-new-btn .new-icon-dot {
+  flex: 0 0 22px;
   width: 22px;
   height: 22px;
   border-radius: 50%;
@@ -289,6 +294,19 @@
   color: var(--accent-ink);
   display: inline-grid;
   place-items: center;
+}
+.sidebar.chat-sidebar .native-new-btn .new-icon-dot svg,
+.sidebar.chat-sidebar .native-new-btn > svg {
+  display: block;
+  flex-shrink: 0;
+}
+.sidebar.chat-sidebar .native-new-btn > span {
+  line-height: 1.2;
+}
+.sidebar.chat-sidebar.engine-deepseek .chat-sidebar-heading strong {
+  font-size: 16px;
+  font-weight: 660;
+  letter-spacing: -0.015em;
 }
 .sidebar.chat-sidebar.engine-antigravity .native-new-btn {
   background: light-dark(color-mix(in srgb, var(--surface) 82%, transparent), rgba(255, 255, 255, 0.07));
@@ -366,15 +384,6 @@
   font-size: 16px;
   font-weight: 660;
   letter-spacing: -0.015em;
-}
-.sidebar.chat-sidebar.engine-codebuddy .native-new-btn .new-icon-dot {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-ink);
-  display: inline-grid;
-  place-items: center;
 }
 .sidebar-search-always {
   display: flex;
@@ -864,8 +873,8 @@ main,
   height: 17px;
   padding: 0 4px !important;
   border-radius: 999px !important;
-  background: #dc2626 !important;
-  color: #ffffff !important;
+  background: var(--accent) !important;
+  color: var(--accent-ink, #ffffff) !important;
   font-variant-numeric: tabular-nums;
   border: 2px solid var(--rail);
   line-height: 13px !important;
@@ -1274,10 +1283,6 @@ main,
   font-size: 11.5px;
   opacity: 0.92;
 }
-.board-agent-dot.offline {
-  color: var(--ink);
-  opacity: 0.82;
-}
 .flow-runs ul {
   position: relative;
   border-left: 0;
@@ -1406,7 +1411,8 @@ main,
 }
 .composer-project-bar.engine-claude .composer-project-trigger,
 .composer-project-bar.engine-antigravity .composer-project-trigger,
-.composer-project-bar.engine-codebuddy .composer-project-trigger {
+.composer-project-bar.engine-codebuddy .composer-project-trigger,
+.composer-project-bar.engine-deepseek .composer-project-trigger {
   border-radius: 999px;
 }
 .composer-project-bar.engine-codex .composer-project-trigger,
@@ -1445,7 +1451,8 @@ main,
 .composer-project-popover.engine-opencode {
   border-radius: 10px;
 }
-.composer-project-popover.engine-codebuddy {
+.composer-project-popover.engine-codebuddy,
+.composer-project-popover.engine-deepseek {
   border-radius: 13px;
   border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
 }
@@ -2080,6 +2087,22 @@ main,
 .chat-request-text {
   white-space: pre-wrap;
 }
+.chat-request-text.is-expandable {
+  cursor: pointer;
+}
+.chat-request-expand-hint {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--accent);
+  opacity: 0.85;
+  user-select: none;
+}
+.chat-request-text.is-expandable:hover .chat-request-expand-hint {
+  opacity: 1;
+  text-decoration: underline;
+}
 .message-attachments {
   display: flex;
   flex-wrap: wrap;
@@ -2239,7 +2262,8 @@ main,
   padding: 5px 9px;
   border-radius: 6px;
 }
-.composer-model .model-menu.engine-codebuddy {
+.composer-model .model-menu.engine-codebuddy,
+.composer-model .model-menu.engine-deepseek {
   border-radius: 14px;
   background: var(--surface);
   border-color: color-mix(in srgb, var(--accent) 26%, var(--line));

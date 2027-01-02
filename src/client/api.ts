@@ -15,41 +15,156 @@ export const isDesktop = Boolean(desktopBridge && (desktopBridge.mode === 'deskt
 let sharedSource: EventSource | null = null;
 let sourceRefCount = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let reconnectAttempts = 0;
+let lastEventAt = 0;
 let hadDisconnect = false;
+let lifecycleAttached = false;
 const changeListeners = new Set<() => void>();
 const terminalListeners = new Set<(payload: any) => void>();
 const browserListeners = new Set<(payload: any) => void>();
+
+function emitConnectionState(online: boolean) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('triodock:connection', { detail: { online } }));
+}
+
+function notifyChangeListeners() {
+  for (const listener of changeListeners) listener();
+}
 
 function closeEventSource() {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  sharedSource?.close();
-  sharedSource = null;
-}
-
-function ensureEventSource(forceReconnect = false) {
-  if (typeof EventSource === 'undefined') return;
-  if (forceReconnect) closeEventSource();
-  if (sharedSource && sharedSource.readyState !== EventSource.CLOSED) return;
-  if (sharedSource && sharedSource.readyState === EventSource.CLOSED) {
+  if (sharedSource) {
+    sharedSource.onopen = null;
+    sharedSource.onerror = null;
     sharedSource.close();
     sharedSource = null;
   }
-  const source = new EventSource('/api/events', { withCredentials: true });
-  source.addEventListener('connected', () => {
+}
+
+function scheduleReconnect() {
+  if (sourceRefCount <= 0 || reconnectTimer) return;
+  const delay = Math.min(10_000, 1000 * Math.pow(1.5, Math.min(reconnectAttempts++, 6)));
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (sourceRefCount <= 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      scheduleReconnect();
+      return;
+    }
+    ensureEventSource(true);
+  }, delay);
+}
+
+function forceReconnect() {
+  if (sourceRefCount <= 0) return;
+  reconnectAttempts = 0;
+  hadDisconnect = true;
+  ensureEventSource(true);
+}
+
+const onWindowOnline = () => {
+  if (sourceRefCount <= 0) return;
+  forceReconnect();
+  notifyChangeListeners();
+};
+const onWindowOffline = () => {
+  hadDisconnect = true;
+  emitConnectionState(false);
+};
+const onVisibilityChange = () => {
+  if (sourceRefCount <= 0 || typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+  const stale = lastEventAt > 0 && Date.now() - lastEventAt > 35_000;
+  if (!sharedSource || sharedSource.readyState !== EventSource.OPEN || stale) {
+    forceReconnect();
+    notifyChangeListeners();
+  }
+};
+const onPageShow = (event: PageTransitionEvent) => {
+  if (sourceRefCount <= 0) return;
+  if (event.persisted || !sharedSource || sharedSource.readyState !== EventSource.OPEN) {
+    forceReconnect();
+    notifyChangeListeners();
+  }
+};
+
+function attachLifecycle() {
+  if (lifecycleAttached || typeof window === 'undefined') return;
+  lifecycleAttached = true;
+  window.addEventListener('online', onWindowOnline);
+  window.addEventListener('offline', onWindowOffline);
+  window.addEventListener('pageshow', onPageShow);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  heartbeatTimer = setInterval(() => {
+    if (sourceRefCount <= 0) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!sharedSource || sharedSource.readyState === EventSource.CLOSED) {
+      forceReconnect();
+      return;
+    }
+    if (lastEventAt > 0 && Date.now() - lastEventAt > 45_000) {
+      forceReconnect();
+    }
+  }, 15_000);
+}
+
+function detachLifecycle() {
+  if (!lifecycleAttached || typeof window === 'undefined') return;
+  lifecycleAttached = false;
+  window.removeEventListener('online', onWindowOnline);
+  window.removeEventListener('offline', onWindowOffline);
+  window.removeEventListener('pageshow', onPageShow);
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  }
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+}
+
+function ensureEventSource(force = false) {
+  if (typeof EventSource === 'undefined') return;
+  attachLifecycle();
+  if (force) closeEventSource();
+  if (sharedSource && sharedSource.readyState !== EventSource.CLOSED) return;
+  if (sharedSource && sharedSource.readyState === EventSource.CLOSED) {
+    closeEventSource();
+  }
+  const source = new EventSource('./api/events', { withCredentials: true });
+  lastEventAt = Date.now();
+  const markAlive = () => {
+    lastEventAt = Date.now();
     reconnectAttempts = 0;
+  };
+  source.addEventListener('connected', () => {
+    if (sharedSource !== source) return;
+    markAlive();
+    emitConnectionState(true);
     if (hadDisconnect) {
       hadDisconnect = false;
-      for (const listener of changeListeners) listener();
+      notifyChangeListeners();
     }
   });
+  source.addEventListener('ping', () => {
+    if (sharedSource !== source) return;
+    markAlive();
+  });
   source.addEventListener('changed', () => {
-    for (const listener of changeListeners) listener();
+    if (sharedSource !== source) return;
+    markAlive();
+    notifyChangeListeners();
   });
   source.addEventListener('claude-terminal', event => {
+    if (sharedSource !== source) return;
+    markAlive();
     try {
       const payload = JSON.parse((event as MessageEvent).data);
       for (const listener of terminalListeners) listener(payload);
@@ -58,6 +173,8 @@ function ensureEventSource(forceReconnect = false) {
     }
   });
   source.addEventListener('open-browser', event => {
+    if (sharedSource !== source) return;
+    markAlive();
     try {
       const payload = JSON.parse((event as MessageEvent).data);
       for (const listener of browserListeners) listener(payload);
@@ -66,18 +183,11 @@ function ensureEventSource(forceReconnect = false) {
     }
   });
   source.onerror = () => {
+    if (sharedSource !== source) return;
     hadDisconnect = true;
-    if (source.readyState === EventSource.CLOSED && sharedSource === source) {
-      source.close();
-      sharedSource = null;
-      if (sourceRefCount > 0 && !reconnectTimer) {
-        const delay = Math.min(15_000, 1500 * Math.pow(1.6, Math.min(reconnectAttempts++, 5)));
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = null;
-          if (sourceRefCount > 0) ensureEventSource();
-        }, delay);
-      }
-    }
+    emitConnectionState(false);
+    // Reconnect explicitly on both CLOSED and stuck CONNECTING states (common on mobile NAT / reverse proxies).
+    scheduleReconnect();
   };
   sharedSource = source;
 }
@@ -85,10 +195,14 @@ function ensureEventSource(forceReconnect = false) {
 function releaseEventSource() {
   if (sourceRefCount > 0) return;
   closeEventSource();
+  detachLifecycle();
+  lastEventAt = 0;
+  hadDisconnect = false;
+  reconnectAttempts = 0;
 }
 
 async function invokeWeb(action: string, ...args: any[]) {
-  const response = await fetch('/api/invoke', {
+  const response = await fetch('./api/invoke', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -106,7 +220,7 @@ async function invokeWeb(action: string, ...args: any[]) {
 }
 
 export async function authenticateWeb(token: string) {
-  const response = await fetch('/api/auth', {
+  const response = await fetch('./api/auth', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -237,6 +351,10 @@ function createWebApi(): TrioDockApi {
     },
     onBrowserActivity() {
       return () => {};
+    },
+    reconnect() {
+      forceReconnect();
+      notifyChangeListeners();
     },
   };
 

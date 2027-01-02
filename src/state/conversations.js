@@ -27,7 +27,8 @@ export function isThreadUnread(thread, readIds, savedMarkers) {
   if (!thread || !thread.managed || thread.archived || !thread.updated) return false;
   if (!FINISHED_BADGE_STATES.has(thread.state)) return false;
   const markerId = thread.latestId || thread.id;
-  return getReadMarker(markerId, readIds, savedMarkers) !== thread.updated;
+  const marker = getReadMarker(markerId, readIds, savedMarkers);
+  return !(marker && marker >= thread.updated);
 }
 
 export function countUnreadThreads(agent, jobs, nativeChats, archives, readIds, savedMarkers) {
@@ -56,7 +57,8 @@ export function partitionInboxJobs(jobs, archives = {}, readIds = null, savedMar
     } else if (ERROR_ALERT_STATES.has(job.state)) {
       const latest = latestByThread.get(key);
       if (latest && latest.id !== job.id) continue;
-      if (job.updated && getReadMarker(job.id, readIds, savedMarkers) === job.updated) continue;
+      const marker = getReadMarker(job.id, readIds, savedMarkers);
+      if (job.updated && marker && marker >= job.updated) continue;
       issues.push(job);
     }
   }

@@ -118,12 +118,20 @@ test('MCP transport enforces project sharing, deduplicates dispatch, and returns
     'agent_checkin', 'browser_click', 'browser_close_tab', 'browser_detach', 'browser_eval',
     'browser_get_text', 'browser_list_tabs', 'browser_navigate', 'browser_new_tab', 'browser_press_key',
     'browser_screenshot', 'browser_scroll', 'browser_snapshot', 'browser_status', 'browser_switch_tab',
-    'browser_type', 'cancel_task', 'claim_task', 'delegate_task', 'delegate_to_antigravity',
+    'browser_type', 'cancel_task', 'claim_task',
+    'computer_active_context', 'computer_bring_to_front', 'computer_call', 'computer_click',
+    'computer_drag', 'computer_get_desktop_state', 'computer_get_window_state', 'computer_hover',
+    'computer_launch_app', 'computer_list_apps', 'computer_list_windows', 'computer_press_key',
+    'computer_scroll', 'computer_set_value', 'computer_status', 'computer_type_text',
+    'delegate_task', 'delegate_to_antigravity',
     'delegate_to_claude', 'delegate_to_codebuddy', 'delegate_to_deepseek', 'delegate_to_opencode', 'finish_task',
     'get_link_open_mode', 'list_hub_tasks', 'list_workspaces', 'open_browser_url',
     'report_progress', 'sidebar_browser_click', 'sidebar_browser_eval', 'sidebar_browser_hover',
     'sidebar_browser_press_key', 'sidebar_browser_screenshot', 'sidebar_browser_scroll',
-    'sidebar_browser_snapshot', 'sidebar_browser_type', 'task_result', 'task_status',
+    'sidebar_browser_snapshot', 'sidebar_browser_type',
+    'ssh_exec', 'ssh_health_check', 'ssh_history', 'ssh_list_servers',
+    'ssh_session_close', 'ssh_session_start', 'ssh_status', 'ssh_test',
+    'task_result', 'task_status',
   ].sort());
   const call = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
   assert.deepEqual(JSON.parse(await call('list_workspaces', {})), [{ id: workspaceId, name: 'triodock-test' }]);

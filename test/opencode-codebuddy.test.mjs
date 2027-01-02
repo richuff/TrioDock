@@ -459,6 +459,24 @@ test('extractCodeBuddyTurnCost reads exact per-turn credits and persists via con
   assert.equal(recorded.credits, 0);
   assert.equal(recorded.inputTokens, 700);
   assert.equal(recorded.outputTokens, 12);
+
+  // /compact echoes cumulative session tokens and bogus 600188364ms duration — must be dropped.
+  const compactEcho = extractCodeBuddyTurnCost({
+    duration_ms: 600188364.4162598,
+    duration_api_ms: 0,
+    usage: { input_tokens: 47187694, output_tokens: 80126 },
+    modelUsage: {},
+  }, false, { isCompact: true, wallMs: 5840 });
+  assert.equal(compactEcho, null);
+
+  // Bogus duration_ms on a real turn falls back to measured wallMs.
+  const badDuration = extractCodeBuddyTurnCost({
+    duration_ms: 600188364,
+    usage: { input_tokens: 500, output_tokens: 50 },
+    modelUsage: { 'hy4.1-flash-free': {} },
+    _meta: { 'codebuddy.ai/turnUsage': { total: { credits: 0, creditStatus: 'known', usage: { input_tokens: 500, output_tokens: 50 } } } },
+  }, false, { wallMs: 3200 });
+  assert.equal(badDuration.durationMs, 3200);
 });
 
 test('scheduler preserves resumeTransport and allows downgrading full-access to read-only', async t => {

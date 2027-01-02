@@ -109,10 +109,11 @@ function parseUserAttachments(raw) {
 }
 
 export const ChatMessage = memo(function ChatMessage({
-  role, name, text, copy, onEdit, onResend, onQuote, onRegenerate, onHandoffReply, handoffTargets, bookmarked = false, onToggleBookmark, onFork, children, streaming, agent,
+  role, name, text, expandedText, copy, onEdit, onResend, onQuote, onRegenerate, onHandoffReply, handoffTargets, bookmarked = false, onToggleBookmark, onFork, topBar, children, streaming, agent,
 }) {
   const [copied, setCopied] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
+  const [userExpanded, setUserExpanded] = useState(false);
   const handoffRef = useRef(null);
   const timerRef = useRef(null);
   const parsedUser = useMemo(() => role === 'user' ? parseUserAttachments(text) : null, [role, text]);
@@ -178,7 +179,29 @@ export const ChatMessage = memo(function ChatMessage({
             <span>{quoteText}</span>
           </blockquote>
         )}
-        {bodyAfterQuote && <div className="chat-request-text">{bodyAfterQuote}</div>}
+        {bodyAfterQuote && (
+          expandedText ? (
+            <div
+              className={`chat-request-text is-expandable${userExpanded ? ' is-expanded' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-expanded={userExpanded}
+              title={userExpanded ? '点击收起' : '点击展开完整消息'}
+              onClick={() => setUserExpanded(v => !v)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setUserExpanded(v => !v);
+                }
+              }}
+            >
+              {userExpanded ? expandedText : bodyAfterQuote}
+              <span className="chat-request-expand-hint">{userExpanded ? '收起' : '展开全部'}</span>
+            </div>
+          ) : (
+            <div className="chat-request-text">{bodyAfterQuote}</div>
+          )
+        )}
         {hasAttachments && (
           <div className="message-attachments" role="list" aria-label="已附带文件">
             {parsedUser.attachments.map((item, idx) => (
@@ -232,6 +255,9 @@ export const ChatMessage = memo(function ChatMessage({
     );
   }
 
+  const hasReplyActions = Boolean(
+    text && !streaming && (copy || onQuote || onRegenerate || onToggleBookmark || onFork || (onHandoffReply && handoffTargets?.length > 0)),
+  );
   return (
     <article
       className={'chat-message chat-answer' + (streaming ? ' is-streaming' : '')}
@@ -239,104 +265,109 @@ export const ChatMessage = memo(function ChatMessage({
       data-streaming={streaming ? 'true' : undefined}
       aria-label={(name || '助手') + ' 回复'}
     >
+      {(hasReplyActions || topBar) && (
+        <div className="chat-answer-head">
+          {hasReplyActions && (
+            <div className="chat-message-actions" role="toolbar" aria-label="回复操作">
+              {copy && (
+                <button
+                  type="button"
+                  className={'chat-copy icon-button tiny' + (copied ? ' is-copied' : '')}
+                  aria-label={copied ? '已复制回复' : '复制回复'}
+                  title={copied ? '已复制' : '复制'}
+                  onClick={handleCopy}
+                >
+                  {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                </button>
+              )}
+              {onQuote && (
+                <button
+                  type="button"
+                  className="chat-copy icon-button tiny"
+                  aria-label="引用追问"
+                  title="引用追问（有选中文字时仅引用选中部分）"
+                  onClick={() => onQuote(pickSelectedOrFull())}
+                >
+                  <Quote size={13} aria-hidden="true" />
+                </button>
+              )}
+              {onToggleBookmark && (
+                <button
+                  type="button"
+                  className={'chat-copy icon-button tiny' + (bookmarked ? ' is-bookmarked' : '')}
+                  aria-label={bookmarked ? '取消收藏本轮' : '收藏本轮'}
+                  aria-pressed={bookmarked}
+                  title={bookmarked ? '取消收藏' : '收藏本轮到大纲'}
+                  onClick={onToggleBookmark}
+                >
+                  <Star size={13} fill={bookmarked ? 'currentColor' : 'none'} aria-hidden="true" />
+                </button>
+              )}
+              {onFork && (
+                <button
+                  type="button"
+                  className="chat-copy icon-button tiny"
+                  aria-label="从本轮分叉"
+                  title="从本轮分叉出新对话（保留原对话）"
+                  onClick={onFork}
+                >
+                  <GitFork size={13} aria-hidden="true" />
+                </button>
+              )}
+              {onRegenerate && (
+                <button
+                  type="button"
+                  className="chat-copy icon-button tiny"
+                  aria-label="重新生成"
+                  title="重新生成本轮回复"
+                  onClick={onRegenerate}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                </button>
+              )}
+              {onHandoffReply && handoffTargets?.length > 0 && (
+                <div className="chat-handoff-wrap" ref={handoffRef}>
+                  <button
+                    type="button"
+                    className="chat-copy icon-button tiny"
+                    aria-label="转交给其他 Agent"
+                    aria-expanded={handoffOpen}
+                    title="携带本条回复转交给其他 Agent"
+                    onClick={() => setHandoffOpen(v => !v)}
+                  >
+                    <ArrowRightLeft size={13} aria-hidden="true" />
+                  </button>
+                  {handoffOpen && (
+                    <div className="chat-handoff-menu" role="menu" aria-label="转交目标 Agent">
+                      <span className="chat-handoff-head">转交并引用到</span>
+                      {handoffTargets.map(target => (
+                        <button
+                          key={target.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setHandoffOpen(false);
+                            onHandoffReply(target.id, pickSelectedOrFull());
+                          }}
+                        >
+                          <span>{target.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {topBar}
+        </div>
+      )}
       {text && (
         <div className="prose">
           <RenderedMarkdown diagrams={!streaming}>{text}</RenderedMarkdown>
         </div>
       )}
       {children}
-      {text && !streaming && (copy || onQuote || onRegenerate || onToggleBookmark || onFork || (onHandoffReply && handoffTargets?.length > 0)) && (
-        <div className="chat-message-actions" role="toolbar" aria-label="回复操作">
-          {copy && (
-            <button
-              type="button"
-              className={'chat-copy icon-button tiny' + (copied ? ' is-copied' : '')}
-              aria-label={copied ? '已复制回复' : '复制回复'}
-              title={copied ? '已复制' : '复制'}
-              onClick={handleCopy}
-            >
-              {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-            </button>
-          )}
-          {onQuote && (
-            <button
-              type="button"
-              className="chat-copy icon-button tiny"
-              aria-label="引用追问"
-              title="引用追问（有选中文字时仅引用选中部分）"
-              onClick={() => onQuote(pickSelectedOrFull())}
-            >
-              <Quote size={13} aria-hidden="true" />
-            </button>
-          )}
-          {onToggleBookmark && (
-            <button
-              type="button"
-              className={'chat-copy icon-button tiny' + (bookmarked ? ' is-bookmarked' : '')}
-              aria-label={bookmarked ? '取消收藏本轮' : '收藏本轮'}
-              aria-pressed={bookmarked}
-              title={bookmarked ? '取消收藏' : '收藏本轮到大纲'}
-              onClick={onToggleBookmark}
-            >
-              <Star size={13} fill={bookmarked ? 'currentColor' : 'none'} aria-hidden="true" />
-            </button>
-          )}
-          {onFork && (
-            <button
-              type="button"
-              className="chat-copy icon-button tiny"
-              aria-label="从本轮分叉"
-              title="从本轮分叉出新对话（保留原对话）"
-              onClick={onFork}
-            >
-              <GitFork size={13} aria-hidden="true" />
-            </button>
-          )}
-          {onRegenerate && (
-            <button
-              type="button"
-              className="chat-copy icon-button tiny"
-              aria-label="重新生成"
-              title="重新生成本轮回复"
-              onClick={onRegenerate}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-            </button>
-          )}
-          {onHandoffReply && handoffTargets?.length > 0 && (
-            <div className="chat-handoff-wrap" ref={handoffRef}>
-              <button
-                type="button"
-                className="chat-copy icon-button tiny"
-                aria-label="转交给其他 Agent"
-                aria-expanded={handoffOpen}
-                title="携带本条回复转交给其他 Agent"
-                onClick={() => setHandoffOpen(v => !v)}
-              >
-                <ArrowRightLeft size={13} aria-hidden="true" />
-              </button>
-              {handoffOpen && (
-                <div className="chat-handoff-menu" role="menu" aria-label="转交目标 Agent">
-                  <span className="chat-handoff-head">转交并引用到</span>
-                  {handoffTargets.map(target => (
-                    <button
-                      key={target.id}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setHandoffOpen(false);
-                        onHandoffReply(target.id, pickSelectedOrFull());
-                      }}
-                    >
-                      <span>{target.label}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
     </article>
   );
 });

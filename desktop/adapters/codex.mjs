@@ -179,7 +179,7 @@ export async function runCodex(file, job, context, mcp, profile) {
         completed(params.turn);
       }
     },
-    onDiagnostic: line => context.log?.('diagnostic', line),
+    onDiagnostic: line => context.log?.('diagnostic', redactCodex(line, providerToken)),
   });
 
   function request(method, params, milliseconds = 30000) {

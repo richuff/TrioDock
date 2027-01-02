@@ -47,6 +47,11 @@ export function RemoteAccessSection({ perform }) {
   const [allowedHosts, setAllowedHosts] = useState('');
   const [selectedUrlId, setSelectedUrlId] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
+  const timersRef = useRef(new Set());
+  useEffect(() => () => {
+    for (const id of timersRef.current) window.clearTimeout(id);
+    timersRef.current.clear();
+  }, []);
   const modeMenuRef = useRef(null);
 
   useEffect(() => {
@@ -100,7 +105,13 @@ export function RemoteAccessSection({ perform }) {
       if (manual) {
         const elapsed = Date.now() - started;
         if (elapsed < 300) {
-          await new Promise(resolve => window.setTimeout(resolve, 300 - elapsed));
+          await new Promise(resolve => {
+            const id = window.setTimeout(() => {
+              timersRef.current.delete(id);
+              resolve();
+            }, 300 - elapsed);
+            timersRef.current.add(id);
+          });
         }
       }
       setLoading(false);
@@ -115,7 +126,11 @@ export function RemoteAccessSection({ perform }) {
     await perform(async () => {
       await api.copy(text);
       setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey(curr => (curr === key ? '' : curr)), 1800);
+      const id = window.setTimeout(() => {
+        timersRef.current.delete(id);
+        setCopiedKey(curr => (curr === key ? '' : curr));
+      }, 1800);
+      timersRef.current.add(id);
     }, label);
   }, [perform]);
 
@@ -190,30 +205,34 @@ export function RemoteAccessSection({ perform }) {
         <div className="settings-row">
           <div className="settings-info">
             <strong className="settings-conn-name">
-              <i className={`settings-conn-dot${srv.httpEnabled ? ' connected' : ''}`} aria-hidden="true" />
+              <i className={`settings-conn-dot${status && srv.httpEnabled ? ' connected' : ''}`} aria-hidden="true" />
               本地 Web / API 服务
             </strong>
             <span>
-              {srv.httpEnabled
-                ? `监听中：${srv.host || '127.0.0.1'}:${port}${srv.allowedHosts?.length ? ` · 额外白名单：${srv.allowedHosts.join(', ')}` : ''}`
-                : 'HTTP 服务未启动'}
+              {status === null
+                ? '正在检测本地服务状态…'
+                : srv.httpEnabled
+                  ? `监听中：${srv.host || '127.0.0.1'}:${port}${srv.allowedHosts?.length ? ` · 额外白名单：${srv.allowedHosts.join(', ')}` : ''}`
+                  : 'HTTP 服务未启动'}
             </span>
             {srv.warning && <span className="remote-warning">{srv.warning}</span>}
           </div>
-          <span className={`remote-pill${srv.httpEnabled ? ' is-ok' : ''}`}>
+          <span className={`remote-pill${status && srv.httpEnabled ? ' is-ok' : ''}`}>
             <Wifi size={12} />
-            {srv.httpEnabled ? '就绪' : '离线'}
+            {status === null ? '检测中' : (srv.httpEnabled ? '就绪' : '离线')}
           </span>
         </div>
 
         <div className="settings-row">
           <div className="settings-info">
             <strong className="settings-conn-name">
-              <i className={`settings-conn-dot${ts.running ? ' connected' : ''}`} aria-hidden="true" />
+              <i className={`settings-conn-dot${status && ts.running ? ' connected' : ''}`} aria-hidden="true" />
               Tailscale 组网状态
             </strong>
             <span>
-              {!ts.installed
+              {status === null
+                ? '正在检测 Tailscale 状态…'
+                : !ts.installed
                 ? '本机尚未安装 Tailscale；安装并登录后即可免公网 IP 手机直连电脑'
                 : ts.running
                   ? [
@@ -225,7 +244,9 @@ export function RemoteAccessSection({ perform }) {
                   : (ts.error || 'Tailscale 未连接')}
             </span>
           </div>
-          {!ts.installed ? (
+          {status === null ? (
+            <span className="remote-pill">检测中</span>
+          ) : !ts.installed ? (
             <div className="actions">
               <button
                 type="button"
