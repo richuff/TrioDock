@@ -112,7 +112,7 @@ test('service.readFile blocks percent-encoded path traversal outside authorized 
 });
 
 test('Scheduler trailing-flushes throttled streaming output before tool silence, approval, and finish', async t => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'triodock-stream-flush-')));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'triodock-stream-flush-')));
   const store = new Store(':memory:');
   const workspaceId = randomUUID();
   store.set('workspaces', [{ id: workspaceId, path: dir, name: 'stream-flush', shared: [] }]);
@@ -777,7 +777,7 @@ test('collectContextStats classifies Codex developer prompts, custom tool calls/
 });
 
 test('relocateWorkspace preserves workspace id, clears missing flag, and blocks duplicates', async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'triodock-relocate-ws-')));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'triodock-relocate-ws-')));
   const dataDir = join(dir, 'data');
   const oldWsDir = join(dir, 'project-old');
   const movedWsDir = join(dir, 'project-new');
